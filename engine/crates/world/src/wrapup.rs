@@ -1,20 +1,23 @@
 //! Wrap-up: store what the forced `wrapup` call extracted from a conversation. At most
-//! `wrapup.max_facts` memories (a fact, or a commitment with a due time), at most one
+//! `wrapup.max_facts` memories (a fact, a plan with a due time, or an event), at most one
 //! hurt, and on a rollover a summary. Everything is deduplicated against every memory,
-//! deleted ones included, a fact that restates a live one of the same author is dropped, and scoped to the channel's participants.
+//! deleted ones included, a fact or event that restates a live one of the same author is
+//! dropped, and scoped to the channel's participants. The model also reports on the open
+//! plans it was shown: each done, dropped or still open, as the talk went.
 
 use rusqlite::Connection;
 
 use crate::clock::{self, Now};
-use crate::fact::{self, About, Audience, NewFact, Written};
+use crate::fact::{self, Audience, NewFact, Subject, Written};
 use crate::params::{Trust, Wrapup as WrapupParams};
-use crate::types::{Actor, ChannelId, FactId, FactKind, PersonId};
+use crate::types::{Actor, ChannelId, FactId, FactKind, Outcome as PlanOutcome, Owner, PersonId};
 use crate::{Error, Result, bond, channel, trust};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MemoryKind {
     Fact,
-    Commitment,
+    Plan,
+    Event,
 }
 
 /// One memory as the model wrote it.
@@ -22,8 +25,26 @@ pub enum MemoryKind {
 pub struct Memory {
     pub kind: MemoryKind,
     pub text: String,
-    /// ISO 8601 date or date-time; required for a commitment.
+    /// ISO 8601 date or date-time; required for a plan.
     pub due: Option<String>,
+    /// Who is to do what a plan says; both when not told.
+    pub owner: Option<Owner>,
+}
+
+/// What the talk said of an open plan.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlanState {
+    Done,
+    Dropped,
+    /// Nothing settled it; the plan stays as it is.
+    Open,
+}
+
+/// The model's report on one open plan it was shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PlanReport {
+    pub id: FactId,
+    pub state: PlanState,
 }
 
 /// A hurt: the user's words, quoted, aimed at one person.
@@ -38,6 +59,7 @@ pub struct Hurt {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Args {
     pub facts: Vec<Memory>,
+    pub plans: Vec<PlanReport>,
     pub hurt: Option<Hurt>,
     pub summary: Option<String>,
 }
@@ -49,7 +71,7 @@ pub enum Skipped {
     OverLimit {
         text: String,
     },
-    /// A commitment without a usable due time.
+    /// A plan without a usable due time.
     NoDue {
         text: String,
     },
@@ -64,6 +86,10 @@ pub enum Skipped {
         existing: FactId,
     },
     Empty,
+    /// A report on a plan that is not an open one this person can see here.
+    UnknownPlan {
+        id: FactId,
+    },
     /// The hurt names nobody who is here (or someone disabled).
     NoTarget {
         quote: String,
@@ -73,6 +99,8 @@ pub enum Skipped {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Outcome {
     pub facts: Vec<FactId>,
+    /// Plans the talk settled, as done or dropped.
+    pub settled: Vec<FactId>,
     pub hurt: Option<FactId>,
     /// The summary for the next segment's opening block. It inherits the channel's
     /// audience: only this channel's next segment may carry it.
@@ -103,10 +131,40 @@ pub fn apply(
         let audience = fact::channel_audience(channel);
         let mut out = Outcome {
             facts: Vec::new(),
+            settled: Vec::new(),
             hurt: None,
             summary: None,
             skipped: Vec::new(),
         };
+
+        let mut done = false;
+        if !args.plans.is_empty() {
+            let open: Vec<FactId> = match author.person() {
+                Some(person) => fact::visible_to(conn, Some(person), channel)?
+                    .into_iter()
+                    .filter(fact::is_open)
+                    .map(|f| f.id)
+                    .collect(),
+                None => Vec::new(),
+            };
+            for r in &args.plans {
+                if r.state == PlanState::Open {
+                    continue;
+                }
+                if !open.contains(&r.id) {
+                    out.skipped.push(Skipped::UnknownPlan { id: r.id });
+                    continue;
+                }
+                let outcome = match r.state {
+                    PlanState::Done => PlanOutcome::Done,
+                    _ => PlanOutcome::Dropped,
+                };
+                if fact::settle(conn, r.id, outcome)? {
+                    done |= outcome == PlanOutcome::Done;
+                    out.settled.push(r.id);
+                }
+            }
+        }
 
         for m in &args.facts {
             let text = m.text.trim();
@@ -121,18 +179,26 @@ pub fn apply(
             let new = match m.kind {
                 MemoryKind::Fact => {
                     NewFact::new(author.clone(), audience.clone(), FactKind::Fact, text)
-                        .about(About::User)
+                        .subject(Subject::User)
                 }
-                MemoryKind::Commitment => {
+                MemoryKind::Event => {
+                    NewFact::new(author.clone(), audience.clone(), FactKind::Event, text)
+                }
+                MemoryKind::Plan => {
                     let Some(due) = m.due.as_deref().and_then(|d| clock::parse_due(d, now)) else {
                         out.skipped.push(Skipped::NoDue { text: text.into() });
                         continue;
                     };
-                    NewFact::new(author.clone(), audience.clone(), FactKind::Commitment, text)
-                        .due(due)
+                    NewFact::plan(
+                        author.clone(),
+                        audience.clone(),
+                        m.owner.unwrap_or(Owner::Both),
+                        due,
+                        text,
+                    )
                 }
             };
-            if m.kind == MemoryKind::Fact
+            if m.kind != MemoryKind::Plan
                 && let Some(near) = fact::find_similar(conn, &new, params.similar)?
             {
                 out.skipped.push(Skipped::Similar {
@@ -150,7 +216,8 @@ pub fn apply(
             }
         }
 
-        if !out.facts.is_empty()
+        // A talk that left something worth keeping, or finished a plan, is a step of trust.
+        if (!out.facts.is_empty() || done)
             && let Some(person) = ch.person()
         {
             trust::moment(conn, person, trust_params)?;
@@ -169,7 +236,7 @@ pub fn apply(
                 out.skipped.push(Skipped::Empty);
             } else if let Some(person) = valid {
                 let new = NewFact::new(Actor::User, audience.clone(), FactKind::Hurt, quote)
-                    .about(About::Person(person));
+                    .subject(Subject::Person(person));
                 match fact::write(conn, &new, now.ms)? {
                     Written::New(id) => {
                         trust::take_hurt(conn, &fact::get(conn, id)?, trust_params)?;
@@ -216,6 +283,7 @@ pub fn check_summary_target(summary: &Summary, channel: ChannelId) -> Result<()>
 mod tests {
     use super::*;
     use crate::testing::*;
+    use crate::types::Outcome as PlanOutcome;
     use crate::types::{Mode, Origin};
 
     fn mem(kind: MemoryKind, text: &str, due: Option<&str>) -> Memory {
@@ -223,6 +291,7 @@ mod tests {
             kind,
             text: text.into(),
             due: due.map(Into::into),
+            owner: None,
         }
     }
 
@@ -232,17 +301,13 @@ mod tests {
         let c = channel::direct(&w, &p("a")).unwrap();
         let args = Args {
             facts: vec![
-                mem(MemoryKind::Commitment, "no time", None),
-                mem(
-                    MemoryKind::Commitment,
-                    "call on friday",
-                    Some("2026-03-13T18:00"),
-                ),
+                mem(MemoryKind::Plan, "no time", None),
+                mem(MemoryKind::Plan, "call on friday", Some("2026-03-13T18:00")),
                 mem(MemoryKind::Fact, "likes rain", None),
                 mem(MemoryKind::Fact, "third", None),
             ],
-            hurt: None,
             summary: Some("  they talked  ".into()),
+            ..Args::default()
         };
         let out = apply(
             &w,
@@ -266,13 +331,14 @@ mod tests {
                 }
             ]
         );
-        let commitment = fact::get(&w, out.facts[0]).unwrap();
-        assert_eq!(commitment.kind, FactKind::Commitment);
-        assert!(commitment.due.is_some());
-        assert_eq!(commitment.audience, Audience::Participants(c));
+        let plan = fact::get(&w, out.facts[0]).unwrap();
+        assert_eq!(plan.kind, FactKind::Plan);
+        assert_eq!(plan.owner, Some(Owner::Both));
+        assert!(plan.due.is_some());
+        assert_eq!(plan.audience, Audience::Participants(c));
         assert_eq!(
-            fact::get(&w, out.facts[1]).unwrap().about,
-            Some(About::User)
+            fact::get(&w, out.facts[1]).unwrap().subject,
+            Some(Subject::User)
         );
         let s = out.summary.unwrap();
         assert_eq!(
@@ -445,8 +511,8 @@ mod tests {
         .unwrap();
         let h = fact::get(&w, out.hurt.unwrap()).unwrap();
         assert_eq!(
-            (h.kind, h.author, h.about),
-            (FactKind::Hurt, Actor::User, Some(About::Person(p("b"))))
+            (h.kind, h.author, h.subject),
+            (FactKind::Hurt, Actor::User, Some(Subject::Person(p("b"))))
         );
         assert_eq!(bond::user_bond(&w, &p("b")).unwrap().trust, 85);
         fact::retract(&w, h.id).unwrap();
@@ -476,5 +542,114 @@ mod tests {
         )
         .unwrap();
         assert!(out.hurt.is_none());
+    }
+
+    #[test]
+    fn an_event_has_no_subject_or_due_and_is_checked_for_restating_like_a_fact() {
+        let w = world();
+        let c = channel::direct(&w, &p("a")).unwrap();
+        let run = |text: &str| {
+            let args = Args {
+                facts: vec![mem(MemoryKind::Event, text, Some("2026-03-13"))],
+                ..Args::default()
+            };
+            apply(
+                &w,
+                c,
+                &Actor::Person(p("a")),
+                &args,
+                at(T0),
+                &WrapupParams::default(),
+                &Trust::default(),
+            )
+            .unwrap()
+        };
+        let first = run("Handed in the approval form together.");
+        let e = fact::get(&w, first.facts[0]).unwrap();
+        assert_eq!(
+            (e.kind, e.subject, e.owner, e.due),
+            (FactKind::Event, None, None, None)
+        );
+        let again = run("Handed in the approval form together, today.");
+        assert!(again.facts.is_empty() && matches!(again.skipped[0], Skipped::Similar { .. }));
+    }
+
+    fn open_plan(w: &Connection, c: ChannelId, text: &str) -> FactId {
+        let new = NewFact::plan(
+            Actor::Person(p("a")),
+            Audience::Participants(c),
+            Owner::User,
+            T0 - 1000,
+            text,
+        );
+        fact::write(w, &new, T0 - 2000).unwrap().id()
+    }
+
+    #[test]
+    fn the_report_on_open_plans_settles_them_and_a_done_one_is_a_step_of_trust() {
+        let w = world();
+        let c = channel::direct(&w, &p("a")).unwrap();
+        let other = channel::direct(&w, &p("b")).unwrap();
+        let (done, dropped, open) = (
+            open_plan(&w, c, "send the form"),
+            open_plan(&w, c, "visit the lab"),
+            open_plan(&w, c, "call home"),
+        );
+        let foreign = open_plan(&w, other, "not theirs");
+        fact::close(&w, done, PlanOutcome::Raised).unwrap();
+        let before = bond::user_bond(&w, &p("a")).unwrap().trust_exact;
+        let report = |id, state| PlanReport { id, state };
+        let args = Args {
+            plans: vec![
+                report(done, PlanState::Done),
+                report(dropped, PlanState::Dropped),
+                report(open, PlanState::Open),
+                report(foreign, PlanState::Done),
+                report(FactId(999), PlanState::Done),
+            ],
+            ..Args::default()
+        };
+        let out = apply(
+            &w,
+            c,
+            &Actor::Person(p("a")),
+            &args,
+            at(T0),
+            &WrapupParams::default(),
+            &Trust::default(),
+        )
+        .unwrap();
+        assert_eq!(out.settled, [done, dropped]);
+        assert_eq!(
+            out.skipped,
+            [
+                Skipped::UnknownPlan { id: foreign },
+                Skipped::UnknownPlan { id: FactId(999) }
+            ]
+        );
+        let outcome = |id| fact::get(&w, id).unwrap().outcome;
+        assert_eq!(outcome(done), Some(PlanOutcome::Done));
+        assert_eq!(outcome(dropped), Some(PlanOutcome::Dropped));
+        assert_eq!(outcome(open), None);
+        assert_eq!(
+            outcome(foreign),
+            None,
+            "another conversation's plan is out of reach"
+        );
+        assert!(bond::user_bond(&w, &p("a")).unwrap().trust_exact > before);
+        // Reporting it again changes nothing, and no second step.
+        let after = bond::user_bond(&w, &p("a")).unwrap().trust_exact;
+        let again = apply(
+            &w,
+            c,
+            &Actor::Person(p("a")),
+            &args,
+            at(T0),
+            &WrapupParams::default(),
+            &Trust::default(),
+        )
+        .unwrap();
+        assert!(again.settled.is_empty());
+        assert_eq!(bond::user_bond(&w, &p("a")).unwrap().trust_exact, after);
     }
 }

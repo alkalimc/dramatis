@@ -200,19 +200,37 @@ text_enum! {
 }
 
 text_enum! {
+    /// The class of a memory.
     FactKind {
+        /// A lasting circumstance of the user.
         Fact = "fact",
-        Commitment = "commitment",
+        /// An agreement with a due time.
+        Plan = "plan",
+        /// A concrete thing that happened between the two.
+        Event = "event",
         Hurt = "hurt",
     }
 }
 
 text_enum! {
-    /// How a commitment ended.
+    /// Who is to do what a plan says.
+    Owner {
+        User = "user",
+        Person = "person",
+        Both = "both",
+    }
+}
+
+text_enum! {
+    /// How a plan stands once it has left the waiting state.
     Outcome {
-        /// It was brought up when due.
-        Kept = "kept",
-        /// It expired before anyone could bring it up.
+        /// It was brought up when due and is still open.
+        Raised = "raised",
+        /// It was carried out.
+        Done = "done",
+        /// It was called off.
+        Dropped = "dropped",
+        /// Its time passed before anyone could bring it up.
         Lapsed = "lapsed",
     }
 }

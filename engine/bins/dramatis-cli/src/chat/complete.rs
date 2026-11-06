@@ -37,10 +37,11 @@ const COMMANDS: &[&str] = &[
     "memories",
     "forget",
     "restore",
+    "done",
+    "drop",
     "edit",
     "tier",
     "quiet",
-    "events",
     "away",
     "lang",
     "password",
@@ -72,7 +73,6 @@ const FIXED: &[(&[&str], &[&str])] = &[
         &["low", "middle", "high", "extra_high", "max", "ultra"],
     ),
     (&["quiet"], &["on", "off"]),
-    (&["events"], &["on", "off", "now"]),
     (&["away"], &["on", "off"]),
     (&["lang"], &["corpus", "en"]),
     (&["library", "lib"], &["off"]),
@@ -471,7 +471,7 @@ mod tests {
         assert_eq!(shown(&at("/tier ")).len(), 6);
         assert_eq!(shown(&at("/tier ex")), ["extra_high"]);
         assert_eq!(shown(&at("/quiet o")), ["on", "off"]);
-        assert_eq!(shown(&at("/events of")), ["off"]);
+        assert_eq!(shown(&at("/quiet of")), ["off"]);
         assert_eq!(shown(&at("/lang ")), ["corpus", "en"]);
         assert_eq!(shown(&at("/library ")), ["off"]);
         assert_eq!(shown(&at("/lib o")), ["off"]);

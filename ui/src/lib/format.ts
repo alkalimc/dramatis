@@ -50,8 +50,8 @@ export function activityText(a: Activity, t: T): string {
   switch (a.kind) {
     case "messaged":
       return t("activity.messaged");
-    case "commitment_due":
-      return t("activity.commitment_due", { text: a.text });
+    case "plan_due":
+      return t("activity.plan_due", { text: a.text });
     case "came_by":
       return t("activity.came_by");
     case "birthday":

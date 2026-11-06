@@ -92,7 +92,7 @@ fn ladder_save(path: &Path, schema: i64, password: Option<&str>) {
         conn.execute_batch("INSERT INTO picture VALUES ('h', 'image/png', x'89504e47');")
             .unwrap();
     }
-    if schema >= 7 {
+    if (7..10).contains(&schema) {
         conn.execute_batch(
             "INSERT INTO daily_event(day, at, title, text) VALUES ('2026-03-01', 5, 'Rain', 'It rained.');",
         )
@@ -241,12 +241,14 @@ fn every_ladder_schema_is_brought_current_keeping_the_chat_and_dropping_the_prom
         if schema >= 2 {
             assert_eq!((count(&w, "seed"), count(&w, "session")), (1, 1));
         }
-        for (from, table) in [
-            (5, "user_avatar"),
-            (6, "picture"),
-            (7, "daily_event"),
-            (8, "channel_summary"),
-        ] {
+        // The daily events are gone from the layout, with their row.
+        assert!(
+            !crate::rules::tables(&w)
+                .unwrap()
+                .iter()
+                .any(|t| t == "daily_event")
+        );
+        for (from, table) in [(5, "user_avatar"), (6, "picture"), (8, "channel_summary")] {
             if schema >= from {
                 assert_eq!(count(&w, table), 1, "{table} from {schema}");
             }
@@ -299,12 +301,13 @@ fn the_request_family_is_rebuilt_into_the_current_layout() {
     let w = assert_current(&out, None);
     assert_eq!(texts(&out, None), ["hello there", "hi"]);
     assert_eq!(count(&w, "fact"), 2);
-    let conclusion: (String, Option<String>) = w
-        .query_row("SELECT kind, about_kind FROM fact WHERE id = 2", [], |r| {
+    let conclusion: (String, String) = w
+        .query_row("SELECT kind, subject FROM fact WHERE id = 2", [], |r| {
             Ok((r.get(0)?, r.get(1)?))
         })
         .unwrap();
-    assert_eq!(conclusion, ("fact".into(), None));
+    // A conclusion was a plain memory of the person's, about no one: an event now.
+    assert_eq!(conclusion, ("event".into(), "none".into()));
     assert_eq!(
         (count(&w, "seed"), count(&w, "session"), count(&w, "meter")),
         (1, 1, 2)
@@ -515,4 +518,204 @@ fn the_help_carries_the_keep_convert_drop_table() {
     ] {
         assert!(help.contains(word), "{word}");
     }
+}
+
+/// One row of the converted `fact` table.
+#[derive(Debug, PartialEq)]
+struct Row {
+    kind: String,
+    subject: String,
+    owner: Option<String>,
+    due: Option<i64>,
+    delivered: i64,
+    outcome: Option<String>,
+}
+
+fn fact_row(w: &Connection, id: i64) -> Option<Row> {
+    w.query_row(
+        "SELECT kind, subject, owner, due, delivered, outcome FROM fact WHERE id = ?1",
+        [id],
+        |r| {
+            Ok(Row {
+                kind: r.get(0)?,
+                subject: r.get(1)?,
+                owner: r.get(2)?,
+                due: r.get(3)?,
+                delivered: r.get(4)?,
+                outcome: r.get(5)?,
+            })
+        },
+    )
+    .ok()
+}
+
+/// Memories as 1.1.x wrote them: every case the last step has a rule for.
+fn memory_rows(path: &Path) {
+    let conn = Connection::open(path).unwrap();
+    conn.pragma_update(None, "foreign_keys", true).unwrap();
+    conn.execute_batch(
+        "DELETE FROM daily_event;
+         DELETE FROM fact;
+         INSERT INTO fact(id, author, audience_kind, audience_ref, kind, about_kind, about_ref,
+                          due, delivered, outcome, text, created_at, trust_delta, expires) VALUES
+         (1, 'ann', 'participants', '1', 'commitment', NULL, NULL, 1000, 1, 'kept', 'brought up', 1, NULL, NULL),
+         (2, 'ann', 'participants', '1', 'commitment', NULL, NULL, 2000, 0, NULL, 'waiting', 2, NULL, NULL),
+         (3, 'ann', 'participants', '1', 'commitment', NULL, NULL, 3000, 1, 'lapsed', 'lapsed one', 3, NULL, NULL),
+         (4, 'ann', 'participants', '1', 'commitment', NULL, NULL, NULL, 1, 'kept', 'done in the talk', 4, NULL, NULL),
+         (5, 'ann', 'participants', '1', 'fact', 'user', NULL, NULL, 0, NULL, 'likes tea', 5, NULL, NULL),
+         (6, 'ann', 'participants', '1', 'fact', NULL, NULL, NULL, 0, NULL, 'no subject', 6, NULL, NULL),
+         (7, 'user', 'world', NULL, 'fact', NULL, NULL, NULL, 0, NULL, 'user wrote it', 7, NULL, NULL),
+         (8, 'user', 'participants', '1', 'hurt', 'person', 'ann', NULL, 0, NULL, 'rude', 8, -15.0, NULL),
+         (9, 'host', 'world', NULL, 'fact', NULL, NULL, NULL, 0, NULL, 'event, swept soon', 9, NULL, 5000),
+         (10, 'host', 'world', NULL, 'fact', NULL, NULL, NULL, 0, NULL, 'event, linked', 10, NULL, NULL),
+         (11, 'ann', 'participants', '1', 'fact', 'citation', '{\"page\":\"x\"}', NULL, 0, NULL, 'cited', 11, NULL, NULL),
+         (12, 'ann', 'participants', '1', 'fact', 'person', 'bo', NULL, 0, NULL, 'about bo', 12, NULL, NULL),
+         (13, 'ann', 'participants', '1', 'commitment', NULL, NULL, 4000, 1, NULL, 'delivered, no outcome', 13, NULL, NULL);
+         INSERT INTO daily_event(id, day, at, title, text, fact) VALUES
+             (1, '2026-03-02', 9, 'Tea', 'Tea on the deck.', 10),
+             (2, '2026-03-03', 9, 'Rain', 'It rained.', NULL);
+         INSERT INTO seed(person, kind, ref, created_at) VALUES
+             ('ann', 'commitment', '1', 1), ('ann', 'event', '9', 2), ('ann', 'memory', '5', 3);
+         INSERT INTO session(channel, person, cause, opened_at, last_at) VALUES
+             (1, 'ann', 'commitment', 5, 6);
+         INSERT INTO settings VALUES ('events.per_day', '2'), ('events.tried', '99');",
+    )
+    .unwrap();
+}
+
+#[test]
+fn memories_are_sorted_into_classes_and_the_daily_events_go() {
+    for schema in [7, 9] {
+        let d = Dir::new(&format!("memories{schema}"));
+        let (src, out) = (d.path("old.sqlite"), d.path("new.sqlite"));
+        ladder_save(&src, schema, None);
+        memory_rows(&src);
+        let report = convert(&src, &out, None, None, false).unwrap();
+        let m = &report.memory;
+        assert_eq!(
+            (m.plans, m.plans_raised, m.events_from_commitments),
+            (4, 2, 1),
+            "schema {schema}"
+        );
+        // 5 and 7 stay facts; 6, 11 and 12 become events.
+        assert_eq!((m.facts_kept, m.events_from_facts, m.hurts), (2, 3, 1));
+        assert_eq!((m.event_facts, m.daily_events, m.event_seeds), (2, 2, 1));
+        assert_eq!(
+            report.dropped.settings,
+            ["events.per_day", "events.tried", "prompt.tone"]
+        );
+
+        let w = assert_current(&out, None);
+        let row = |kind: &str,
+                   subject: &str,
+                   owner: Option<&str>,
+                   due: Option<i64>,
+                   delivered: i64,
+                   outcome: Option<&str>| Row {
+            kind: kind.into(),
+            subject: subject.into(),
+            owner: owner.map(Into::into),
+            due,
+            delivered,
+            outcome: outcome.map(String::from),
+        };
+        let want = [
+            (
+                1,
+                row("plan", "none", Some("both"), Some(1000), 1, Some("raised")),
+            ),
+            (2, row("plan", "none", Some("both"), Some(2000), 0, None)),
+            (
+                3,
+                row("plan", "none", Some("both"), Some(3000), 1, Some("lapsed")),
+            ),
+            (4, row("event", "none", None, None, 1, None)),
+            (5, row("fact", "user", None, None, 0, None)),
+            (6, row("event", "none", None, None, 0, None)),
+            (7, row("fact", "user", None, None, 0, None)),
+            (8, row("hurt", "person:ann", None, None, 0, None)),
+            (11, row("event", "none", None, None, 0, None)),
+            (12, row("event", "person:bo", None, None, 0, None)),
+            (
+                13,
+                row("plan", "none", Some("both"), Some(4000), 1, Some("raised")),
+            ),
+        ];
+        for (id, expected) in want {
+            assert_eq!(
+                fact_row(&w, id),
+                Some(expected),
+                "fact {id}, schema {schema}"
+            );
+        }
+        // The world facts that told of a daily event are gone, and nothing points at them.
+        assert!(fact_row(&w, 9).is_none() && fact_row(&w, 10).is_none());
+        // A hurt keeps the trust it took, so deleting it still gives that back.
+        let delta: f64 = w
+            .query_row("SELECT trust_delta FROM fact WHERE id = 8", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(delta, -15.0);
+        // Openings and sessions say plan; the event opening is gone.
+        let kinds: Vec<String> = w
+            .prepare("SELECT kind FROM seed ORDER BY kind")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(kinds, ["memory", "plan", "words"]);
+        let cause: String = w
+            .query_row(
+                "SELECT cause FROM session WHERE person = 'ann' AND cause <> 'addressed'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(cause, "plan");
+        assert!(
+            !crate::rules::tables(&w)
+                .unwrap()
+                .iter()
+                .any(|t| t == "daily_event")
+        );
+
+        // The app reads what came across: the plans are what it raises and asks about.
+        let open: Vec<i64> = world::fact::all(&w, false)
+            .unwrap()
+            .into_iter()
+            .filter(world::fact::is_open)
+            .map(|f| f.id.0)
+            .collect();
+        assert_eq!(open, [1, 2, 13]);
+        let due: Vec<i64> = world::fact::due_plans(&w, 10_000)
+            .unwrap()
+            .into_iter()
+            .map(|f| f.id.0)
+            .collect();
+        assert_eq!(due, [2]);
+
+        // The report says all of it.
+        let text = report.to_string();
+        for line in [
+            "4 commitments -> plans (owner both; 2 brought up -> raised)",
+            "1 commitments with no due time -> events",
+            "2 daily events, 2 world facts that told of them, 1 openings of the removed kind event",
+        ] {
+            assert!(text.contains(line), "{line}\n{text}");
+        }
+    }
+}
+
+#[test]
+fn a_save_already_at_the_current_schema_is_not_sorted_again() {
+    let d = Dir::new("sorted");
+    let (src, out) = (d.path("old.sqlite"), d.path("new.sqlite"));
+    ladder_save(&src, world::SCHEMA_VERSION, None);
+    let report = convert(&src, &out, None, None, false).unwrap();
+    assert_eq!(report.memory, crate::memory::Memory::default());
+    let w = assert_current(&out, None);
+    // The fixture's fact was written by a person about no one; the step did not run on it.
+    assert_eq!(fact_row(&w, 1).unwrap().kind, "fact");
 }

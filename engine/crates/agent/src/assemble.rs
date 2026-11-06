@@ -10,6 +10,7 @@ use folio::Unit;
 use index::{Hit, Item, Level, SearchResponse};
 use world::fact::Fact;
 use world::trust::Tone;
+use world::{Outcome, Owner};
 
 use crate::agent::Frontend;
 use crate::persona::{HostLayers, Persona};
@@ -202,6 +203,9 @@ pub struct Opening<'a> {
     /// The day each memory was written, as the corpus's calendar names it, in step with
     /// `memories`; empty when the days are not shown.
     pub memory_days: Vec<String>,
+    /// The day each plan among `memories` is due, as the corpus's calendar names it, in
+    /// step with `memories` (`None` for every other class).
+    pub memory_dues: Vec<Option<String>>,
     pub memory_owner: Option<&'a str>,
     pub summary: Option<&'a str>,
     /// `(author, text)` of the last messages, oldest first.
@@ -225,6 +229,20 @@ pub struct GroupBrief {
     pub title: Option<String>,
     pub others: String,
     pub purpose: Option<String>,
+}
+
+/// The note after a plan in the memory block: its due day and who is to do it, or its
+/// due day and that it is done.
+fn plan_note(ctx: &Ctx<'_>, f: &Fact, due: &str) -> String {
+    if f.outcome == Some(Outcome::Done) {
+        return ctx.fill("harness.memory.plan.done", &[("due", due)]);
+    }
+    let owner = match f.owner.unwrap_or(Owner::Both) {
+        Owner::User => ctx.fill("harness.plan.owner.user", &[]),
+        Owner::Person => ctx.fill("harness.plan.owner.person", &[]),
+        Owner::Both => ctx.fill("harness.plan.owner.both", &[]),
+    };
+    ctx.fill("harness.memory.plan", &[("due", due), ("owner", &owner)])
 }
 
 pub fn memory_id(fact: &Fact) -> String {
@@ -290,10 +308,15 @@ pub fn block_c(ctx: &Ctx<'_>, o: &Opening<'_>) -> String {
             .enumerate()
             .map(|(i, f)| {
                 let line = format!("[#{}] {}", memory_id(f), ctx.names.sub(f.text.trim()));
-                match o.memory_days.get(i) {
+                let line = match o.memory_days.get(i) {
                     Some(day) => {
                         format!("{line}{}", ctx.fill("harness.memory.day", &[("day", day)]))
                     }
+                    None => line,
+                };
+                // A plan says when it is due and who is to do it, or that it is done.
+                match o.memory_dues.get(i).and_then(Option::as_ref) {
+                    Some(due) => format!("{line}{}", plan_note(ctx, f, due)),
                     None => line,
                 }
             })

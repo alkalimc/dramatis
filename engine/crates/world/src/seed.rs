@@ -1,8 +1,7 @@
 //! Seeds: the only reason anyone speaks unprompted.
 //!
-//! Event seeds (a commitment falling due) come before daily ones (the user's birthday, a memory about the
-//! user worth asking after, the user's recent words hitting his units, a daily event of
-//! the day he is part of); within a class
+//! Event seeds (a plan falling due) come before daily ones (the user's birthday, a memory
+//! about the user worth asking after, the user's recent words hitting his units); within a class
 //! whoever has gone longest without talking with the user goes first. At most one person
 //! opens per occasion, and four experience limits hold on every tier. A seed held back
 //! stays undelivered for the next chance.
@@ -13,27 +12,24 @@ use rusqlite::{Connection, OptionalExtension};
 
 use crate::channel::{self, Channel};
 use crate::clock::{self, Now};
-use crate::event;
-use crate::fact::{self, About, Audience};
+use crate::fact::{self, Audience, Subject};
 use crate::params::{Pace, QuietHours, Seed as SeedParams, Session as SessionParams};
 use crate::quota::{self, Band};
 use crate::session::{self, Budget, Cause};
-use crate::types::{ChannelId, FactId, FactKind, MessageId, Mode, Outcome, PersonId};
+use crate::types::{ChannelId, FactId, FactKind, MessageId, Mode, PersonId};
 use crate::{Result, away, bond, message, settings};
 
 /// What a seed is, with what it points at.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum SeedKind {
-    /// A commitment fell due. Also thaws a frozen person.
-    Commitment(FactId),
+    /// A plan fell due. Also thaws a frozen person.
+    Plan(FactId),
     /// The user's birthday, in this local year.
     Birthday(i32),
     /// The newest memory about the user he can see, not yet used as a seed.
     Memory(FactId),
     /// The user's recent words (this message) hit his units.
     Words(MessageId),
-    /// A daily event of today that involves him (the fact that tells of it).
-    Happening(FactId),
     /// He has not talked with the user for a while, or the group has been silent: he
     /// drops by with nothing in particular to say. Today's date as `yyyymmdd`, and the
     /// group when it is a group he speaks in (so a visit there and a visit to the user's
@@ -43,16 +39,15 @@ pub enum SeedKind {
 
 impl SeedKind {
     pub fn is_event(&self) -> bool {
-        matches!(self, Self::Commitment(_))
+        matches!(self, Self::Plan(_))
     }
 
     fn encode(&self) -> (&'static str, String) {
         match self {
-            Self::Commitment(f) => ("commitment", f.0.to_string()),
+            Self::Plan(f) => ("plan", f.0.to_string()),
             Self::Birthday(y) => ("birthday", y.to_string()),
             Self::Memory(f) => ("memory", f.0.to_string()),
             Self::Words(m) => ("words", m.0.to_string()),
-            Self::Happening(f) => ("event", f.0.to_string()),
             Self::Visit(d, None) => ("visit", d.to_string()),
             Self::Visit(d, Some(g)) => ("visit", format!("{d}:{}", g.0)),
         }
@@ -76,9 +71,9 @@ pub struct Candidate {
     /// Chunk ids for the opening's attachment.
     pub material: Vec<String>,
     /// People the seed involves besides him (the other participants of the channel a
-    /// commitment was made in).
+    /// plan was made in).
     pub involved: Vec<PersonId>,
-    /// A channel the seed belongs to (a commitment made in a group).
+    /// A channel the seed belongs to (a plan made in a group).
     pub origin: Option<ChannelId>,
     pub last_seen: Option<i64>,
 }
@@ -106,7 +101,7 @@ pub struct Opening {
     pub channel: ChannelId,
     pub kind: SeedKind,
     pub material: Vec<String>,
-    /// The fact the seed is about (commitment, memory).
+    /// The fact the seed is about (plan, memory).
     pub fact: Option<FactId>,
 }
 
@@ -143,7 +138,7 @@ pub enum Planned {
 pub enum Occasion<'a> {
     /// The user opened the app or came back: daily seeds and every backlogged event.
     Presence { words: &'a [WordsHit] },
-    /// Something happened (a commitment fell due, an event was queued): event seeds only.
+    /// Something happened (a plan fell due): event seeds only.
     Event,
 }
 
@@ -164,16 +159,16 @@ fn used(conn: &Connection, person: Option<&PersonId>, kind: &SeedKind) -> Result
         .is_some())
 }
 
-/// Commitments due now, as seeds for the one person each is with. The disabled are
-/// skipped; frozen people count (a due commitment is a trigger).
-fn commitment_candidates(conn: &Connection, now: i64) -> Result<Vec<Candidate>> {
+/// Plans due now, as seeds for the one person each is with. The disabled are
+/// skipped; frozen people count (a due plan is a trigger).
+fn plan_candidates(conn: &Connection, now: i64) -> Result<Vec<Candidate>> {
     let mut out = Vec::new();
-    for f in fact::due_commitments(conn, now)? {
+    for f in fact::due_plans(conn, now)? {
         let reach = fact::audience_persons(conn, &f.audience)?.unwrap_or_default();
         let reach = bond::filter_disabled(conn, reach)?;
         let pick = |p: Option<&PersonId>| p.filter(|p| reach.contains(p)).cloned();
-        let about = match &f.about {
-            Some(About::Person(p)) => Some(p),
+        let about = match &f.subject {
+            Some(Subject::Person(p)) => Some(p),
             _ => None,
         };
         let person = pick(f.author.person())
@@ -188,7 +183,7 @@ fn commitment_candidates(conn: &Connection, now: i64) -> Result<Vec<Candidate>> 
             last_seen: last_seen(conn, &person)?,
             involved: reach.iter().filter(|p| **p != person).cloned().collect(),
             person,
-            kind: SeedKind::Commitment(f.id),
+            kind: SeedKind::Plan(f.id),
             material: Vec::new(),
             origin,
         });
@@ -196,7 +191,7 @@ fn commitment_candidates(conn: &Connection, now: i64) -> Result<Vec<Candidate>> 
     Ok(out)
 }
 
-/// The three daily seeds for every enabled person.
+/// The daily seeds for every enabled person.
 fn daily_candidates(
     conn: &Connection,
     now: Now,
@@ -224,7 +219,7 @@ fn daily_candidates(
         }
         let mut memory = None;
         for f in fact::visible_to_person(conn, p)?.into_iter().rev() {
-            if f.kind != FactKind::Fact || f.about != Some(About::User) {
+            if f.kind != FactKind::Fact || f.subject != Some(Subject::User) {
                 continue;
             }
             let k = SeedKind::Memory(f.id);
@@ -235,14 +230,6 @@ fn daily_candidates(
         }
         if let Some(k) = memory {
             push(k, Vec::new())?;
-        }
-        // Today's happening he is part of: the newest he has not brought up yet.
-        for f in event::facts_for(conn, p, now)?.into_iter().rev() {
-            let k = SeedKind::Happening(f.id);
-            if !used(conn, Some(p), &k)? {
-                push(k, Vec::new())?;
-                break;
-            }
         }
     }
     out.extend(visit_candidates(conn, &enabled, now, pace)?);
@@ -334,7 +321,7 @@ pub fn candidates(
     now: Now,
     pace: &Pace,
 ) -> Result<Vec<Candidate>> {
-    let mut out = commitment_candidates(conn, now.ms)?;
+    let mut out = plan_candidates(conn, now.ms)?;
     if let Occasion::Presence { words } = occasion {
         out.extend(daily_candidates(conn, now, words, pace)?);
     }
@@ -342,14 +329,9 @@ pub fn candidates(
     Ok(out)
 }
 
-/// When the newest unprompted opening was delivered, or the newest daily event made.
+/// When the newest unprompted opening was delivered.
 pub fn last_opening(conn: &Connection) -> Result<Option<i64>> {
-    Ok(conn.query_row(
-        "SELECT nullif(max(coalesce((SELECT max(delivered_at) FROM seed), 0), \
-                coalesce((SELECT max(at) FROM daily_event), 0)), 0)",
-        [],
-        |r| r.get(0),
-    )?)
+    Ok(conn.query_row("SELECT max(delivered_at) FROM seed", [], |r| r.get(0))?)
 }
 
 /// The waking day cut into `total` equal parts, each holding one slot at a place drawn
@@ -485,7 +467,7 @@ pub fn in_conversation(conn: &Connection, now: i64, session: &SessionParams) -> 
 
 /// Where a candidate opens: an enabled group he is in that the seed matches (everyone
 /// it involves is there, or its topic matches), else his direct channel, which needs him
-/// enabled unless the seed is a due commitment. `None`: nowhere.
+/// enabled unless the seed is a due plan. `None`: nowhere.
 fn place(conn: &Connection, c: &Candidate, topic: &dyn TopicMatch) -> Result<Option<ChannelId>> {
     for g in channel::enabled_groups_of(conn, &c.person)? {
         let members = g.persons();
@@ -495,8 +477,8 @@ fn place(conn: &Connection, c: &Candidate, topic: &dyn TopicMatch) -> Result<Opt
         }
     }
     let mode = bond::mode(conn, &c.person)?;
-    let may = mode == Mode::Enabled
-        || (mode == Mode::Frozen && matches!(c.kind, SeedKind::Commitment(_)));
+    let may =
+        mode == Mode::Enabled || (mode == Mode::Frozen && matches!(c.kind, SeedKind::Plan(_)));
     if !may {
         return Ok(None);
     }
@@ -592,7 +574,7 @@ pub fn plan(
             channel
         };
         let fact = match c.kind {
-            SeedKind::Commitment(f) | SeedKind::Memory(f) | SeedKind::Happening(f) => Some(f),
+            SeedKind::Plan(f) | SeedKind::Memory(f) => Some(f),
             _ => None,
         };
         return Ok(Planned::Open(Opening {
@@ -647,7 +629,7 @@ impl Spots {
 }
 
 /// The agent made the opening call and stored `message`: the seed is used, so the same
-/// thing is brought up once. A due commitment is marked delivered and, for a frozen
+/// thing is brought up once. A due plan is marked raised and, for a frozen
 /// person, thaws him for one session in which he may answer the user's reply.
 pub fn delivered(conn: &Connection, opening: &Opening, message: MessageId, now: i64) -> Result<()> {
     let (k, r) = opening.kind.encode();
@@ -668,10 +650,11 @@ pub fn delivered(conn: &Connection, opening: &Opening, message: MessageId, now: 
         ),
     )?;
     let cause = match opening.kind {
-        SeedKind::Commitment(f) => {
-            // The person opened with it as the reason: that is keeping it.
-            fact::close(conn, f, Outcome::Kept)?;
-            Cause::Commitment
+        SeedKind::Plan(f) => {
+            // The person opened with it as the reason: it is raised, and stays open
+            // until the talk settles it.
+            fact::raise(conn, f)?;
+            Cause::Plan
         }
         _ => Cause::Opening,
     };
@@ -766,7 +749,7 @@ mod tests {
                 FactKind::Fact,
                 text,
             )
-            .about(About::User),
+            .subject(Subject::User),
             at,
         )
         .unwrap()
@@ -836,13 +819,13 @@ mod tests {
         let cc = channel::direct(&w, &p("c")).unwrap();
         let due = fact::write(
             &w,
-            &NewFact::new(
+            &NewFact::plan(
                 Actor::User,
                 Audience::Participants(cc),
-                FactKind::Commitment,
+                crate::Owner::Both,
+                T0 - 1,
                 "call back",
-            )
-            .due(T0 - 1),
+            ),
             2,
         )
         .unwrap()
@@ -853,7 +836,7 @@ mod tests {
         };
         assert_eq!(
             (o.person.clone(), o.kind.clone()),
-            (p("c"), SeedKind::Commitment(due))
+            (p("c"), SeedKind::Plan(due))
         );
     }
 
@@ -864,13 +847,13 @@ mod tests {
         let c = channel::direct(&w, &p("fz")).unwrap();
         let f = fact::write(
             &w,
-            &NewFact::new(
+            &NewFact::plan(
                 Actor::User,
                 Audience::Participants(c),
-                FactKind::Commitment,
+                crate::Owner::Both,
+                T0 - 1,
                 "call back",
-            )
-            .due(T0 - 1),
+            ),
             1,
         )
         .unwrap()
@@ -902,6 +885,47 @@ mod tests {
         let g = channel::create_group(&w, &[p("fz")], None, Origin::User).unwrap();
         channel::add_participant(&w, g, &Actor::Host).unwrap();
         let _ = g;
+    }
+
+    #[test]
+    fn only_a_waiting_plan_is_a_seed_and_an_event_or_a_settled_plan_never_is() {
+        let w = world();
+        let env = Env::new(&w);
+        enable(&w, &["a"]);
+        bond::touch_user(&w, &p("a"), T0).unwrap();
+        let c = channel::direct(&w, &p("a")).unwrap();
+        let aud = Audience::Participants(c);
+        // An event about the user is not a memory seed; neither is one that ended.
+        let event = NewFact::new(
+            Actor::Person(p("a")),
+            aud.clone(),
+            FactKind::Event,
+            "fixed the lamp",
+        )
+        .subject(Subject::User);
+        fact::write(&w, &event, 1).unwrap();
+        let plan = |text: &str| {
+            let new = NewFact::plan(Actor::User, aud.clone(), crate::Owner::Both, T0 - 1, text);
+            fact::write(&w, &new, 1).unwrap().id()
+        };
+        let (done, dropped) = (plan("send it"), plan("call"));
+        fact::settle(&w, done, crate::Outcome::Done).unwrap();
+        fact::settle(&w, dropped, crate::Outcome::Dropped).unwrap();
+        assert_eq!(presence(&w, &env, ready(T0)), Planned::Held(Held::NoSeed));
+        let waiting = plan("visit the lab");
+        let Planned::Open(o) = presence(&w, &env, ready(T0)) else {
+            panic!()
+        };
+        assert_eq!(o.kind, SeedKind::Plan(waiting));
+        deliver(&w, &o, T0);
+        assert_eq!(
+            fact::get(&w, waiting).unwrap().outcome,
+            Some(crate::Outcome::Raised)
+        );
+        assert!(
+            fact::is_open(&fact::get(&w, waiting).unwrap()),
+            "raised is still open"
+        );
     }
 
     #[test]
@@ -1027,13 +1051,13 @@ mod tests {
         let g = channel::create_group(&w, &[p("a"), p("b")], Some("ships"), Origin::User).unwrap();
         let f = fact::write(
             &w,
-            &NewFact::new(
+            &NewFact::plan(
                 Actor::User,
                 Audience::Participants(g),
-                FactKind::Commitment,
+                crate::Owner::Both,
+                T0 - 1,
                 "meet",
-            )
-            .due(T0 - 1),
+            ),
             1,
         )
         .unwrap()

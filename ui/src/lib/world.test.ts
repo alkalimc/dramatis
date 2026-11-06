@@ -1,12 +1,13 @@
 import type { FactView } from "../api";
-import { categoryOf, recentByCategory } from "./world";
+import { byClass, isOpenPlan, planState } from "./world";
 
 const fact = (id: string, over: Partial<FactView>, minutesAgo = 0): FactView => ({
   id,
   author: { kind: "user" },
   audience: { kind: "world" },
   kind: "fact",
-  about: null,
+  subject: null,
+  owner: null,
   due: null,
   delivered: false,
   outcome: null,
@@ -16,24 +17,29 @@ const fact = (id: string, over: Partial<FactView>, minutesAgo = 0): FactView => 
   ...over,
 });
 
-test("a memory is a promise or a hurt by its kind, else by who can recall it", () => {
-  expect(categoryOf(fact("a", { kind: "commitment" }))).toBe("commitment");
-  expect(categoryOf(fact("a", { kind: "hurt", audience: { kind: "own", person: { id: "p", name: "P" } } }))).toBe("hurt");
-  expect(categoryOf(fact("a", { audience: { kind: "own", person: { id: "p", name: "P" } } }))).toBe("own");
-  expect(categoryOf(fact("a", { audience: { kind: "participants", channel: "c", persons: [] } }))).toBe("said");
-  expect(categoryOf(fact("a", {}))).toBe("world");
+const plan = (id: string, over: Partial<FactView>, minutesAgo = 0) => fact(id, { kind: "plan", owner: "both", due: "2026-02-01T10:00:00Z", ...over }, minutesAgo);
+
+test("memories group by class in a fixed order, empty classes left out", () => {
+  const groups = byClass([fact("h", { kind: "hurt" }), fact("e", { kind: "event" }), plan("p", {}), fact("f1", {}, 1), fact("f2", {}, 0)]);
+  expect(groups.map((g) => g.kind)).toEqual(["fact", "plan", "event", "hurt"]);
+  expect(groups[0].items.map((f) => f.id)).toEqual(["f2", "f1"]);
+  expect(byClass([fact("e", { kind: "event" })]).map((g) => g.kind)).toEqual(["event"]);
 });
 
-test("the recent cards take the newest few of each category, not the newest overall", () => {
-  const facts = [
-    ...[0, 1, 2, 3, 4].map((i) => fact(`w${i}`, {}, i)),
-    fact("promise", { kind: "commitment" }, 500),
-    fact("gone", { kind: "commitment" }, 1),
-  ];
-  facts[6] = { ...facts[6], retracted: true };
-  const groups = recentByCategory(facts, 3);
-  expect(groups.map((g) => g.category)).toEqual(["world", "commitment"]);
-  expect(groups[0].items.map((f) => f.id)).toEqual(["w0", "w1", "w2"]);
-  // An old promise still shows: the world's newer memories do not push it out.
-  expect(groups[1].items.map((f) => f.id)).toEqual(["promise"]);
+test("open plans come first, soonest due first, then the ended ones", () => {
+  const later = plan("later", { due: "2026-03-01T10:00:00Z" }, 5);
+  const soon = plan("soon", { due: "2026-02-01T10:00:00Z", outcome: "raised" }, 6);
+  const done = plan("done", { outcome: "done" }, 0);
+  const dropped = plan("dropped", { outcome: "dropped" }, 3);
+  const [{ items }] = byClass([done, later, dropped, soon]);
+  expect(items.map((f) => f.id)).toEqual(["soon", "later", "done", "dropped"]);
+});
+
+test("a plan is open until it is done, dropped or lapsed; a raised one is still open", () => {
+  expect(planState(plan("a", {}))).toBe("open");
+  expect(planState(plan("a", { outcome: "raised" }))).toBe("raised");
+  expect(isOpenPlan(plan("a", { outcome: "raised" }))).toBe(true);
+  for (const outcome of ["done", "dropped", "lapsed"] as const) expect(isOpenPlan(plan("a", { outcome }))).toBe(false);
+  expect(isOpenPlan(plan("a", { retracted: true }))).toBe(false);
+  expect(isOpenPlan(fact("a", {}))).toBe(false);
 });

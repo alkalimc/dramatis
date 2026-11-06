@@ -36,18 +36,13 @@ impl Engine {
             author: convert::author(&f.author),
             audience,
             kind: convert::fact_kind(f.kind),
-            about: f.about.as_ref().map(|a| match a {
-                fact::About::Fact(x) => About::Fact {
-                    id: convert::fact_id(*x),
-                },
-                fact::About::Person(p) => About::Person {
+            subject: f.subject.as_ref().map(|a| match a {
+                fact::Subject::Person(p) => Subject::Person {
                     id: convert::person_id(p),
                 },
-                fact::About::User => About::User,
-                fact::About::Citation(c) => About::Citation {
-                    citation: convert::citation(c),
-                },
+                fact::Subject::User => Subject::User,
             }),
+            owner: f.owner.map(convert::fact_owner),
             due: f.due.map(|ms| convert::ts(ms, offset)),
             delivered: f.delivered,
             outcome: f.outcome.map(convert::fact_outcome),
@@ -103,12 +98,30 @@ impl Engine {
             fact::restore(&w, f)
         }
         .map_err(world_err)?;
-        // A happening's fact is the same memory as its entry under recently on board.
-        let event = world::event::follow_fact(&w, f, delete).map_err(world_err)?;
+        drop(w);
+        self.changed(vec![WorldChange::Fact { id: id.clone() }]);
+        Ok(())
+    }
+
+    pub(crate) fn settle_plan_impl(&self, id: &FactId, mark: PlanMark) -> ApiResult<()> {
+        let f = convert::world_fact(id)?;
+        let w = self.w();
+        let plan = fact::get(&w, f).map_err(world_err)?;
+        if plan.kind != world::FactKind::Plan {
+            return Err(ApiError::Invalid {
+                field: "fact".into(),
+            });
+        }
+        let outcome = match mark {
+            PlanMark::Done => world::Outcome::Done,
+            PlanMark::Dropped => world::Outcome::Dropped,
+        };
+        let trust = &self.params.world.trust;
+        fact::mark(&w, f, outcome, trust).map_err(world_err)?;
         drop(w);
         let mut changes = vec![WorldChange::Fact { id: id.clone() }];
-        if event {
-            changes.push(WorldChange::Event);
+        if mark == PlanMark::Done {
+            changes.push(WorldChange::Digest);
         }
         self.changed(changes);
         Ok(())

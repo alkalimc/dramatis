@@ -15,6 +15,7 @@
 mod bridge;
 mod convert;
 mod ladder;
+mod memory;
 mod rules;
 #[cfg(test)]
 mod tests;

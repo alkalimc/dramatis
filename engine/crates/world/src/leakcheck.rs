@@ -255,6 +255,7 @@ fn rollover_summary(s: &Scene) -> Result<(), String> {
                 kind: wrapup::MemoryKind::Fact,
                 text: "the user likes rain".into(),
                 due: None,
+                owner: None,
             }],
             ..Args::default()
         },

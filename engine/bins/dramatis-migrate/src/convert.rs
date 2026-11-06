@@ -15,6 +15,7 @@ use world::World;
 
 use crate::bridge::{self, Converted};
 use crate::ladder::{self, Family, Source};
+use crate::memory::{self, Memory};
 use crate::rules::{self, Dropped};
 
 /// Why a conversion did not finish. A wrong password is told apart so it can be asked again.
@@ -64,6 +65,8 @@ pub struct Report {
     /// Rows per table: before, after.
     pub kept: BTreeMap<String, (i64, i64)>,
     pub converted: Converted,
+    /// How the memories were sorted into classes, and what went with the daily events.
+    pub memory: Memory,
     pub dropped: Dropped,
     /// Openings and sessions of removed kinds (request family only).
     pub seeds_dropped: i64,
@@ -113,6 +116,31 @@ impl fmt::Display for Report {
                 self.converted.conclusions
             )?;
         }
+        let m = &self.memory;
+        if m.plans > 0 {
+            writeln!(
+                f,
+                "convert {:>7} commitments -> plans (owner both; {} brought up -> raised)",
+                m.plans, m.plans_raised
+            )?;
+        }
+        if m.events_from_commitments > 0 {
+            writeln!(
+                f,
+                "convert {:>7} commitments with no due time -> events",
+                m.events_from_commitments
+            )?;
+        }
+        if m.facts_kept + m.events_from_facts > 0 {
+            writeln!(
+                f,
+                "convert {:>7} facts -> facts (about the user), {} -> events (about no one in particular)",
+                m.facts_kept, m.events_from_facts
+            )?;
+        }
+        if m.hurts > 0 {
+            writeln!(f, "keep    {:>7} hurts as they are", m.hurts)?;
+        }
         if self.converted.asks > 0 {
             writeln!(
                 f,
@@ -125,6 +153,13 @@ impl fmt::Display for Report {
             "drop    {:>7} model log segments, {} entries (prompt material)",
             self.dropped.log_segments, self.dropped.log_entries
         )?;
+        if m.daily_events + m.event_facts + m.event_seeds > 0 {
+            writeln!(
+                f,
+                "drop    {:>7} daily events, {} world facts that told of them, {} openings of the removed kind event",
+                m.daily_events, m.event_facts, m.event_seeds
+            )?;
+        }
         for (table, n) in &self.dropped.tables {
             writeln!(f, "drop    {n:>7} {table} (not in the current layout)")?;
         }
@@ -305,6 +340,7 @@ fn run(
         },
         kept: BTreeMap::new(),
         converted: Converted::default(),
+        memory: Memory::default(),
         dropped: Dropped::default(),
         seeds_dropped: 0,
         sessions_dropped: 0,
@@ -317,10 +353,17 @@ fn run(
     match source.family {
         Family::Ladder => {
             conn.pragma_update(None, "foreign_keys", true)?;
-            ladder::climb(&mut conn, source.schema)?;
+            ladder::climb_to(&mut conn, source.schema, ladder::REQUEST_BRIDGE_TO)?;
         }
         Family::Request => report.converted = bridge::rebuild(&mut conn)?,
     }
+    // The last step sorts memories into classes; what it will do is counted first.
+    let at: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
+    if at == ladder::REQUEST_BRIDGE_TO {
+        report.memory = memory::survey(&conn)?;
+    }
+    conn.pragma_update(None, "foreign_keys", true)?;
+    ladder::climb(&mut conn, at)?;
     conn.pragma_update(None, "foreign_keys", true)?;
     report.dropped = rules::apply(&conn)?;
     world::meta::write(
@@ -338,6 +381,7 @@ fn run(
         };
         let expected = match table.as_str() {
             "settings" => was - report.dropped.settings.len() as i64,
+            "fact" => was - report.memory.event_facts,
             "seed" | "session" if source.family == Family::Request => {
                 if table == "seed" {
                     report.seeds_dropped = was - now
@@ -346,7 +390,8 @@ fn run(
                 }
                 now
             }
-            "seed" | "session" => was,
+            "seed" => was - report.memory.event_seeds,
+            "session" => was,
             t if CHANGES.contains(&t) => continue,
             _ => was,
         };

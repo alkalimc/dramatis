@@ -13,6 +13,9 @@
 //! A save with no `save_meta` is any schema below 8. The steps are history: they are never
 //! edited. A change to the current layout adds a step here (and edits `world`'s
 //! `schema.sql`); a test checks that the steps and that file give the same tables.
+//!
+//! The request family is rebuilt into the layout of schema 9 (`SCHEMA_9`) and climbs from
+//! there, so the steps above 9 are the one path for both families.
 
 use rusqlite::Connection;
 
@@ -24,7 +27,13 @@ pub struct Step {
     pub note: &'static str,
 }
 
-pub const STEPS: [Step; 9] = [
+/// The layout of schema 9 as 1.1.1 wrote it, which the request family is rebuilt into.
+pub const SCHEMA_9: &str = include_str!("../steps/schema9.sql");
+
+/// The schema number the request family's rebuild reaches before the later steps.
+pub const REQUEST_BRIDGE_TO: i64 = 9;
+
+pub const STEPS: [Step; 10] = [
     Step {
         to: 1,
         sql: include_str!("../steps/0001.sql"),
@@ -70,6 +79,11 @@ pub const STEPS: [Step; 9] = [
         sql: include_str!("../steps/0009.sql"),
         note: "daily_event.hidden (0: shown)",
     },
+    Step {
+        to: 10,
+        sql: include_str!("../steps/0010.sql"),
+        note: "memory classes: fact rebuilt (commitment -> plan with owner both and outcome kept -> raised, a commitment with no due time or a fact not about the user -> event, about -> subject); daily events, their world facts and event seeds dropped; seed and session rebuilt with plan for commitment",
+    },
 ];
 
 /// The request family's own steps, kept only so the tests can build a save as those
@@ -111,6 +125,7 @@ impl Source {
             (Family::Request, _) => "a development build before 1.0.0",
             (Family::Ladder, 7) => "1.0.4 to 1.1.0",
             (Family::Ladder, 8 | 9) => "1.1.1",
+            (Family::Ladder, 10) => "this release",
             (Family::Ladder, _) => "a development build before 1.0.4",
         }
     }
@@ -148,13 +163,25 @@ pub fn pending(from: &Source) -> Vec<String> {
             .filter(|s| s.to > from.schema)
             .map(|s| format!("schema {} -> {}: {}", s.to - 1, s.to, s.note))
             .collect(),
-        Family::Request => vec![crate::bridge::NOTE.to_owned()],
+        Family::Request => std::iter::once(crate::bridge::NOTE.to_owned())
+            .chain(
+                STEPS
+                    .iter()
+                    .filter(|s| s.to > REQUEST_BRIDGE_TO)
+                    .map(|s| format!("schema {} -> {}: {}", s.to - 1, s.to, s.note)),
+            )
+            .collect(),
     }
 }
 
 /// Apply the steps above `from` to `conn`, each in its own transaction with its version.
 pub fn climb(conn: &mut Connection, from: i64) -> rusqlite::Result<()> {
-    for step in STEPS.iter().filter(|s| s.to > from) {
+    climb_to(conn, from, STEPS.len() as i64)
+}
+
+/// Apply the steps above `from` up to and including schema `to`.
+pub fn climb_to(conn: &mut Connection, from: i64, to: i64) -> rusqlite::Result<()> {
+    for step in STEPS.iter().filter(|s| s.to > from && s.to <= to) {
         let tx = conn.transaction()?;
         tx.execute_batch(step.sql)?;
         tx.pragma_update(None, "user_version", step.to)?;
@@ -307,6 +334,17 @@ mod tests {
             .execute_batch("ALTER TABLE meter ADD COLUMN extra INTEGER")
             .unwrap();
         assert_ne!(describe(&built), a);
+    }
+
+    /// The request family's rebuild target is the layout the ladder had at its bridge number,
+    /// so the later steps apply to it as to any save of that schema.
+    #[test]
+    fn the_frozen_schema_9_is_what_the_ladder_makes_at_9() {
+        let mut stepped = Connection::open_in_memory().unwrap();
+        climb_to(&mut stepped, 0, REQUEST_BRIDGE_TO).unwrap();
+        let built = Connection::open_in_memory().unwrap();
+        built.execute_batch(SCHEMA_9).unwrap();
+        assert_eq!(describe(&stepped), describe(&built));
     }
 
     #[test]

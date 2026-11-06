@@ -82,10 +82,13 @@ anything else       send it to the current channel
     (
         "cli.help.memories",
         "Memories
-/memories [person]  numbered memories, or those a person may recall; deleted ones last
+/memories [person]  numbered memories by class (facts, plans, events, hurts), or those a
+                    person may recall; deleted ones last
 /forget <n>         delete memory n of that list
 /restore <n>        bring back a deleted memory
-/edit <n> <text>    rewrite memory n",
+/edit <n> <text>    rewrite memory n
+/done <n>, /drop <n>
+                    mark plan n of that list done or dropped; it is not raised again",
     ),
     (
         "cli.help.saves",
@@ -110,14 +113,10 @@ anything else       send it to the current channel
                     encrypt this save with a password, change it, or remove it; asked for
                     at start when a save is encrypted
 /tier [level]       how much the people may do on their own: low, middle, high,
-                    extra_high, max, ultra; a higher level also means more visits and
-                    happenings a day
+                    extra_high, max, ultra; a higher level also means more visits a day
 /quiet [on|off|HH:MM-HH:MM]  hours when nobody comes to you unprompted
-/events [on|off|n|now]  the small happenings of the day the host tells of: list them,
-                    switch them, set how many a day (up to what the tier allows), or
-                    make one now to try the wording
 /away [on|off]      away mode: while on nobody comes to you, nothing is sent, and the
-                    visits and happenings that fall due count as spent; writing a message
+                    visits that fall due count as spent; writing a message
                     turns it off
 /lang [corpus|en]   the words of the interface: the corpus's language or English; the
                     people keep speaking the corpus's language",
@@ -138,7 +137,7 @@ anything else       send it to the current channel
 /storage [clear avatars|audio|all]  disk use by kind; empty the avatar or audio cache
 /help, /quit        this text; leave (Ctrl-D also works)
 Short forms: /ls /t /g /c /lib /time /mem /h /r /src /s /? /open /exit /q
-Tab completes command names, their fixed words (/tier, /quiet, /events, /away, /lang, /library,
+Tab completes command names, their fixed words (/tier, /quiet, /away, /lang, /library,
 /read, /chats, /storage, /password), person names (/talk, /group, /invite, /remove, /who,
 /mode, /memories) and save names (/save).
 A line that starts with a slash is a command and Enter runs it. With --plain each input
@@ -269,10 +268,23 @@ line is one message.",
     ("cli.audience.channel", "channel {channel} ({names})"),
     ("cli.memories.seen_by", "    seen by: {who}"),
     ("cli.memories.none", "no memories"),
+    ("cli.memories.class.fact", "Facts"),
+    ("cli.memories.class.plan", "Plans"),
+    ("cli.memories.class.event", "Events"),
+    ("cli.memories.class.hurt", "Hurts"),
+    ("cli.plan.detail", "due {due}; {owner}; {state}"),
+    ("cli.plan.owner.user", "yours to do"),
+    ("cli.plan.owner.person", "theirs to do"),
+    ("cli.plan.owner.both", "both"),
+    ("cli.plan.state.open", "open"),
+    ("cli.plan.state.raised", "raised, open"),
+    ("cli.plan.state.done", "done"),
+    ("cli.plan.state.dropped", "dropped"),
+    ("cli.plan.state.lapsed", "lapsed"),
     ("cli.memories.deleted_mark", "(deleted)"),
     (
         "cli.memories.summary",
-        "{live} memories, {deleted} deleted; /forget, /restore or /edit <n>",
+        "{live} memories, {deleted} deleted; /forget, /restore or /edit <n>; /done or /drop <n> for a plan",
     ),
     ("cli.memory.no_list", "no list yet: /memories first"),
     ("cli.memory.no_such", "no such memory in the last list"),
@@ -281,6 +293,9 @@ line is one message.",
         "that one is deleted; /restore it first",
     ),
     ("cli.memory.not_deleted", "that one is not deleted"),
+    ("cli.memory.not_plan", "that one is not a plan"),
+    ("cli.memory.done", "marked done; /memories lists again"),
+    ("cli.memory.dropped", "dropped; /memories lists again"),
     ("cli.memory.deleted", "deleted; /memories lists again"),
     ("cli.memory.restored", "restored; /memories lists again"),
     ("cli.memory.rewritten", "rewritten; /memories lists again"),
@@ -394,8 +409,6 @@ line is one message.",
     ),
     ("cli.quiet.on", "quiet hours on, {from} to {to}"),
     ("cli.quiet.off", "quiet hours off"),
-    ("cli.usage.events", "usage: /events [on|off|0 to {max}]"),
-    ("cli.events.not_made", "No happening came of it."),
     ("cli.usage.away", "usage: /away [on|off]"),
     (
         "cli.away.on",
@@ -406,12 +419,8 @@ line is one message.",
     ("cli.prompt.away", "away"),
     (
         "cli.tier.pacing",
-        "this level also sets how often people come by: up to {visits} visits and {events} \
-         daily events a day",
+        "this level also sets how often people come by: up to {visits} visits a day",
     ),
-    ("cli.events.on", "daily events on, {n} a day"),
-    ("cli.events.off", "daily events off"),
-    ("cli.events.none", "nothing has happened yet"),
     (
         "cli.save.busy",
         "a reply is still being written; try again when it ends",
@@ -626,6 +635,14 @@ line is one message.",
         "usage: /restore <n>, a number from /memories",
     ),
     (
+        "cli.usage.done",
+        "usage: /done <n>, a number from /memories",
+    ),
+    (
+        "cli.usage.drop",
+        "usage: /drop <n>, a number from /memories",
+    ),
+    (
         "cli.usage.edit",
         "usage: /edit <n> <new text>, n from /memories",
     ),
@@ -772,7 +789,7 @@ line is one message.",
     ("host.can.explain", "Explains how things work here"),
     (
         "cli.host.commands",
-        "/host talks to it; /events sets the daily happenings; /about shows updates",
+        "/host talks to it; /about shows updates",
     ),
     (
         "cli.update.ask",

@@ -105,12 +105,6 @@ const DEFAULTS: &[(&str, &str)] = &[
          and I can explain any of them.",
     ),
     (
-        "host.event.frame",
-        "Something small happened today, if you would like to hear it.\n\n{title}\n{text}\
-         |A little news from today, whenever you have a moment.\n\n{title}\n{text}\
-         |Just so you know, there was a small happening today.\n\n{title}\n{text}",
-    ),
-    (
         "host.intro.app",
         "Welcome. The terminal is maintained by alkali. You can talk to anyone on the \
          Roster, start a group, and ask me for anything: \
@@ -324,33 +318,36 @@ const DEFAULTS: &[(&str, &str)] = &[
     (
         "harness.wrapup",
         "The conversation is closing. Step out of the scene and do not answer as the \
-         character. Give only the wrap-up: write only what will still be \
-         worth knowing days from now, as short memories: a lasting fact about {user} (a \
-         preference, a plan, circumstances, a relationship), something agreed or promised, \
-         or something that changed between you. What was said in this conversation, \
-         greetings, small talk, reminders someone gave, anyone's own intention to keep \
-         caring, and anything already among the memories listed below are not memories. \
-         Writing nothing is the normal result of an ordinary chat. Anything either of you \
-         said you would do, and can do within a talk with {user}, becomes a promise with \
-         its date, in the calendar the context line shows. Going elsewhere, asking others \
-         or checking other chats is not something a person can promise. Use the wrapup call if it is available; otherwise reply \
-         with just the JSON object the schema describes.",
+         character. Give only the wrap-up: write only what will still be worth knowing days \
+         from now, as short memories of three classes. A fact is a lasting circumstance of \
+         {user} (a preference, a situation, someone close). A plan is something agreed or \
+         promised for a time, with its date in the calendar the context line shows and who \
+         is to do it: {user}, the person, or both; only what can be done within a talk with \
+         {user} is a plan, not going elsewhere, asking others or checking other chats. An \
+         event is a concrete thing that happened between you and {user}. What was said in \
+         this conversation, greetings, small talk, reminders someone gave, anyone's own \
+         intention to keep caring, and anything already among the memories listed below are \
+         not memories. Writing nothing is the normal result of an ordinary chat. Where open \
+         plans are listed below, report each as done, dropped or still open, from what was \
+         said. Use the wrapup call if it is available; otherwise reply with just the JSON \
+         object the schema describes.",
     ),
     (
         "harness.wrapup.summary",
         "The conversation moves to a new log. Step out of the scene and do not answer as the \
-         character. Give only the wrap-up: write only what will still be \
-         worth knowing days from now, as short memories: a lasting fact about {user} (a \
-         preference, a plan, circumstances, a relationship), something agreed or promised, \
-         or something that changed between you. What was said in this conversation, \
-         greetings, small talk, reminders someone gave, anyone's own intention to keep \
-         caring, and anything already among the memories listed below are not memories. \
-         Writing nothing is the normal result of an ordinary chat. Anything either of you \
-         said you would do, and can do within a talk with {user}, becomes a promise with \
-         its date, in the calendar the context line shows. Going elsewhere, asking others \
-         or checking other chats is not something a person can promise. Add a summary of the conversation so far. Use the \
-         wrapup call if it is available; otherwise reply with just the JSON object the \
-         schema describes.",
+         character. Give only the wrap-up: write only what will still be worth knowing days \
+         from now, as short memories of three classes. A fact is a lasting circumstance of \
+         {user} (a preference, a situation, someone close). A plan is something agreed or \
+         promised for a time, with its date in the calendar the context line shows and who \
+         is to do it: {user}, the person, or both; only what can be done within a talk with \
+         {user} is a plan, not going elsewhere, asking others or checking other chats. An \
+         event is a concrete thing that happened between you and {user}. What was said in \
+         this conversation, greetings, small talk, reminders someone gave, anyone's own \
+         intention to keep caring, and anything already among the memories listed below are \
+         not memories. Writing nothing is the normal result of an ordinary chat. Where open \
+         plans are listed below, report each as done, dropped or still open, from what was \
+         said. Add a summary of the conversation so far. Use the wrapup call if it is \
+         available; otherwise reply with just the JSON object the schema describes.",
     ),
     (
         "harness.wrapup.again",
@@ -367,6 +364,20 @@ const DEFAULTS: &[(&str, &str)] = &[
         "Memories already held, which need no second entry:\n{list}",
     ),
     (
+        "harness.wrapup.plans",
+        "Open plans between you and {user}, each with its number, due day and who is to do \
+         it:\n{list}\nReport each of them in plans by its number, as done, dropped or open.",
+    ),
+    (
+        "harness.wrapup.plan",
+        "- [{id}] {text} (due {due}, {owner})",
+    ),
+    ("harness.plan.owner.user", "for {user}"),
+    ("harness.plan.owner.person", "for the person"),
+    ("harness.plan.owner.both", "for both"),
+    ("harness.memory.plan", " (plan, due {due}, {owner})"),
+    ("harness.memory.plan.done", " (plan, due {due}, done)"),
+    (
         "harness.wrapup.shape",
         "Reply with one JSON object only, no code fence, using exactly these keys: {shape}",
     ),
@@ -377,10 +388,10 @@ const DEFAULTS: &[(&str, &str)] = &[
          one, shows that.",
     ),
     (
-        "harness.opening.commitment",
-        "A promise has come due: {text} You carry it forward now: say plainly what happens next, \
-         do in the talk whatever you can do yourself, and ask {user} for the one step you \
-         need, checking that now suits {user}.",
+        "harness.opening.plan",
+        "A plan has come due: {text} Settle it now: ask {user} whether it is done, still \
+         wanted or to be dropped. Do in the talk whatever you can do yourself, and ask {user} \
+         for the one step you need, checking that now suits {user}.",
     ),
     ("harness.opening.birthday", "Today is {user}'s birthday."),
     (
@@ -394,70 +405,6 @@ const DEFAULTS: &[(&str, &str)] = &[
         "Something {name} remembers about {user}: {text}",
     ),
     ("harness.opening.words", "{user} said recently: {text}"),
-    (
-        "harness.opening.event",
-        "Something happened today that you are part of: {text}",
-    ),
-    (
-        "harness.event",
-        "Something happened today, and you may mention it if it comes up \
-         naturally: {text}",
-    ),
-    (
-        "harness.event.ask",
-        "Today, {date}, {part}, a small thing happened between {a} and {b}; tell it to \
-         {user}.\n\
-         How it is told: {telling}\n\
-         The direction is only this:\n\
-         - Choose the place that fits the two of them and the time of day (for example \
-         {places}), and let the hour show in what is going on.\n\
-         - What happens comes from the material: something one of them likes, does or \
-         says, or how they are with each other, in one concrete thing or action.\n\
-         - Three or four short sentences: a small cause, one natural exchange written out \
-         in quotes, and an ending on a concrete thing or action.\n\
-         - The title is the most concrete thing, line or action in it, a few words, and \
-         begins differently from the recent ones.\n\
-         - The tone is pleasant or calm; what happens is ordinary on board.\n\
-         - Only these two appear; other people, new equipment or creatures, and the plot, \
-         lore and secrets of the material stay out.\n\
-         - It differs from the recent ones listed.\n\
-         A reason for a few of them to gather, or people {user} might talk to about it, are \
-         welcome and not needed.\n\nMaterial about the people:\n{material}\n\nPeople it \
-         may involve (id: name):\n{people}\n{extra}\n\nReply with a title, the text, the \
-         ids of the people involved, a gathering (its members' ids and its purpose) or \
-         null, and the ids of people {user} might talk to.",
-    ),
-    ("harness.event.past", "Told lately:\n{past}"),
-    (
-        "harness.event.recent",
-        "Topics of the groups {user} started lately:\n{recent}",
-    ),
-    ("harness.event.tool", "Give it through the make_event call."),
-    ("events.label.title", "Title"),
-    ("events.label.text", "Text"),
-    ("events.label.persons", "People involved|Involves"),
-    ("events.label.group", "Gathering"),
-    ("events.label.members", "Members"),
-    ("events.label.purpose", "Purpose"),
-    ("events.label.talk", "{user} could talk to"),
-    ("events.fact", "{title}: {text}"),
-    // The kinds of unit that tell who a person is, which the event's material is drawn
-    // from; none listed means any kind of the person's own units.
-    ("events.material", ""),
-    // Words in the title of a unit that mark it as telling who a person is, `|` between
-    // them; none listed means any unit of those kinds.
-    ("events.titles", ""),
-    // Places an event may happen in, `|` between them; a few are offered each time.
-    ("events.places", "the deck"),
-    // How an event is told, one per event, `|` between them; `{a}` and `{b}` are the two.
-    (
-        "events.tellings",
-        "told by {a} in the first person, to {user}, about something with {b}|\
-         told by {b} in the first person, to {user}, about something with {a}|\
-         briefly, by {host}, as an onlooker",
-    ),
-    ("events.who", "{name}, in their own words or file: {about}"),
-    ("events.together", "A scene the two appear in:\n{scene}"),
     ("harness.digest", "Since {user} last looked:"),
     (
         "harness.digest.none",
@@ -465,8 +412,8 @@ const DEFAULTS: &[(&str, &str)] = &[
     ),
     ("harness.digest.messaged", "- {name} sent messages."),
     (
-        "harness.digest.commitment_due",
-        "- A promise with {name} is due: {text}",
+        "harness.digest.plan_due",
+        "- A plan with {name} is due: {text}",
     ),
     ("harness.digest.came_by", "- {name} came by."),
     ("harness.digest.birthday", "- Today is {name}'s birthday."),

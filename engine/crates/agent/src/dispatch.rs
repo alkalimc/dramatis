@@ -7,8 +7,8 @@
 use api::tools::{self, HostCall, SharedCall, TargetKind};
 use api::views::{ChannelKind, ChannelRef, ToolAction};
 use index::{Filters, SearchRequest};
-use world::fact::{self, About, Audience, NewFact};
-use world::wrapup::{Args, Hurt, Memory, MemoryKind};
+use world::fact::{self, Audience, NewFact, Subject};
+use world::wrapup::{Args, Hurt, Memory, MemoryKind, PlanReport, PlanState};
 use world::{Actor, ChannelId, FactKind, Origin, PersonId, bond, channel};
 
 use crate::agent::{Agent, Event};
@@ -144,7 +144,6 @@ impl Agent {
         persons: Vec<String>,
         seen: &std::collections::HashSet<String>,
     ) -> Result<index::SearchResponse> {
-        self.sweep();
         let (as_person, memories) = {
             let conn = self.db();
             let as_person = channel::as_person(&conn, channel, speaker)?;
@@ -903,7 +902,7 @@ impl Agent {
                 )?;
                 // Written for the user, about the user, for everyone to recall.
                 let new = NewFact::new(Actor::User, Audience::World, FactKind::Fact, r.text.trim())
-                    .about(About::User);
+                    .subject(Subject::User);
                 if fact::normalize(&new.text).is_empty() {
                     return Ok(Err(self.refuse(names, "harness.error.refused", "empty")));
                 }
@@ -1007,7 +1006,7 @@ impl Agent {
         )
     }
 
-    /// Set a reminder: a commitment. With a person it is brought up as their opening when it
+    /// Set a reminder: a plan. With a person it is brought up as their opening when it
     /// falls due, the same kind a wrap-up writes. Without one it is the host's own: when
     /// due the host takes a turn to act on it and tell the user. The due time is read in
     /// the calendar the model sees.
@@ -1045,24 +1044,26 @@ impl Agent {
             )));
         }
         let text = p.text.trim();
+        // The reminder is the user's to carry out, whoever brings it up.
         let new = match &person {
-            Some(person) => NewFact::new(
+            Some(person) => NewFact::plan(
                 Actor::User,
                 Audience::Own(person.clone()),
-                FactKind::Commitment,
+                world::Owner::User,
+                at,
                 text,
             )
-            .about(About::Person(person.clone())),
+            .subject(Subject::Person(person.clone())),
             // Seen by nobody but the host: the host channel has no persons.
-            None => NewFact::new(
+            None => NewFact::plan(
                 Actor::Host,
                 Audience::Participants(channel::host(&self.db())?),
-                FactKind::Commitment,
+                world::Owner::User,
+                at,
                 text,
             )
-            .about(About::User),
-        }
-        .due(at);
+            .subject(Subject::User),
+        };
         if fact::normalize(&new.text).is_empty() {
             return Ok(Err(self.refuse(names, "harness.error.refused", "empty")));
         }
@@ -1316,10 +1317,28 @@ fn wrapup_args(w: tools::Wrapup) -> Args {
             .map(|f| Memory {
                 kind: match f.kind {
                     tools::WrapupKind::Fact => MemoryKind::Fact,
-                    tools::WrapupKind::Commitment => MemoryKind::Commitment,
+                    tools::WrapupKind::Plan => MemoryKind::Plan,
+                    tools::WrapupKind::Event => MemoryKind::Event,
                 },
                 text: f.text,
                 due: f.due,
+                owner: f.owner.map(|o| match o {
+                    tools::PlanOwner::User => world::Owner::User,
+                    tools::PlanOwner::Person => world::Owner::Person,
+                    tools::PlanOwner::Both => world::Owner::Both,
+                }),
+            })
+            .collect(),
+        plans: w
+            .plans
+            .into_iter()
+            .map(|r| PlanReport {
+                id: world::FactId(i64::from(r.id)),
+                state: match r.state {
+                    tools::PlanState::Done => PlanState::Done,
+                    tools::PlanState::Dropped => PlanState::Dropped,
+                    tools::PlanState::Open => PlanState::Open,
+                },
             })
             .collect(),
         hurt: w.hurt.map(|h| Hurt {

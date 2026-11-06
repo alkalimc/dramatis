@@ -91,12 +91,17 @@ pub struct AskHost {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Wrapup {
-    /// What will still be worth knowing days from now: lasting facts about the user, what was
-    /// decided or promised, what changed between you; one or two short lines. Empty is the
+    /// What will still be worth knowing days from now, each of one class: a lasting fact
+    /// about the user, a plan (what was agreed or promised, with its time), or an event (a
+    /// concrete thing that happened between you); one or two short lines. Empty is the
     /// normal result of an ordinary chat. Not what was said in this conversation, greetings,
     /// reminders, or anything already among the memories shown.
     #[serde(default)]
     pub facts: Vec<WrapupFact>,
+    /// The open plans you were shown, each once: done, dropped or still open, as the
+    /// conversation went. Leave out when none were shown.
+    #[serde(default)]
+    pub plans: Vec<PlanReport>,
     /// Only for clear cruelty, insult, humiliation or betrayal aimed at a person.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hurt: Option<Hurt>,
@@ -111,19 +116,55 @@ pub struct WrapupFact {
     pub kind: WrapupKind,
     /// One short sentence.
     pub text: String,
-    /// For a commitment: when it is due, ISO 8601 date or date-time, in the calendar the
-    /// context line shows.
+    /// For a plan: when it is due, ISO 8601 date or date-time, in the calendar the context
+    /// line shows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub due: Option<String>,
+    /// For a plan: who is to do it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<PlanOwner>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum WrapupKind {
-    /// A preference, or a specific thing that happened.
+    /// A lasting circumstance of the user: a preference, a situation, someone close.
     Fact,
-    /// Something someone promised to do, with a time.
-    Commitment,
+    /// Something agreed or promised for a time.
+    Plan,
+    /// A concrete thing that happened between you and the user.
+    Event,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PlanOwner {
+    /// The user is to do it.
+    User,
+    /// The person is to do it.
+    Person,
+    /// Both of them.
+    Both,
+}
+
+/// What the conversation said of one open plan.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PlanReport {
+    /// The number the plan was listed with.
+    pub id: u32,
+    pub state: PlanState,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PlanState {
+    /// It has been carried out.
+    Done,
+    /// It is called off.
+    Dropped,
+    /// Nothing settled it.
+    Open,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -273,35 +314,6 @@ pub struct Recent {
     /// A person's name or roster id: reads the user's direct chat with them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub person: Option<String>,
-}
-
-// ---- daily event ----
-
-/// Make up one small happening of the day, for the user to hear about. Everyday, small and
-/// pleasant or neutral, told in two or three short sentences about the listed people only, without retelling
-/// the story or lore.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct MakeEvent {
-    /// A short title.
-    pub title: String,
-    /// Two or three short, natural sentences.
-    pub text: String,
-    /// Ids of the people it involves, one to three.
-    pub persons: Vec<String>,
-    /// A gathering the user could join, or null.
-    pub group: Option<EventGroup>,
-    /// Ids of people the user might talk to about it.
-    pub talk: Vec<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct EventGroup {
-    /// Ids of the people who would gather.
-    pub members: Vec<String>,
-    /// Why they gather, a few words.
-    pub purpose: String,
 }
 
 // ---- dispatch ----
@@ -488,15 +500,6 @@ pub fn host_tools(overrides: &Descriptions) -> Vec<ToolSpec> {
     ]
 }
 
-/// The name of the daily-event tool.
-pub const MAKE_EVENT: &str = "make_event";
-
-/// The one tool of the daily-event request, for hosts whose endpoint calls tools natively
-/// (tool arguments are honoured where a response schema is not).
-pub fn event_tools(overrides: &Descriptions) -> Vec<ToolSpec> {
-    vec![spec::<MakeEvent>("tool.event", "make_event", overrides)]
-}
-
 /// The `tools` array in the request shape of the given wire API.
 pub fn to_wire(tools: &[ToolSpec], wire: WireApi) -> Value {
     let mut out = Value::Array(
@@ -538,7 +541,6 @@ mod tests {
         for t in shared_tools(&Descriptions::new())
             .iter()
             .chain(&host_tools(&Descriptions::new()))
-            .chain(&event_tools(&Descriptions::new()))
         {
             let props = t.parameters["properties"].as_object().unwrap();
             for forbidden in ["as_person", "audience", "path", "note_path", "turns_left"] {
@@ -563,13 +565,21 @@ mod tests {
     fn parses_calls_and_rejects_unknowns() {
         let call = SharedCall::parse(
             "wrapup",
-            r#"{"facts":[{"kind":"commitment","text":"t","due":"2026-01-02"}],"hurt":{"quote":"q"}}"#,
+            r#"{"facts":[{"kind":"plan","text":"t","due":"2026-01-02","owner":"user"}],"plans":[{"id":4,"state":"done"}],"hurt":{"quote":"q"}}"#,
         )
         .unwrap();
         let SharedCall::Wrapup(w) = call else {
             panic!()
         };
-        assert_eq!(w.facts[0].kind, WrapupKind::Commitment);
+        assert_eq!(w.facts[0].kind, WrapupKind::Plan);
+        assert_eq!(w.facts[0].owner, Some(PlanOwner::User));
+        assert_eq!(
+            w.plans,
+            [PlanReport {
+                id: 4,
+                state: PlanState::Done
+            }]
+        );
         assert_eq!(w.summary, None);
 
         assert!(matches!(

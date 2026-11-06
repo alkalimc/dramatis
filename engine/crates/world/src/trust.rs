@@ -128,7 +128,7 @@ pub fn shared_turn(
 /// The person a hurt was aimed at: its subject, else the owner of the direct channel
 /// it was said in.
 fn hurt_target(conn: &Connection, fact: &Fact) -> Result<Option<PersonId>> {
-    if let Some(crate::fact::About::Person(p)) = &fact.about {
+    if let Some(crate::fact::Subject::Person(p)) = &fact.subject {
         return Ok(Some(p.clone()));
     }
     Ok(match &fact.audience {
@@ -193,7 +193,7 @@ pub(crate) fn redo_hurt(conn: &Connection, fact: &Fact) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fact::{self, About, NewFact};
+    use crate::fact::{self, NewFact, Subject};
     use crate::message;
     use crate::testing::*;
     use crate::types::{FactKind, Origin};
@@ -303,7 +303,7 @@ mod tests {
             let f = fact::write(
                 &w,
                 &NewFact::new(Actor::User, Audience::Participants(c), FactKind::Hurt, text)
-                    .about(About::Person(p("a"))),
+                    .subject(Subject::Person(p("a"))),
                 1,
             )
             .unwrap()

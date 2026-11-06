@@ -1,13 +1,14 @@
-//! The request family (1.0.0 to 1.0.3) into the current layout.
+//! The request family (1.0.0 to 1.0.3) into the layout of schema 9.
 //!
 //! Those releases kept delegated requests in a `task` table and numbered their schema
-//! on their own, so the additive steps do not apply. Every table is instead rebuilt from
-//! the current layout, copying the columns both sides have by name. What the current
-//! layout has no place for is converted or left out, as `NOTE` says.
+//! on their own, so the additive steps do not apply. Every table is instead rebuilt in the
+//! layout of schema 9 (`steps/schema9.sql`), copying the columns both sides have by name;
+//! the ladder's later steps then take it on to the current one. What that layout has no
+//! place for is converted or left out, as `NOTE` says.
 
 use rusqlite::Connection;
 
-pub const NOTE: &str = "request model -> current layout: every table is rebuilt from the current layout and the shared columns copied; conclusion memories become plain memories, openings and sessions of the removed request kinds are dropped, the request table goes";
+pub const NOTE: &str = "request model -> schema 9: every table is rebuilt in the layout of 1.1.1 and the shared columns copied, then the later steps apply; conclusion memories become plain memories, openings and sessions of the removed request kinds are dropped, the request table goes";
 
 /// What a rebuild changed beyond copying.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -78,7 +79,7 @@ pub fn rebuild(conn: &mut Connection) -> rusqlite::Result<Converted> {
             "ALTER TABLE \"{table}\" RENAME TO \"old_{table}\""
         ))?;
     }
-    tx.execute_batch(world::SCHEMA)?;
+    tx.execute_batch(crate::ladder::SCHEMA_9)?;
     for table in names(&tx, "table")?
         .iter()
         .filter(|t| !t.starts_with("old_"))
@@ -110,7 +111,7 @@ pub fn rebuild(conn: &mut Connection) -> rusqlite::Result<Converted> {
     for table in &old {
         tx.execute_batch(&format!("DROP TABLE \"old_{table}\""))?;
     }
-    tx.pragma_update(None, "user_version", world::SCHEMA_VERSION)?;
+    tx.pragma_update(None, "user_version", crate::ladder::REQUEST_BRIDGE_TO)?;
     tx.commit()?;
     Ok(converted)
 }

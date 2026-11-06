@@ -1,7 +1,7 @@
 //! Presence: the user opened the app or came back from idle. Only then is anything
 //! computed; nothing runs while he is away.
 //!
-//! First the digest (no model call): new messages, due commitments,
+//! First the digest (no model call): new messages, due plans,
 //! who came by, whose birthday it is. When it is non-empty and the quota band allows,
 //! the host says one in-world line about the items it has not announced yet (arrivals
 //! excluded). Then at most one person opens with a seed.
@@ -22,8 +22,8 @@ use crate::{Call, Result, away, bond, channel, fact, message, session, settings}
 pub enum Activity {
     /// Unread messages from him; `at` is the newest.
     Messaged { at: i64 },
-    /// A commitment with him is due and has not been brought up.
-    CommitmentDue {
+    /// A plan with him is due and has not been brought up.
+    PlanDue {
         fact: FactId,
         text: String,
         due: i64,
@@ -95,7 +95,7 @@ impl Waiting {
     fn key(&self, today: Date) -> String {
         let (kind, id) = match &self.activity {
             Activity::Messaged { at } => ("messaged", at.to_string()),
-            Activity::CommitmentDue { fact, due, .. } => ("due", format!("{fact:?}@{due}")),
+            Activity::PlanDue { fact, due, .. } => ("due", format!("{fact:?}@{due}")),
             Activity::CameBy { message, at } => ("cameby", format!("{message:?}@{at}")),
             Activity::Birthday => (
                 "birthday",
@@ -154,12 +154,12 @@ impl Birthdays for Vec<(PersonId, MonthDay)> {
 }
 
 /// The digest. Disabled people never appear in it. Order: activity kind (due
-/// commitments, visits, messages, birthdays), then time.
+/// plans, visits, messages, birthdays), then time.
 pub fn digest(conn: &Connection, now: Now, birthdays: &dyn Birthdays) -> Result<Digest> {
     let off = bond::disabled(conn)?;
     let mut items = Vec::new();
 
-    for f in fact::due_commitments(conn, now.ms)? {
+    for f in fact::due_plans(conn, now.ms)? {
         let reach = fact::audience_persons(conn, &f.audience)?.unwrap_or_default();
         let person = f
             .author
@@ -175,7 +175,7 @@ pub fn digest(conn: &Connection, now: Now, birthdays: &dyn Birthdays) -> Result<
         items.push(Waiting {
             person,
             channel,
-            activity: Activity::CommitmentDue {
+            activity: Activity::PlanDue {
                 fact: f.id,
                 text: f.text,
                 due: f.due.unwrap_or(now.ms),
@@ -237,7 +237,7 @@ pub fn digest(conn: &Connection, now: Now, birthdays: &dyn Birthdays) -> Result<
 
     items.retain(|w| !off.contains(&w.person));
     let rank = |a: &Activity| match a {
-        Activity::CommitmentDue { due, .. } => (0, *due),
+        Activity::PlanDue { due, .. } => (0, *due),
         Activity::CameBy { at, .. } => (1, *at),
         Activity::Messaged { at } => (2, *at),
         Activity::Birthday => (3, 0),
@@ -332,7 +332,7 @@ mod tests {
     use crate::quota::{Usage, record_usage};
     use crate::seed::NoTopic;
     use crate::testing::*;
-    use crate::types::{Actor, FactKind, Mode, Shape};
+    use crate::types::{Actor, Mode, Shape};
 
     fn none() -> Vec<(PersonId, MonthDay)> {
         Vec::new()
@@ -371,16 +371,16 @@ mod tests {
         let cb = channel::direct(&w, &p("b")).unwrap();
         message::append(&w, cb, &Actor::Person(p("b")), "hi", None, None, T0 + 2).unwrap();
         message::append(&w, cb, &Actor::Person(p("b")), "there", None, None, T0 + 3).unwrap();
-        // A due commitment.
+        // A due plan.
         let f = fact::write(
             &w,
-            &NewFact::new(
+            &NewFact::plan(
                 Actor::User,
                 Audience::Participants(cb),
-                FactKind::Commitment,
+                crate::Owner::Both,
+                T0,
                 "call",
-            )
-            .due(T0),
+            ),
             0,
         )
         .unwrap()
@@ -408,7 +408,7 @@ mod tests {
             vec![
                 (
                     "b",
-                    &Activity::CommitmentDue {
+                    &Activity::PlanDue {
                         fact: f,
                         text: "call".into(),
                         due: T0
@@ -446,16 +446,16 @@ mod tests {
             pres.calls.is_empty(),
             "a message alone is no news for the host"
         );
-        // A due commitment is.
+        // A due plan is.
         let f = fact::write(
             &w,
-            &NewFact::new(
+            &NewFact::plan(
                 Actor::User,
                 Audience::Participants(cb),
-                FactKind::Commitment,
+                crate::Owner::Both,
+                T0,
                 "call",
-            )
-            .due(T0),
+            ),
             0,
         )
         .unwrap()

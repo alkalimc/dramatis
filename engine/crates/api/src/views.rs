@@ -327,7 +327,7 @@ pub enum Activity {
     Messaged {
         at: Timestamp,
     },
-    CommitmentDue {
+    PlanDue {
         fact: FactId,
         text: String,
         due: Timestamp,
@@ -583,22 +583,48 @@ pub struct ChannelRef {
 
 // ---- facts ----
 
+/// The class of a memory.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "snake_case")]
 pub enum FactKind {
+    /// A lasting circumstance of the user.
     Fact,
-    Commitment,
+    /// An agreement with a due time.
+    Plan,
+    /// A concrete thing that happened between the two.
+    Event,
     Hurt,
 }
 
-/// How a commitment ended.
+/// How a plan stands once it has left the waiting state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "snake_case")]
 pub enum FactOutcome {
-    /// It was brought up when due.
-    Kept,
-    /// It expired before anyone could bring it up.
+    /// It was brought up when due and is still open.
+    Raised,
+    /// It was carried out.
+    Done,
+    /// It was called off.
+    Dropped,
+    /// Its time passed before anyone could bring it up.
     Lapsed,
+}
+
+/// How the user can end a plan by hand.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum PlanMark {
+    Done,
+    Dropped,
+}
+
+/// Who is to do what a plan says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum FactOwner {
+    User,
+    Person,
+    Both,
 }
 
 /// Who can recall a fact. Shown on every row: the only place visibility surfaces.
@@ -618,11 +644,9 @@ pub enum Audience {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-pub enum About {
-    Fact { id: FactId },
+pub enum Subject {
     Person { id: PersonId },
     User,
-    Citation { citation: Citation },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
@@ -631,10 +655,13 @@ pub struct FactView {
     pub author: Author,
     pub audience: Audience,
     pub kind: FactKind,
-    pub about: Option<About>,
+    /// Who the memory is about; none for a memory about neither.
+    pub subject: Option<Subject>,
+    /// Who is to do what a plan says; none on every other class.
+    pub owner: Option<FactOwner>,
     pub due: Option<Timestamp>,
     pub delivered: bool,
-    /// How a commitment ended; none while it is pending.
+    /// How a plan stands once raised or ended; none while it waits.
     pub outcome: Option<FactOutcome>,
     pub text: String,
     pub retracted: bool,
@@ -649,7 +676,7 @@ pub enum FactScope {
     All,
     World,
     Own,
-    Commitment,
+    Plan,
     Hurt,
     Deleted,
 }
@@ -763,8 +790,6 @@ pub struct QuotaStatus {
     pub spent: Vec<ShapeSpend>,
     /// Most openings a day this tier allows.
     pub visits_per_day: u32,
-    /// Most daily events a day this tier allows.
-    pub events_max: u32,
 }
 
 // ---- settings ----
@@ -792,9 +817,6 @@ pub struct Settings {
     /// `None`: no quiet hours. The engine fills the register default on first run.
     pub quiet_hours: Option<QuietHours>,
     pub notifications: bool,
-    /// Daily events the host may post per day: 0 turns them off. Without a choice of the
-    /// user's it is the tier's default; a larger number is cut to the tier's most.
-    pub events_per_day: u32,
 }
 
 impl Default for Settings {
@@ -806,28 +828,8 @@ impl Default for Settings {
             bio: None,
             quiet_hours: None,
             notifications: true,
-            events_per_day: 1,
         }
     }
-}
-
-/// A happening of the day the host told of: the host's channel history holds the post
-/// itself; this is the log of them.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
-pub struct DailyEvent {
-    pub id: u32,
-    /// The local date it belongs to, `YYYY-MM-DD`.
-    pub day: String,
-    pub at: Timestamp,
-    pub title: String,
-    pub text: String,
-    pub persons: Vec<PersonRef>,
-    /// The host's post, where its offers are.
-    pub message: Option<MessageId>,
-    /// The fact that tells people about it while its day lasts; deleting either deletes both.
-    pub fact: Option<FactId>,
-    /// Deleted by the user; listed only under the drawer's deleted chip, where it can come back.
-    pub deleted: bool,
 }
 
 // ---- saves ----

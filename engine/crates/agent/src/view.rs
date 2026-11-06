@@ -160,7 +160,6 @@ pub fn quota_status(
         }),
         spent,
         visits_per_day: pace.daily_total,
-        events_max: pace.events_max,
     })
 }
 

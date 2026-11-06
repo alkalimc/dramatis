@@ -123,15 +123,26 @@ pub fn confidence(l: index::Level) -> t::Confidence {
 pub fn fact_kind(k: world::FactKind) -> v::FactKind {
     match k {
         world::FactKind::Fact => v::FactKind::Fact,
-        world::FactKind::Commitment => v::FactKind::Commitment,
+        world::FactKind::Plan => v::FactKind::Plan,
+        world::FactKind::Event => v::FactKind::Event,
         world::FactKind::Hurt => v::FactKind::Hurt,
     }
 }
 
 pub fn fact_outcome(o: world::Outcome) -> v::FactOutcome {
     match o {
-        world::Outcome::Kept => v::FactOutcome::Kept,
+        world::Outcome::Raised => v::FactOutcome::Raised,
+        world::Outcome::Done => v::FactOutcome::Done,
+        world::Outcome::Dropped => v::FactOutcome::Dropped,
         world::Outcome::Lapsed => v::FactOutcome::Lapsed,
+    }
+}
+
+pub fn fact_owner(o: world::Owner) -> v::FactOwner {
+    match o {
+        world::Owner::User => v::FactOwner::User,
+        world::Owner::Person => v::FactOwner::Person,
+        world::Owner::Both => v::FactOwner::Both,
     }
 }
 
@@ -141,7 +152,7 @@ pub fn fact_scope(s: v::FactScope) -> world::fact::Scope {
         v::FactScope::All => Scope::All,
         v::FactScope::World => Scope::World,
         v::FactScope::Own => Scope::Own,
-        v::FactScope::Commitment => Scope::Commitment,
+        v::FactScope::Plan => Scope::Plan,
         v::FactScope::Hurt => Scope::Hurt,
         v::FactScope::Deleted => Scope::Deleted,
     }
@@ -194,7 +205,6 @@ pub fn quota_status(
         }),
         spent,
         visits_per_day: pace.daily_total,
-        events_max: pace.events_max,
     })
 }
 
