@@ -283,6 +283,8 @@ def _run(
         folio.set_meta("user_placeholder", pack.user_placeholder)
         if credits := pack.publication.credits():
             folio.set_meta("credits", credits)
+        if pack.holidays:
+            folio.set_meta("holidays", [h.as_json() for h in pack.holidays])
         # chunk id -> the other form pages its text also appears on, in form order.
         # What the checks above counted, for the figure report: a defect that is fixed stays
         # visible as a number that must stay at its floor.
@@ -794,7 +796,7 @@ def _check_attribution(
 
 
 #: Manifest keys that describe when and where a build ran rather than what it contains.
-_UNHASHED = frozenset({"build_fingerprint", "built_at", "build", "credits", "host_avatar_url"})
+_UNHASHED = frozenset({"build_fingerprint", "built_at", "build", "credits", "holidays", "host_avatar_url"})
 
 
 def _fingerprint(folio: Folio) -> str:

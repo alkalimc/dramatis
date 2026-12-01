@@ -55,6 +55,7 @@ The fields of `Pack`, with what the toy pack does with each:
 | `figures` (`FigureSpec`) | Measured quantities with optional pass/fail targets. | thirteen, e.g. `units > 0` |
 | `finding_notes` | Reviewed explanations for expected low-severity guard findings. | one, for pages with no script |
 | `publication` | Credits shown in the app and used by notice templates. | unset |
+| `holidays` (`Holiday`) | Optional days the per-turn context line may mention. See below. | unset |
 | `scene_marker`, `year_offset`, `user_placeholder`, `stopwords`, `tokenizer` | Manifest values the runtime reads. | `("*","*")`, `100`, `"{user}"`, `("the","a")`, unset |
 | `tables`, `coverage`, `alias_pages`, `audit` | Structured-table queries, coverage annotations, alias-only pages, document-audit settings. | mostly empty |
 
@@ -290,8 +291,25 @@ The manifest keys the app acts on: `format_version` (currently 2; the app refuse
 `requires` (capabilities the reader must implement, today `neighbor_expand`; an unknown
 requirement is refused), `pack`, `pack_version`, `segmenter`, `stopwords`, `wording`,
 `scene_marker`, `user_placeholder`, `clock.year_offset`, `template_shapes`,
-`source_url_pattern`, `chunks_by_template`, `build_fingerprint`, and the optional `credits`.
+`source_url_pattern`, `chunks_by_template`, `build_fingerprint`, and the optional `credits` and `holidays`.
 Others (`build`, `built_at`, `size_stats`, `checks`, `redundancy`) are provenance.
+
+### Holidays (optional)
+
+`Pack.holidays` is a tuple of `Holiday(date, name, note="", major=False)`, written to the
+manifest key `holidays` (a JSON list of `{date, name, note, major}`) only when it is
+non-empty; a folio without the key has no holidays and nothing else changes. `date` is the real
+local calendar date (`YYYY-MM-DD`). The pack lists every date for the years it covers, so the
+engine never computes a lunar or movable date; after the last listed year the line simply
+says nothing until the pack is extended. `note` is at most a clause. On such a day the
+per-turn context line gains one more parenthetical built from the wording keys
+`harness.context.holiday` (`{name}`), `harness.context.holiday.note` (`{name}`, `{note}`; used
+when the note is not empty) and `harness.context.holiday.eve` (`{name}`). A `major` holiday is
+also mentioned on the day before, unless that day has a holiday of its own. The line states
+a fact; the wording must not ask anything of the reader. Nothing else reacts to a holiday:
+no opening, no digest item. The chat list footer shows today's holiday name next to the
+date. `forge wording` refreshes the key without a rebuild, and the key is not part of the
+build fingerprint, so extending the table does not invalidate stored conversations.
 
 Query-side segmentation must match the build side: the folio records the segmenter
 (`jieba/<version>` or `char-bigram/1`); `forge build` uses jieba when the `zh` extra is

@@ -736,6 +736,7 @@ export function createMock(params: URLSearchParams, opts: MockOptions = {}): { c
       return ok({
         in_world: { year: d.getFullYear() - 1000, month: d.getMonth() + 1, day: d.getDate() },
         local_time: `${pad(d.getHours())}:${pad(d.getMinutes())}`,
+        holiday: null,
       });
     },
     digest: () => ok({ items: [...digestItems] }),

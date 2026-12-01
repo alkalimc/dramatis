@@ -488,6 +488,11 @@ pub fn corpus_in(cjk: bool) -> TempFolio {
 
 /// The same, with the in-world year this many years before the real one.
 pub fn corpus_with(cjk: bool, year_offset: i32) -> TempFolio {
+    corpus_holidays(cjk, year_offset, None)
+}
+
+/// The same, with the optional `holidays` manifest key (a JSON array) when given.
+pub fn corpus_holidays(cjk: bool, year_offset: i32, holidays: Option<&str>) -> TempFolio {
     let wording = if cjk {
         r#"{"user.you": "Doc", "host.name": "Hostess", "host.intro.terminal": "Welcome, <U>. I am {host}. Try /talk or the Roster.", "host.intro.app": "Welcome, <U>. I am {host}. Try /talk or the Roster.", "tool.search": "Search the archive.", "harness.past_cues": "about your past", "daypart.night": "\u591c\u91cc", "boilerplate.any": "\u8c37\u6b4c\nscholar"}"#
     } else {
@@ -498,6 +503,9 @@ pub fn corpus_with(cjk: bool, year_offset: i32) -> TempFolio {
         .manifest("wording", wording)
         .manifest("scene_marker", r#"["(", ")"]"#)
         .manifest("clock.year_offset", &year_offset.to_string());
+    if let Some(h) = holidays {
+        b = b.manifest("holidays", h);
+    }
     b.person("ann", Some("03-10"))
         .person("bo", None)
         .person("cy", None)

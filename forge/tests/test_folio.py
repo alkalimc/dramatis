@@ -67,6 +67,10 @@ def test_manifest_shape(built, pack):
     assert m["requires"] == ["neighbor_expand"]
     assert m["wording"] == dict(pack.wording) and m["scene_marker"] == ["*", "*"]
     assert m["clock.year_offset"] == 100
+    assert m["holidays"] == [
+        {"date": "2030-01-01", "name": "New Day", "note": "the first of the year", "major": True},
+        {"date": "2030-06-01", "name": "Mid Day"},
+    ]
     assert m["user_placeholder"] == "{user}"
     assert m["avatar_url_pattern"] == pack.wiki.avatar_url == "https://toy.invalid/file/avatar_{page}.png"
     assert m["player_avatar_url"] == pack.wiki.player_avatar_url == "https://toy.invalid/file/player.png"

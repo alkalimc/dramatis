@@ -765,6 +765,28 @@ class DocAudit:
 
 
 @dataclass(frozen=True)
+class Holiday:
+    """A day the corpus marks (folio manifest `holidays`, optional). The pack lists real
+    dates for the years it covers; the engine never works out a lunar date."""
+
+    #: `YYYY-MM-DD`, the local date.
+    date: str
+    name: str
+    #: At most a clause on what the day is.
+    note: str = ""
+    #: Also announced the day before.
+    major: bool = False
+
+    def as_json(self) -> dict[str, object]:
+        out: dict[str, object] = {"date": self.date, "name": self.name}
+        if self.note:
+            out["note"] = self.note
+        if self.major:
+            out["major"] = True
+        return out
+
+
+@dataclass(frozen=True)
 class Publication:
     """Who made a published corpus and how to reach them. Declared once; the notice files
     and the folio's `credits` read it."""
@@ -845,6 +867,9 @@ class Pack:
     #: In-world year = local year minus this (folio manifest `clock.year_offset`). Month
     #: and day are the local ones; the fiction's calendar is the pack's to state.
     year_offset: int = 0
+    #: Days the context line may mention (folio manifest `holidays`, written only when
+    #: non-empty). A corpus without them has no holidays.
+    holidays: tuple[Holiday, ...] = ()
     #: Per-person static fields derived from dossier material. See `RosterRules`.
     roster: RosterRules = field(default_factory=RosterRules)
     #: Reviewed explanations for expected low-severity findings. See `FindingNote`.

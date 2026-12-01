@@ -4704,6 +4704,88 @@ async fn the_context_line_names_yesterday_and_the_day_before() {
     assert!(entry.contains("the day before "), "{entry}");
 }
 
+/// A corpus whose table marks the day after T0 (major) and the day after that (minor), with
+/// the wording for it.
+fn holiday_env(table: Option<&str>) -> Env {
+    env_in(
+        corpus_holidays(false, 0, table),
+        World::in_memory().unwrap(),
+        endpoints(WireApi::Chat, true, None),
+        retrieve(),
+        |_| {},
+    )
+}
+
+const HOLIDAYS: &str = r#"[
+  {"date":"2026-03-10","name":"Lantern Day","note":"lamps in the street"},
+  {"date":"2026-03-11","name":"Big Day","major":true},
+  {"date":"2026-03-12","name":"Small Day"}
+]"#;
+
+#[tokio::test]
+async fn the_context_line_names_the_holiday_of_the_day_and_the_eve_of_a_major_one() {
+    let e = holiday_env(Some(HOLIDAYS));
+    let ch = direct(&e, "ann");
+    e.fake.push([say("a"), say("b"), say("c"), say("d")]);
+    // 03-10: a holiday with a note; tomorrow's is not announced when today has its own.
+    e.agent.send(ch, "one", None).await.unwrap();
+    // 03-11: a major one on the day.
+    e.clock.advance(24 * 3_600_000);
+    e.agent.send(ch, "two", None).await.unwrap();
+    // 03-12: a minor one on the day. 03-13: none.
+    e.clock.advance(24 * 3_600_000);
+    e.agent.send(ch, "three", None).await.unwrap();
+    e.clock.advance(24 * 3_600_000);
+    e.agent.send(ch, "four", None).await.unwrap();
+    let t = user_texts(&e);
+    assert!(
+        t[0].contains("(today is Lantern Day, lamps in the street)"),
+        "{}",
+        t[0]
+    );
+    assert!(!t[0].contains("tomorrow"), "{}", t[0]);
+    assert!(t[1].contains("(today is Big Day)"), "{}", t[1]);
+    assert!(t[2].contains("(today is Small Day)"), "{}", t[2]);
+    assert!(
+        !t[3].contains("today is") && !t[3].contains("tomorrow"),
+        "{}",
+        t[3]
+    );
+}
+
+#[tokio::test]
+async fn only_a_major_holiday_is_announced_the_day_before() {
+    let table = r#"[{"date":"2026-03-11","name":"Big Day","major":true},{"date":"2026-03-12","name":"Small Day"}]"#;
+    let e = holiday_env(Some(table));
+    let ch = direct(&e, "ann");
+    e.fake.push([say("a"), say("b")]);
+    e.agent.send(ch, "one", None).await.unwrap();
+    e.clock.advance(24 * 3_600_000);
+    e.agent.send(ch, "two", None).await.unwrap();
+    let t = user_texts(&e);
+    assert!(t[0].contains("(tomorrow is Big Day)"), "{}", t[0]);
+    // The day before a minor one says nothing; the major one is on the day itself.
+    assert!(
+        t[1].contains("(today is Big Day)") && !t[1].contains("Small Day"),
+        "{}",
+        t[1]
+    );
+}
+
+#[tokio::test]
+async fn a_corpus_without_a_holiday_table_has_no_holidays() {
+    let e = holiday_env(None);
+    let ch = direct(&e, "ann");
+    e.fake.push([say("a")]);
+    e.agent.send(ch, "hello", None).await.unwrap();
+    let t = user_texts(&e);
+    assert!(
+        !t[0].contains("today is") && !t[0].contains("tomorrow"),
+        "{}",
+        t[0]
+    );
+}
+
 #[tokio::test]
 async fn material_comes_back_in_full_after_the_log_rolled_over() {
     let e = env_with(endpoints(WireApi::Chat, true, None), |c| {

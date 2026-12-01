@@ -43,6 +43,7 @@ function ClockLine() {
       {clock && (
         <time className="clock" aria-label={t("clock.label")}>
           {t("clock.in_world", { year: clock.in_world.year, month: pad(clock.in_world.month), day: pad(clock.in_world.day), time: clock.local_time })}
+          {clock.holiday ? ` · ${clock.holiday}` : ""}
         </time>
       )}
       <span className="spacer" />

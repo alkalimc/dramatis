@@ -30,6 +30,22 @@ pub struct Credits {
     pub licence: Option<String>,
 }
 
+/// A day the corpus marks, from the optional `holidays` key (a JSON array of these). The
+/// dates are the real calendar's, one entry per day and name, listed by the pack for the
+/// years it covers; the reader never works out a lunar date.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
+pub struct Holiday {
+    /// `YYYY-MM-DD`, the local date.
+    pub date: String,
+    pub name: String,
+    /// At most a clause on what the day is; may be empty.
+    #[serde(default)]
+    pub note: String,
+    /// Also announced the day before.
+    #[serde(default)]
+    pub major: bool,
+}
+
 /// What a corpus says about itself.
 ///
 /// Read once at open. Every field here answers a question the reader would otherwise have
@@ -71,6 +87,9 @@ pub struct Manifest {
     /// Absent, or not the expected shape: empty. It is a credit line, so a bad value never
     /// refuses the corpus.
     pub credits: Credits,
+    /// The optional `holidays` key. Absent, or not the expected shape: none (a decoration
+    /// never refuses the corpus).
+    pub holidays: Vec<Holiday>,
 }
 
 /// A version as text: a string as it is, a number (what older packs wrote) in digits.
@@ -137,6 +156,7 @@ impl Manifest {
             user_placeholder: get(conn, "user_placeholder")?.unwrap_or_default(),
             year_offset: get(conn, "clock.year_offset")?.unwrap_or(0),
             credits: get(conn, "credits").ok().flatten().unwrap_or_default(),
+            holidays: get(conn, "holidays").ok().flatten().unwrap_or_default(),
         })
     }
 
@@ -193,6 +213,23 @@ mod tests {
             (manifest.user_placeholder.as_str(), manifest.year_offset),
             ("", 0)
         );
+    }
+
+    #[test]
+    fn holidays_are_optional_and_a_bad_value_is_none() {
+        let read = |raw: Option<&str>| {
+            let mut pairs = vec![("format_version", "2")];
+            pairs.extend(raw.map(|r| ("holidays", r)));
+            Manifest::load(&manifest_with(&pairs)).unwrap().holidays
+        };
+        assert!(read(None).is_empty());
+        assert!(read(Some(r#"{"not":"a list"}"#)).is_empty());
+        let got = read(Some(
+            r#"[{"date":"2030-01-01","name":"A","major":true},{"date":"2030-02-02","name":"B","note":"n"}]"#,
+        ));
+        assert_eq!(got.len(), 2);
+        assert!(got[0].major && got[0].note.is_empty());
+        assert!(!got[1].major && got[1].note == "n");
     }
 
     #[test]
