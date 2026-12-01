@@ -277,8 +277,8 @@ test("when the area beside the chat list gets too narrow for the panel, the pane
   try {
     renderApp();
     await screen.findByRole("heading", { name: "Who's waiting" });
-    // Roomy: DOCK_MIN_REM rems of 15px is where the panel stops docking.
-    const dock = DOCK_MIN_REM * 15;
+    // Roomy: DOCK_MIN_REM rems is where the panel stops docking (rems as the page measures them).
+    const dock = DOCK_MIN_REM * (parseFloat(getComputedStyle(document.documentElement).fontSize) || 15);
     report(dock + 100);
     await user.click(screen.getByRole("button", { name: "Profile" }));
     expect(await screen.findByRole("complementary")).toBeDefined();
