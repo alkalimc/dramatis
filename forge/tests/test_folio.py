@@ -213,3 +213,11 @@ def test_a_failed_build_keeps_the_previous_folio(built, pack, paths, monkeypatch
     assert paths.folio.read_bytes() == before
     for suffix in ("", "-wal", "-shm"):
         assert not paths.folio.with_name(paths.folio.name + ".building" + suffix).exists()
+
+
+def test_absent_optional_parts_are_named(built):
+    with Folio(built.folio, readonly=True) as folio:
+        absent = folio.absent_optional()
+        assert "persons" not in absent and "wording" not in absent
+        # The toy writes no personas and no credits.
+        assert "personas" in absent and "credits" in absent

@@ -290,6 +290,33 @@ class Folio:
     def manifest(self) -> dict[str, Any]:
         return {r["key"]: json.loads(r["value"]) for r in self.db.execute("SELECT * FROM manifest")}
 
+    def absent_optional(self) -> list[str]:
+        """Optional parts this folio does not carry. The app opens it without them and the
+        feature each one feeds is off; see "Required and optional" in docs/corpus-packs.md."""
+        def has(sql: str) -> bool:
+            return self.db.execute(sql).fetchone() is not None
+
+        meta = self.manifest()
+        absent = [
+            name for name, present in (
+                ("persons", has("SELECT 1 FROM persons LIMIT 1")),
+                ("birthdays", has("SELECT 1 FROM persons WHERE birthday IS NOT NULL LIMIT 1")),
+                ("personas", has("SELECT 1 FROM prompts WHERE slot='system' AND subject<>'host' LIMIT 1")),
+                ("host layer", has("SELECT 1 FROM prompts WHERE subject='host' AND slot='in_world' LIMIT 1")),
+                ("first-run picks", has("SELECT 1 FROM prompts WHERE subject='host' AND slot='coldstart' LIMIT 1")),
+                ("aliases", has("SELECT 1 FROM aliases LIMIT 1")),
+                ("co-appearance", has("SELECT 1 FROM cooccur LIMIT 1")),
+                ("knowledge scope", has("SELECT 1 FROM knowledge_scope LIMIT 1")),
+                ("topic terms", has("SELECT 1 FROM topic_terms LIMIT 1")),
+                ("wording", bool(meta.get("wording"))),
+                ("credits", bool(meta.get("credits"))),
+                ("pack version", bool(meta.get("pack_version"))),
+                ("source links", bool(meta.get("source_url_pattern"))),
+                ("pictures", any(meta.get(k) for k in ("avatar_url_pattern", "player_avatar_url", "host_avatar_url"))),
+            ) if not present
+        ]
+        return absent
+
     def optimize(self) -> None:
         """Called once at the end of a build. `optimize` on the FTS index is not
         cosmetic — an unoptimised contentless index can be several times larger."""

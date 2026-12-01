@@ -571,8 +571,8 @@ pub fn corpus_with(cjk: bool, year_offset: i32) -> TempFolio {
         prompt(p, "capability", &format!("{p} knows things."));
     }
     prompt("ann", "lines", "Tea first, Dr.<U>.\nMind the steam.");
-    // Half a persona is no persona.
-    prompt("cy", "system", "You are cy.");
+    // No system prompt, no persona.
+    prompt("cy", "tone", "cy speaks briefly.");
     prompt("host", "in_world", IN_WORLD);
     prompt("host", "meta", META);
     b.finish()

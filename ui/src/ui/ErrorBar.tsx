@@ -8,6 +8,7 @@ const INVALID: Record<string, Key> = {
   corpus: "error.invalid.corpus",
   corpus_version: "error.invalid.corpus_version",
   corpus_requirement: "error.invalid.corpus_requirement",
+  corpus_incomplete: "error.invalid.corpus_incomplete",
   base_url: "error.invalid.base_url",
   model: "error.invalid.model",
   host_model: "error.invalid.host_model",

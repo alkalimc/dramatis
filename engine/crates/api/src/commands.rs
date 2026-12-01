@@ -298,8 +298,9 @@ commands! {
     fn choose_corpus() -> Option<String>;
     /// Use the `.folio` at `path` as the corpus from now on: checked, remembered in the
     /// home directory, and the app reopens on it. `NotFound` when there is no such file,
-    /// `Invalid` with field `corpus` (unreadable), `corpus_version` (written for another format)
-    /// or `corpus_requirement` (needs a reader feature this build lacks).
+    /// `Invalid` with field `corpus` (unreadable), `corpus_version` (written for another format),
+    /// `corpus_requirement` (needs a reader feature this build lacks) or
+    /// `corpus_incomplete` (a required table, column or key is absent).
     fn set_corpus(path: String) -> ();
     /// Open a web address (the page a passage came from) in the system browser. `Invalid`
     /// with field `url` unless it is a plain http or https address; `NotImplemented` where

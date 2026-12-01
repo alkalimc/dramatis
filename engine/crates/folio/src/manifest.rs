@@ -100,8 +100,25 @@ fn require<T: DeserializeOwned>(conn: &Connection, key: &'static str) -> Result<
     get(conn, key)?.ok_or(Error::MissingKey(key))
 }
 
+/// An optional key: absent, or not the shape this build expects, reads as `None`. Only a
+/// storage failure (no `manifest` table, an unreadable file) is an error.
+fn optional<T: DeserializeOwned>(conn: &Connection, key: &'static str) -> Result<Option<T>> {
+    match get(conn, key) {
+        Err(Error::Manifest { .. }) => Ok(None),
+        other => other,
+    }
+}
+
 impl Manifest {
     pub fn load(conn: &Connection) -> Result<Self> {
+        let has_manifest: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name = 'manifest' AND type = 'table')",
+            [],
+            |r| r.get(0),
+        )?;
+        if !has_manifest {
+            return Err(Error::MissingTable("manifest"));
+        }
         let format_version: i64 = require(conn, "format_version")?;
         if format_version != SUPPORTED_FORMAT_VERSION {
             return Err(Error::UnknownFormat {
@@ -119,24 +136,24 @@ impl Manifest {
 
         Ok(Self {
             format_version,
-            pack: get(conn, "pack")?.unwrap_or_default(),
-            pack_version: version_text(get(conn, "pack_version")?),
-            parser_version: get(conn, "parser_version")?.unwrap_or(0),
-            segmenter: get(conn, "segmenter")?.unwrap_or_default(),
-            stopwords: get(conn, "stopwords")?.unwrap_or_default(),
-            unit_count: get::<i64>(conn, "chunk_count")?.unwrap_or(0) as usize,
-            build_fingerprint: get(conn, "build_fingerprint")?.unwrap_or_default(),
-            source_url_pattern: get(conn, "source_url_pattern")?.unwrap_or_default(),
-            source_revid_max: get(conn, "source_revid_max")?.unwrap_or(0),
+            pack: optional(conn, "pack")?.unwrap_or_default(),
+            pack_version: version_text(optional(conn, "pack_version")?),
+            parser_version: optional(conn, "parser_version")?.unwrap_or(0),
+            segmenter: optional(conn, "segmenter")?.unwrap_or_default(),
+            stopwords: optional(conn, "stopwords")?.unwrap_or_default(),
+            unit_count: optional::<i64>(conn, "chunk_count")?.unwrap_or(0) as usize,
+            build_fingerprint: optional(conn, "build_fingerprint")?.unwrap_or_default(),
+            source_url_pattern: optional(conn, "source_url_pattern")?.unwrap_or_default(),
+            source_revid_max: optional(conn, "source_revid_max")?.unwrap_or(0),
             requires,
-            units_by_template: get(conn, "chunks_by_template")?.unwrap_or_default(),
-            template_shapes: get(conn, "template_shapes")?.unwrap_or_default(),
-            wording: get(conn, "wording")?.unwrap_or_default(),
-            scene_marker: get(conn, "scene_marker")?
+            units_by_template: optional(conn, "chunks_by_template")?.unwrap_or_default(),
+            template_shapes: optional(conn, "template_shapes")?.unwrap_or_default(),
+            wording: optional(conn, "wording")?.unwrap_or_default(),
+            scene_marker: optional(conn, "scene_marker")?
                 .unwrap_or_else(|| ("*".to_string(), "*".to_string())),
-            user_placeholder: get(conn, "user_placeholder")?.unwrap_or_default(),
-            year_offset: get(conn, "clock.year_offset")?.unwrap_or(0),
-            credits: get(conn, "credits").ok().flatten().unwrap_or_default(),
+            user_placeholder: optional(conn, "user_placeholder")?.unwrap_or_default(),
+            year_offset: optional(conn, "clock.year_offset")?.unwrap_or(0),
+            credits: optional(conn, "credits")?.unwrap_or_default(),
         })
     }
 
