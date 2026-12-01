@@ -46,8 +46,8 @@ pub struct Args {
     /// directory at once (rollback journal, busy timeout).
     #[arg(long)]
     home: Option<PathBuf>,
-    /// Use a throwaway world: a temporary home that keeps the real home's endpoints and
-    /// parameters and is deleted at exit.
+    /// Use a throwaway world: a temporary home that keeps the real home's endpoints,
+    /// parameters and network choice and is deleted at exit.
     #[arg(long, conflicts_with = "home")]
     fresh: bool,
     /// Read plain lines even on a terminal: no line editing, no prompt.
@@ -66,12 +66,13 @@ pub struct Args {
 struct Throwaway(PathBuf);
 
 impl Throwaway {
-    /// A new directory holding copies of the real home's endpoints and parameters.
+    /// A new directory holding copies of the real home's endpoints, parameters and network
+    /// choice.
     fn new(real: &Home) -> Result<Self> {
         let dir = std::env::temp_dir().join(format!("dramatis-fresh-{}", std::process::id()));
         std::fs::create_dir_all(&dir)
             .with_context(|| format!("cannot create {}", dir.display()))?;
-        for from in [real.endpoints(), real.params()] {
+        for from in [real.endpoints(), real.params(), real.root().join("network.toml")] {
             if let Some(name) = from.file_name() {
                 let _ = std::fs::copy(&from, dir.join(name));
             }

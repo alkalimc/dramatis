@@ -159,6 +159,11 @@ out and an endpoint that refuses a picture is remembered until the next start; s
 `vision = false` for a model or proxy that cannot take images. Set `max_image_bytes` for an
 endpoint that caps the size of a request.
 
+Requests to this computer (`localhost`, `127.0.0.1`, `::1`) always go direct, whatever the
+network setting: a proxy, including the one in the system settings, cannot reach a local
+model server. Other addresses follow the setting (Settings → Network, or `network.toml` in
+the home directory): direct, the system's proxy, or a proxy you set.
+
 ## Saves and versions
 
 The app opens saves of its own data format only. A save also records the app version and the
@@ -218,8 +223,8 @@ terminal and the app share the saves, settings and endpoints, and may be open to
 for each other, and each sees the other's new messages within a couple of seconds). Each process
 keeps the save it started with: switching in one does not move the other until it is restarted,
 and deleting a save another process has open loses what that process writes after. Use
-`--home <dir>` for another home directory, `--fresh` for a throwaway world (a temporary home that keeps your endpoints and
-parameters and is deleted at exit), and `--user <name>` to set the user's name. On a terminal
+`--home <dir>` for another home directory, `--fresh` for a throwaway world (a temporary home that keeps your endpoints,
+parameters and network choice and is deleted at exit), and `--user <name>` to set the user's name. On a terminal
 the line is edited with arrow keys, Home/End and Up/Down history, and wide (CJK) characters count by their display width;
 `--plain`, or piped input, reads plain lines with no prompt.
 

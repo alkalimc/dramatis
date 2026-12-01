@@ -127,6 +127,10 @@ pub fn redact_proxy(url: &str) -> String {
 pub struct Http {
     /// Behind a lock so a change of network applies to every clone at once.
     client: Arc<RwLock<reqwest::Client>>,
+    /// For addresses on this computer (a local model server). No proxy can reach this
+    /// machine's loopback, and the system proxy's own exclusion list is not read, so these
+    /// always go direct whatever the network choice.
+    local: reqwest::Client,
 }
 
 impl fmt::Debug for Http {
@@ -184,6 +188,7 @@ impl Http {
     pub fn with_network(network: &Network) -> Result<Self> {
         Ok(Self {
             client: Arc::new(RwLock::new(build(network)?)),
+            local: build(&Network::Direct)?,
         })
     }
 
@@ -195,7 +200,11 @@ impl Http {
     }
 
     async fn start(&self, req: HttpRequest) -> Result<reqwest::Response> {
-        let client = self.client();
+        let client = if is_loopback(&req.url) {
+            self.local.clone()
+        } else {
+            self.client()
+        };
         let mut b = match req.method {
             Method::Get => client.get(&req.url),
             Method::Post => client.post(&req.url).body(req.body),
@@ -250,6 +259,26 @@ impl Transport for Http {
             retry_after,
         })
     }
+}
+
+/// Whether a URL names this computer: `localhost` (or a name under it) or a loopback
+/// address.
+fn is_loopback(url: &str) -> bool {
+    let Some(host) = reqwest::Url::parse(url)
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_ascii_lowercase))
+    else {
+        return false;
+    };
+    let host = host
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim_end_matches('.');
+    host == "localhost"
+        || host.ends_with(".localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
 }
 
 /// `Retry-After` in seconds. The date form is not read: the delay it would give is not
@@ -435,6 +464,43 @@ mod tests {
         // Origin form: the target saw a request for itself, not one meant for a proxy.
         assert!(seen.await.unwrap().starts_with("GET /x HTTP/1.1"));
         never.abort();
+    }
+
+    #[tokio::test]
+    async fn this_computer_goes_direct_even_through_a_proxy_with_no_exclusions() {
+        let (proxy, never) = serve("via proxy").await;
+        let (target, seen) = serve("direct").await;
+        let http = Http::with_network(&manual(proxy, None)).unwrap();
+        let reply = http
+            .send(get(format!("http://127.0.0.1:{target}/v1/chat")))
+            .await
+            .unwrap();
+        assert_eq!(reply.body, b"direct");
+        assert!(seen.await.unwrap().starts_with("GET /v1/chat HTTP/1.1"));
+        never.abort();
+    }
+
+    #[test]
+    fn loopback_addresses_are_recognised() {
+        for url in [
+            "http://localhost:8083/v1",
+            "http://LOCALHOST./v1",
+            "http://api.localhost/v1",
+            "http://127.0.0.1:1/",
+            "http://127.8.9.10/",
+            "http://[::1]:8083/v1",
+        ] {
+            assert!(is_loopback(url), "{url}");
+        }
+        for url in [
+            "https://api.example.com/v1",
+            "http://localhost.example.com/",
+            "http://10.0.0.1/",
+            "http://[::2]/",
+            "not a url",
+        ] {
+            assert!(!is_loopback(url), "{url}");
+        }
     }
 
     #[tokio::test]
