@@ -681,6 +681,9 @@ harness.collective
 harness.context
 harness.context.days
 harness.context.gap
+harness.context.holiday
+harness.context.holiday.eve
+harness.context.holiday.note
 harness.digest
 harness.digest.birthday
 harness.digest.came_by

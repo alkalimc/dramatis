@@ -295,6 +295,8 @@ pub struct Clock {
     pub in_world: InWorldDate,
     /// Local time, `HH:MM`.
     pub local_time: String,
+    /// The pack's holiday name for today, when its table has one (the major one first).
+    pub holiday: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]

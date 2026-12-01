@@ -718,6 +718,10 @@ impl Agent {
             &names,
             &[("yesterday", &before(1)), ("before", &before(2))],
         ));
+        for clause in self.holiday_clauses(now, &names) {
+            line.push(' ');
+            line.push_str(&clause);
+        }
         let hours = since.map_or(0, |at| (now.ms - at).max(0) / world::clock::HOUR_MS);
         if hours >= i64::from(self.config.agent.context.gap_hours) {
             let span = if hours >= 48 {
@@ -729,6 +733,45 @@ impl Agent {
             line.push_str(&w.fill("harness.context.gap", &names, &[("span", &span)]));
         }
         Ok(line)
+    }
+
+    /// What the pack's holiday table says about the local day: each holiday of today, and
+    /// when today has none, each major one of tomorrow. Plain facts for the context line;
+    /// nothing is asked of the reader, and a corpus without the table says nothing.
+    fn holiday_clauses(&self, now: world::clock::Now, names: &Names) -> Vec<String> {
+        let table = &self.corpus.holidays;
+        if table.is_empty() {
+            return Vec::new();
+        }
+        let key = |ms: i64| {
+            let d = now.at(ms).local_date();
+            format!("{:04}-{:02}-{:02}", d.year, d.month, d.day)
+        };
+        let w = &self.corpus.wording;
+        let today = table.get(&key(now.ms)).map_or(&[][..], Vec::as_slice);
+        if !today.is_empty() {
+            return today
+                .iter()
+                .map(|h| {
+                    let (k, fields) = if h.note.is_empty() {
+                        ("harness.context.holiday", vec![("name", h.name.as_str())])
+                    } else {
+                        (
+                            "harness.context.holiday.note",
+                            vec![("name", h.name.as_str()), ("note", h.note.as_str())],
+                        )
+                    };
+                    w.fill(k, names, &fields)
+                })
+                .collect();
+        }
+        table
+            .get(&key(now.ms + world::clock::DAY_MS))
+            .into_iter()
+            .flatten()
+            .filter(|h| h.major)
+            .map(|h| w.fill("harness.context.holiday.eve", names, &[("name", &h.name)]))
+            .collect()
     }
 
     /// One model call on the channel's current segment, streamed. The reply is appended

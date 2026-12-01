@@ -125,6 +125,8 @@ pub(crate) struct Corpus {
     pub host_name: String,
     pub host: HostLayers,
     pub year_offset: i32,
+    /// The pack's holiday table by local date (`YYYY-MM-DD`); empty when it has none.
+    pub holidays: std::collections::BTreeMap<String, Vec<folio::Holiday>>,
     /// The corpus is written in CJK text: a reply with none is not the person's.
     pub cjk: bool,
     pub descriptions: Descriptions,
@@ -220,6 +222,15 @@ impl Agent {
             personas: Personas::load(folio)?,
             host: persona::host(folio)?,
             year_offset: manifest.year_offset as i32,
+            holidays: manifest
+                .holidays
+                .iter()
+                .fold(Default::default(), |mut m, h| {
+                    m.entry(h.date.clone())
+                        .or_insert_with(Vec::new)
+                        .push(h.clone());
+                    m
+                }),
             cjk: manifest.segmenter_name() == "jieba"
                 || manifest
                     .wording

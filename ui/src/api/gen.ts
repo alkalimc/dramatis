@@ -659,6 +659,8 @@ export type Clock = {
 	in_world: InWorldDate,
 	/**  Local time, `HH:MM`. */
 	local_time: string,
+	/**  The pack's holiday name for today, when its table has one (the major one first). */
+	holiday: string | null,
 };
 
 /**  How much the corpus supports an answer, as retrieval measured it. */

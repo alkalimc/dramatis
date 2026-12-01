@@ -456,6 +456,14 @@ impl Engine {
         let year_offset = self.corpus.as_ref().map_or(0, |c| c.manifest.year_offset);
         let now = self.now();
         let d = world::clock::in_world_date(now, year_offset as i32);
+        let today = now.local_date();
+        let key = format!("{:04}-{:02}-{:02}", today.year, today.month, today.day);
+        let holiday = self.corpus.as_ref().and_then(|c| {
+            let mut on = c.manifest.holidays.iter().filter(|h| h.date == key);
+            let first = on.next()?;
+            let major = std::iter::once(first).chain(on).find(|h| h.major);
+            Some(major.unwrap_or(first).name.clone())
+        });
         Ok(Clock_ {
             in_world: InWorldDate {
                 year: d.year,
@@ -463,6 +471,7 @@ impl Engine {
                 day: d.day,
             },
             local_time: world::clock::local_time(now),
+            holiday,
         })
     }
 
