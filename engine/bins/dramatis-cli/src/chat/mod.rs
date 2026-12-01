@@ -72,7 +72,11 @@ impl Throwaway {
         let dir = std::env::temp_dir().join(format!("dramatis-fresh-{}", std::process::id()));
         std::fs::create_dir_all(&dir)
             .with_context(|| format!("cannot create {}", dir.display()))?;
-        for from in [real.endpoints(), real.params(), real.root().join("network.toml")] {
+        for from in [
+            real.endpoints(),
+            real.params(),
+            real.root().join("network.toml"),
+        ] {
             if let Some(name) = from.file_name() {
                 let _ = std::fs::copy(&from, dir.join(name));
             }
