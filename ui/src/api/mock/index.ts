@@ -149,7 +149,7 @@ export function createMock(params: URLSearchParams, opts: MockOptions = {}): { c
   const repository = "https://github.com/alkalimc/dramatis";
   const info: AppInfo = {
     version,
-    author: "alkali",
+    author: "alkalimc",
     author_url: "https://github.com/alkalimc",
     repository,
     license: "Apache-2.0",

@@ -98,7 +98,7 @@ const DEFAULTS: &[(&str, &str)] = &[
     ),
     (
         "host.intro.terminal",
-        "Welcome. The terminal is maintained by alkali. You can talk to anyone here with \
+        "Welcome. The terminal is maintained by alkalimc. You can talk to anyone here with \
          /talk <name>, start a group with /group, \
          and ask me for anything: finding someone who knows a subject, or a summary of what \
          changed. Memories, saves and settings all have commands; /help lists them, \
@@ -106,7 +106,7 @@ const DEFAULTS: &[(&str, &str)] = &[
     ),
     (
         "host.intro.app",
-        "Welcome. The terminal is maintained by alkali. You can talk to anyone on the \
+        "Welcome. The terminal is maintained by alkalimc. You can talk to anyone on the \
          Roster, start a group, and ask me for anything: \
          finding someone who knows a subject, or a summary of what changed. Memories, \
          saves and settings each have a page; ask me and I will explain any of them.",

@@ -27,8 +27,8 @@
   },
   "bundle": {
     "active": false,
-    "publisher": "alkali",
-    "copyright": "© 2026 alkali",
+    "publisher": "alkalimc",
+    "copyright": "© 2026 alkalimc",
     "shortDescription": "Talk to the people of a wiki-built corpus",
     "longDescription": "A desktop chat app and terminal client where the people of a wiki-built corpus answer from their own material.",
     "icon": [

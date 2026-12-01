@@ -4,9 +4,9 @@ import { ExternalLink } from "./ExternalLink";
 
 const NAME = "dramatis";
 const PROJECT = "https://github.com/alkalimc/dramatis";
-const AUTHOR = { name: "alkali", url: "https://github.com/alkalimc" };
+const AUTHOR = { name: "alkalimc", url: "https://github.com/alkalimc" };
 
-/** "dramatis · by alkali": the project and its author, each a link; quiet text under a title. */
+/** "dramatis · by alkalimc": the project and its author, each a link; quiet text under a title. */
 export function Credit() {
   const t = useT();
   const about = useStore((s) => s.about);

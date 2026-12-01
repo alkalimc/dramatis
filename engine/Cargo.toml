@@ -20,7 +20,7 @@ version = "1.1.1"
 edition = "2024"
 rust-version = "1.85"
 license = "Apache-2.0"
-authors = ["alkali (https://github.com/alkalimc)"]
+authors = ["alkalimc (https://github.com/alkalimc)"]
 repository = "https://github.com/alkalimc/dramatis"
 homepage = "https://github.com/alkalimc/dramatis"
 

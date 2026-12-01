@@ -19,7 +19,7 @@ test("the drawer footer opens About: name, version, author, links, licence, the 
   expect(within(page).getByRole("heading", { name: "Dramatis" })).toBeDefined();
   expect(within(page).getByText(`Version ${version}`)).toBeDefined();
   // The person links to their profile; the project's links go to the repository.
-  expect(within(page).getByRole("link", { name: "Made by alkali" }).getAttribute("href")).toBe("https://github.com/alkalimc");
+  expect(within(page).getByRole("link", { name: "Made by alkalimc" }).getAttribute("href")).toBe("https://github.com/alkalimc");
   expect(within(page).getByRole("link", { name: "Source code on GitHub" }).getAttribute("href")).toBe("https://github.com/alkalimc/dramatis");
   expect(within(page).getByRole("link", { name: "Report a problem" }).getAttribute("href")).toBe("https://github.com/alkalimc/dramatis/issues");
   expect(within(page).getByText("Licence: Apache-2.0")).toBeDefined();

@@ -3268,7 +3268,7 @@ fn release(tag: &str) -> Arc<Net> {
 async fn app_info_comes_from_the_build() {
     let info = rig().engine.app_info().await.unwrap();
     assert_eq!(info.version, env!("CARGO_PKG_VERSION"));
-    assert_eq!(info.author, "alkali");
+    assert_eq!(info.author, "alkalimc");
     assert_eq!(
         info.author_url.as_deref(),
         Some("https://github.com/alkalimc")

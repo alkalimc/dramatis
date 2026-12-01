@@ -285,7 +285,7 @@ Python plugin to copy is in `examples/plugins/dice/`.
 
 ## Licence
 
-Code: Apache-2.0, copyright 2026 [alkali](https://github.com/alkalimc). A corpus built with this tool is not covered by that licence; it carries
+Code: Apache-2.0, copyright 2026 [alkalimc](https://github.com/alkalimc). A corpus built with this tool is not covered by that licence; it carries
 whatever terms its source has, and the attribution report gives the per-page provenance
 needed to honour them.
 
@@ -320,7 +320,7 @@ Releases API which version is the newest (`GET /repos/alkalimc/dramatis/releases
 once a day, and also when you press Check now. The answer lives in `$DRAMATIS_HOME/update_check`
 and the last result in `update_cache.json`. It only tells you and links the release page; nothing
 is downloaded or installed. The terminal has the same in `/about`, which prints the release page when
-a newer version exists, and prints `dramatis <version> · by alkali · <repository>` at start.
+a newer version exists, and prints `dramatis <version> · by alkalimc · <repository>` at start.
 
 The host has a page like a person's: click its avatar or name in a chat, or use the panel button
 of its channel (`/who host` in the terminal). Each day in a conversation starts with a date line,

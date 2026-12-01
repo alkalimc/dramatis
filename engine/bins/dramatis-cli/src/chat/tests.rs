@@ -1697,7 +1697,7 @@ async fn about_shows_the_build_and_checks_for_an_update_at_most_daily() {
         about.contains(&format!("Dramatis {}", env!("CARGO_PKG_VERSION"))),
         "{about}"
     );
-    assert!(about.contains("Made by alkali"), "{about}");
+    assert!(about.contains("Made by alkalimc"), "{about}");
     assert!(
         about.contains("https://github.com/alkalimc/dramatis"),
         "{about}"
