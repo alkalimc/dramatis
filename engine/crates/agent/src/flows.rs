@@ -653,7 +653,14 @@ impl Agent {
         let mut seg = self.current_segment(ch)?;
         if self.hides_from(seg, &joined.person)? {
             self.run_wrapup(ch, false).await?;
-            seg = self.open_segment(ch, None, Some(crate::session::Tail { before: None }))?;
+            seg = self.open_segment(
+                ch,
+                None,
+                Some(crate::session::Tail {
+                    before: None,
+                    span: None,
+                }),
+            )?;
         }
         let names = self.segment_names(seg)?;
         let name = self.display(joined.person.as_str())?;
@@ -732,7 +739,7 @@ impl Agent {
         let mut seg = seg;
         if self.hides_from(seg, person)? {
             self.run_wrapup(ch, false).await?;
-            seg = self.open_segment(ch, None, Some(crate::session::Tail { before }))?;
+            seg = self.open_segment(ch, None, Some(crate::session::Tail { before, span: None }))?;
             // The new prefix was built with him among the members.
             let names = self.segment_names(seg)?;
             if self.log_has_persona(seg, &names, &name)? {

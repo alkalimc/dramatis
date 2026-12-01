@@ -866,6 +866,80 @@ async fn rolls_over(wire: WireApi) {
     assert_eq!(shapes, ["direct", "wrapup", "direct"]);
 }
 
+/// A memory in the opening block says on which day it was written, an event on which day it
+/// happened; both name the date, never a relative day that would go stale in a cached block.
+#[tokio::test]
+async fn memories_and_events_in_the_opening_block_carry_their_dates() {
+    let e = env(WireApi::Chat);
+    let ch = direct(&e, "ann");
+    e.agent.with_world(|w| {
+        let own = || Audience::Own(p("ann"));
+        for (kind, text) in [
+            (FactKind::Fact, "ann keeps a jasmine habit"),
+            (FactKind::Event, "ann and Doc shared a pot of tea"),
+        ] {
+            fact::write(w, &NewFact::new(Actor::User, own(), kind, text), T0).unwrap();
+        }
+    });
+    e.fake.push([say("Mm.")]);
+    e.agent.send(ch, "hello", None).await.unwrap();
+    let c = body_text(&segments(&e.agent, ch)[0].prefix_c);
+    assert!(
+        c.contains("ann keeps a jasmine habit (noted 2026-03-10 Tuesday)"),
+        "{c}"
+    );
+    assert!(
+        c.contains("ann and Doc shared a pot of tea (happened 2026-03-10 Tuesday)"),
+        "{c}"
+    );
+    assert!(!c.contains("yesterday"), "{c}");
+}
+
+/// After a roll the carried lines say when they were said and the summary says what span of
+/// time it covers, in absolute dates; the old segment's bytes are untouched.
+#[tokio::test]
+async fn a_rolled_segment_dates_its_recent_lines_and_its_summary() {
+    let e = env_with(endpoints(WireApi::Chat, true, None), |c| {
+        c.agent.roll.k = 1000.0
+    });
+    let ch = direct(&e, "ann");
+    e.fake.push([
+        say("Cooler water."),
+        say("Yes, once more."),
+        call(
+            "wrapup",
+            json!({"facts": [], "summary": "They talked about brewing tea."}),
+        ),
+        say("Again: cooler."),
+    ]);
+    e.agent
+        .send(ch, "how should I brew jasmine tea?", None)
+        .await
+        .unwrap();
+    e.clock.advance(26 * 3_600_000 + 15 * 60_000);
+    let long = format!("and once more? {}", "tea ".repeat(20_000));
+    e.agent.send(ch, &long, None).await.unwrap();
+    e.clock.advance(3_600_000);
+    e.agent.send(ch, "one last time", None).await.unwrap();
+    let segs = segments(&e.agent, ch);
+    assert_eq!(segs.len(), 2);
+    let c = body_text(&segs[1].prefix_c);
+    // Each carried line follows the moment it was said.
+    assert!(
+        c.contains("[2026-03-10 Tuesday 12:00]\nDoc: how should I brew jasmine tea?"),
+        "{c}"
+    );
+    assert!(
+        c.contains("[2026-03-11 Wednesday 14:15]\nDoc: and once more? tea"),
+        "{c}"
+    );
+    // The summary names the span the old segment covered.
+    assert!(
+        c.contains("Earlier in this conversation (2026-03-10 Tuesday 12:00 to 2026-03-11 Wednesday 14:15): They talked about brewing tea."),
+        "{c}"
+    );
+}
+
 #[tokio::test]
 async fn a_context_near_the_window_rolls_over() {
     let e = env_with(endpoints(WireApi::Responses, true, Some(200)), |_| {});

@@ -10,7 +10,7 @@ use folio::Unit;
 use index::{Hit, Item, Level, SearchResponse};
 use world::fact::Fact;
 use world::trust::Tone;
-use world::{Outcome, Owner};
+use world::{FactKind, Outcome, Owner};
 
 use crate::agent::Frontend;
 use crate::persona::{HostLayers, Persona};
@@ -208,8 +208,14 @@ pub struct Opening<'a> {
     pub memory_dues: Vec<Option<String>>,
     pub memory_owner: Option<&'a str>,
     pub summary: Option<&'a str>,
+    /// The first and last moment the summary covers, as the corpus's calendar names them;
+    /// `None` when they are not known.
+    pub summary_span: Option<(String, String)>,
     /// `(author, text)` of the last messages, oldest first.
     pub recent: &'a [(String, String)],
+    /// When each recent message was said, as `(date, weekday, time)` in the corpus's
+    /// calendar, in step with `recent`; empty when the moments are not shown.
+    pub recent_at: Vec<(String, String, String)>,
     /// The groups the person of a direct chat is in, when there are any.
     pub groups: Option<Groups<'a>>,
     /// In a group: whether the host is a member. `None` elsewhere.
@@ -308,10 +314,14 @@ pub fn block_c(ctx: &Ctx<'_>, o: &Opening<'_>) -> String {
             .enumerate()
             .map(|(i, f)| {
                 let line = format!("[#{}] {}", memory_id(f), ctx.names.sub(f.text.trim()));
+                // An event says when it happened, anything else when it was written down.
+                let key = if f.kind == FactKind::Event {
+                    "harness.memory.event"
+                } else {
+                    "harness.memory.day"
+                };
                 let line = match o.memory_days.get(i) {
-                    Some(day) => {
-                        format!("{line}{}", ctx.fill("harness.memory.day", &[("day", day)]))
-                    }
+                    Some(day) => format!("{line}{}", ctx.fill(key, &[("day", day)])),
                     None => line,
                 };
                 // A plan says when it is due and who is to do it, or that it is done.
@@ -324,13 +334,30 @@ pub fn block_c(ctx: &Ctx<'_>, o: &Opening<'_>) -> String {
         parts.push(format!("{head}\n{}", lines.join("\n")));
     }
     if let Some(s) = o.summary.filter(|s| !s.trim().is_empty()) {
-        parts.push(ctx.fill("harness.summary", &[("summary", s.trim())]));
+        parts.push(match &o.summary_span {
+            Some((from, to)) => ctx.fill(
+                "harness.summary.span",
+                &[("from", from), ("to", to), ("summary", s.trim())],
+            ),
+            None => ctx.fill("harness.summary", &[("summary", s.trim())]),
+        });
     }
     if !o.recent.is_empty() {
+        // Each line follows a marker of when it was said, so a turn after a roll still knows.
         let lines: Vec<String> = o
             .recent
             .iter()
-            .map(|(who, text)| format!("{who}: {text}"))
+            .enumerate()
+            .map(|(i, (who, text))| match o.recent_at.get(i) {
+                Some((date, weekday, time)) => format!(
+                    "{}\n{who}: {text}",
+                    ctx.fill(
+                        "harness.recent.at",
+                        &[("date", date), ("weekday", weekday), ("time", time)]
+                    )
+                ),
+                None => format!("{who}: {text}"),
+            })
             .collect();
         parts.push(format!(
             "{}\n{}",
