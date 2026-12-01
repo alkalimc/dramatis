@@ -1,4 +1,5 @@
 import { act, screen, waitFor, within } from "@testing-library/react";
+import { DOCK_MIN_REM } from "./lib/breakpoints";
 import userEvent from "@testing-library/user-event";
 import { vi } from "vitest";
 import { renderApp } from "./test/render";
@@ -276,13 +277,14 @@ test("when the area beside the chat list gets too narrow for the panel, the pane
   try {
     renderApp();
     await screen.findByRole("heading", { name: "Who's waiting" });
-    // Roomy: 56 rems of 15px is where the panel stops docking.
-    report(1000);
+    // Roomy: DOCK_MIN_REM rems of 15px is where the panel stops docking.
+    const dock = DOCK_MIN_REM * 15;
+    report(dock + 100);
     await user.click(screen.getByRole("button", { name: "Profile" }));
     expect(await screen.findByRole("complementary")).toBeDefined();
-    report(900);
+    report(dock);
     expect(screen.getByRole("complementary")).toBeDefined();
-    report(700);
+    report(dock - 140);
     await waitFor(() => expect(screen.queryByRole("complementary")).toBeNull());
     // The chat and its list are untouched by this step; folding the list is the stylesheet's, further down.
     expect(screen.getByRole("navigation", { name: "Chats" })).toBeDefined();
@@ -290,7 +292,7 @@ test("when the area beside the chat list gets too narrow for the panel, the pane
     // Opened again while narrow, the panel stays until asked to go (it floats over the chat).
     await user.click(screen.getByRole("button", { name: "Profile" }));
     expect(await screen.findByRole("complementary")).toBeDefined();
-    report(650);
+    report(dock - 190);
     expect(screen.getByRole("complementary")).toBeDefined();
   } finally {
     vi.unstubAllGlobals();
