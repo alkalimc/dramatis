@@ -1,4 +1,4 @@
--- World database, schema 9: the whole current layout, created in one go for a new save.
+-- World database, schema 10: the whole current layout, created in one go for a new save.
 --
 -- Everything that changes with play lives here; everything that changes with the corpus
 -- lives in the .folio. This database may cite the corpus (person_id, Citation); the
@@ -87,31 +87,36 @@ CREATE INDEX idx_message_author_at ON message(author, at);
 --   world         audience_ref NULL
 --   participants  audience_ref = channel id, in decimal
 --   self          audience_ref = the person_id who may see it
--- about is optional: fact carries the id in decimal, person a person_id, user no
--- ref, citation a JSON Citation. Retraction is a flag so a deleted memory still
--- deduplicates future writes and can be restored. trust_delta is the trust change a hurt
--- applied (negative, after clamping at 0), so retracting it gives back exactly that.
--- Past `expires` (unix ms) a fact is swept away; NULL: it stays.
+-- kind is the class of memory:
+--   fact   a lasting circumstance of the user
+--   plan   an agreement with a due time; owner says who is to do it
+--   event  a concrete thing that happened between the two; no due time, never a seed
+--   hurt   cruelty aimed at a person; trust_delta is the trust change it applied
+--          (negative, after clamping at 0), so retracting it gives back exactly that
+-- subject is who the memory is about: 'user', 'person:<person_id>' or 'none'.
+-- A plan ends as raised (brought up, still open), done, dropped or lapsed (its time passed
+-- with nobody raising it); outcome is NULL while it has not been raised. delivered is 1
+-- once a plan can no longer be raised (raised or ended). Retraction is a flag so a
+-- deleted memory still deduplicates future writes and can be restored.
 CREATE TABLE fact (
     id            INTEGER PRIMARY KEY,
     author        TEXT    NOT NULL,                               -- actor
     audience_kind TEXT    NOT NULL CHECK (audience_kind IN ('world', 'participants', 'self')),
     audience_ref  TEXT,
-    kind          TEXT    NOT NULL CHECK (kind IN ('fact', 'commitment', 'hurt')),
-    about_kind    TEXT    CHECK (about_kind IN ('fact', 'person', 'user', 'citation')),
-    about_ref     TEXT,
+    kind          TEXT    NOT NULL CHECK (kind IN ('fact', 'plan', 'event', 'hurt')),
+    subject       TEXT    NOT NULL DEFAULT 'none'
+                  CHECK (subject IN ('none', 'user') OR (subject LIKE 'person:_%')),
+    owner         TEXT    CHECK (owner IN ('user', 'person', 'both')),
     due           INTEGER,
     delivered     INTEGER NOT NULL DEFAULT 0 CHECK (delivered IN (0, 1)),
-    -- How a commitment ended: brought up (kept) or left until it expired (lapsed).
-    outcome       TEXT    CHECK (outcome IN ('kept', 'lapsed')),
+    outcome       TEXT    CHECK (outcome IN ('raised', 'done', 'dropped', 'lapsed')),
     text          TEXT    NOT NULL,
     retracted     INTEGER NOT NULL DEFAULT 0 CHECK (retracted IN (0, 1)),
     created_at    INTEGER NOT NULL,
     trust_delta   REAL,
-    expires       INTEGER,
     CHECK ((audience_kind = 'world') = (audience_ref IS NULL)),
-    CHECK ((about_kind IS NULL OR about_kind = 'user') = (about_ref IS NULL)),
-    CHECK (about_kind IS NOT 'citation' OR json_valid(about_ref))
+    CHECK ((kind = 'plan') = (owner IS NOT NULL)),
+    CHECK (kind = 'plan' OR (due IS NULL AND outcome IS NULL))
 ) STRICT;
 CREATE INDEX idx_fact_audience ON fact(audience_kind, audience_ref);
 CREATE INDEX idx_fact_due ON fact(kind, delivered, due);
@@ -185,14 +190,14 @@ CREATE TABLE settings (
 -- which is what the daily limits count and what "came by" lists. material is what the
 -- opening's attachment carries (a JSON array of the chunk ids that matched), opaque here.
 --   kind        ref
---   commitment  fact id      birthday    local year
+--   plan        fact id      birthday    local year
 --   memory      fact id      words       message id
---   event       (see event.rs)  visit    (see presence.rs)
+--   visit       (see presence.rs)
 CREATE TABLE seed (
     id           INTEGER PRIMARY KEY,
     person       TEXT    NOT NULL CHECK (person NOT IN ('user', 'host')),
     kind         TEXT    NOT NULL CHECK (kind IN (
-                     'commitment', 'birthday', 'memory', 'words', 'event', 'visit')),
+                     'plan', 'birthday', 'memory', 'words', 'visit')),
     ref          TEXT    NOT NULL,
     created_at   INTEGER NOT NULL,
     delivered_at INTEGER,
@@ -213,7 +218,7 @@ CREATE TABLE session (
     channel      INTEGER NOT NULL REFERENCES channel(id) ON DELETE CASCADE,
     person       TEXT    NOT NULL CHECK (person NOT IN ('user', 'host')),
     cause        TEXT    NOT NULL CHECK (cause IN (
-                     'addressed', 'join', 'commitment', 'opening')),
+                     'addressed', 'join', 'plan', 'opening')),
     replies_left INTEGER CHECK (replies_left IS NULL OR replies_left >= 0),
     opened_at    INTEGER NOT NULL,
     last_at      INTEGER NOT NULL,
@@ -237,26 +242,6 @@ CREATE TABLE picture (
     mime TEXT NOT NULL,
     data BLOB NOT NULL
 ) STRICT;
-
--- A happening of the day, made up for one local day. `persons` are the people it
--- involves (JSON array of ids), `material` the corpus units it was drawn from, `fact` the
--- world-audience fact that tells everyone about it until the day ends, `message` the
--- host's post. hidden: a daily event the user deleted from the world drawer stays in the
--- table (it still counts toward the day's quota and its material still keeps the next
--- event from repeating it); only the drawer and the terminal's list leave it out.
-CREATE TABLE daily_event (
-    id       INTEGER PRIMARY KEY,
-    day      TEXT    NOT NULL,                                    -- local date, YYYY-MM-DD
-    at       INTEGER NOT NULL,
-    title    TEXT    NOT NULL,
-    text     TEXT    NOT NULL,
-    persons  TEXT    NOT NULL DEFAULT '[]' CHECK (json_valid(persons) AND json_type(persons) = 'array'),
-    material TEXT    NOT NULL DEFAULT '[]' CHECK (json_valid(material) AND json_type(material) = 'array'),
-    fact     INTEGER REFERENCES fact(id) ON DELETE SET NULL,
-    message  INTEGER REFERENCES message(id) ON DELETE SET NULL,
-    hidden   INTEGER NOT NULL DEFAULT 0
-) STRICT;
-CREATE INDEX idx_daily_event_day ON daily_event(day);
 
 -- Which versions last opened this save: app_version, pack (the corpus pack's name),
 -- pack_version. Written by the app after a successful open.

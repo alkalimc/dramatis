@@ -3,7 +3,7 @@
 use proptest::prelude::*;
 
 use world::clock::Now;
-use world::fact::{About, Audience, NewFact};
+use world::fact::{Audience, NewFact, Subject};
 use world::params::{self, Quota};
 use world::quota::{self, Band, CallKind, Decision, Usage};
 use world::seed::{self, Limits, NoTopic, Occasion, Planned};
@@ -44,7 +44,7 @@ proptest! {
             let c = channel::direct(&w, &p(i)).unwrap();
             for k in 0..4 {
                 let f = NewFact::new(Actor::Person(p(i)), Audience::Participants(c), FactKind::Fact, format!("m{i}-{k}"))
-                    .about(About::User);
+                    .subject(Subject::User);
                 world::fact::write(&w, &f, 0).unwrap();
             }
         }

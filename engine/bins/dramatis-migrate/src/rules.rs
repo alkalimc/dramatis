@@ -15,22 +15,33 @@ Kept as they are:
   message          the chat records (text, quotes, tool calls, attachments)
   channel, channel_participant
                    conversations and who is in them
-  fact             memories, commitments and hurts, with their audience
   channel_summary  the summaries a conversation roll-over wrote
-  daily_event, seed, session
-                   daily events, the reasons people spoke first, open sessions
+  seed, session    the reasons people spoke first, open sessions
   bond             relationships and trust
   settings         the keys the app still reads (name, birthday, bio, intensity, quiet
-                   hours, notifications, events per day, away, announced keys, voices)
+                   hours, notifications, away, announced keys, voices)
   picture, user_avatar
                    pictures
   meter            the usage meter
 Converted:
   every table of an older layout gets the columns later releases added, with defaults
-  (schema steps 1 to 9); the request model of 1.0.0 to 1.0.3 is rebuilt into the
-  current layout: conclusion memories become plain memories, call shape ask becomes direct
+  (schema steps 1 to 10); the request model of 1.0.0 to 1.0.3 is rebuilt into the
+  layout of 1.1.1 first: conclusion memories become plain memories, call shape ask becomes
+  direct
+  fact             memories are sorted into the four classes of schema 10:
+                   a commitment with a due time becomes a plan (owner both; outcome kept
+                   becomes raised, lapsed stays lapsed, a brought-up one with no outcome
+                   becomes raised); a commitment with no due time becomes an event, since
+                   nothing could raise it; a fact about the user, or written by the user or
+                   the host about nobody, stays a fact; any other fact becomes an event;
+                   a hurt stays a hurt. about becomes subject: the user, 'person:<id>' or
+                   none (a pointer to a fact or a citation is none)
+  seed, session    kind and cause commitment become plan
   save_meta        rewritten: app version of this tool, pack name and version with --folio
 Dropped:
+  daily_event      the daily events (the feature is gone), with the world facts that told
+                   of them and the openings of kind event
+  settings keys    events.per_day, events.tried, and any other key the app does not read
   log_segment, log_entry
                    the stored model log: prompt blocks, request shape, sent and received
                    bytes (the rows go; the app rebuilds a log from messages, summaries
@@ -39,7 +50,6 @@ Dropped:
                    the pointer into that log
   task             the removed request model (1.0.0 to 1.0.3), with the openings
                    (conclusion, pinned) and sessions (ask) that belonged to it
-  settings keys    any key the app does not read
   save_meta keys   any key other than app_version, pack, pack_version
   any other table the current layout does not have
 ";
@@ -124,6 +134,11 @@ mod tests {
         c.execute_batch(world::SCHEMA).unwrap();
         for table in tables(&c).unwrap() {
             assert!(POLICY.contains(&table), "{table} is not in the policy text");
+        }
+        // What the last step takes out is named under Dropped.
+        let dropped = &POLICY[POLICY.find("Dropped:").unwrap()..];
+        for gone in ["daily_event", "events.per_day", "events.tried"] {
+            assert!(dropped.contains(gone), "{gone}");
         }
     }
 }

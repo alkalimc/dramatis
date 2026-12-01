@@ -241,12 +241,6 @@ async fn rig_setup(
         )
         .unwrap();
     }
-    // The scripted endpoint streams only: no daily event, which is a whole reply.
-    std::fs::write(
-        home.0.join("params.toml"),
-        "[pacing.middle]\nevents_default = 0\n",
-    )
-    .unwrap();
     if with_save {
         // A save to open, as a first run leaves the home after the user picks one.
         let h = Home::new(&home.0);
@@ -932,15 +926,8 @@ async fn tier_and_quiet_hours_show_and_set() {
     assert!(r.run("/tier").await.contains("tier middle"));
     let out = r.run("/tier extra-high").await;
     assert!(out.contains("tier extra_high"), "{out}");
-    assert!(
-        out.contains("up to 7 visits and 6 daily events a day"),
-        "{out}"
-    );
-    assert!(
-        r.run("/tier low")
-            .await
-            .contains("up to 2 visits and 2 daily events a day")
-    );
+    assert!(out.contains("up to 7 visits a day"), "{out}");
+    assert!(r.run("/tier low").await.contains("up to 2 visits a day"));
     assert!(
         r.run("/tier nonsense")
             .await
@@ -1071,11 +1058,12 @@ async fn help_lists_every_name_the_parser_accepts() {
         "mem",
         "forget",
         "restore",
+        "done",
+        "drop",
         "edit",
         "tier",
         "lang",
         "quiet",
-        "events",
         "save",
         "logout",
         "history",
@@ -1407,7 +1395,7 @@ async fn the_save_list_shows_versions_and_an_earlier_release_gets_the_command_no
     let list = r.run("/save list").await;
     assert!(
         list.contains(&format!("app {}", world::meta::APP_VERSION))
-            && list.contains("data format 9"),
+            && list.contains("data format 10"),
         "{list}"
     );
     assert!(
@@ -2133,183 +2121,60 @@ async fn away_shows_in_the_prompt_and_writing_ends_it() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn events_are_listed_and_switched() {
+async fn plans_are_listed_by_class_and_marked_done_or_dropped() {
     let mut r = rig().await;
-    let out = r.run("/events").await;
-    // The rig's register has them off until the user asks.
-    assert!(
-        out.contains("daily events off") && out.contains("nothing has happened"),
-        "{out}"
-    );
-    assert!(r.run("/events 2").await.contains("2 a day"));
-    assert!(r.run("/events off").await.contains("daily events off"));
-    assert!(r.run("/events").await.contains("daily events off"));
-    assert!(r.run("/events on").await.contains("1 a day"));
-    // The tier's cap: the middle tier allows four, the top ones six.
-    assert!(
-        r.run("/events 5")
-            .await
-            .contains("usage: /events [on|off|0 to 4]")
-    );
-    assert!(r.run("/events 4").await.contains("4 a day"));
-    r.run("/tier ultra").await;
-    assert!(r.run("/events 6").await.contains("6 a day"));
-    assert!(r.run("/events 7").await.contains("usage"));
-    assert!(r.run("/events many").await.contains("usage"));
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_message_posted_whole_offers_what_it_carries() {
-    use api::port::Sink;
-    use api::views::ToolAction;
-    let mut r = rig().await;
-    let person = |id: &str| api::types::PersonRef {
-        id: api::types::PersonId(id.into()),
-        name: id.into(),
-        pronoun: None,
-    };
-    let actions = vec![
-        ToolAction::CreateGroup {
-            members: vec![person("ann"), person("cy")],
-            channel: None,
-            purpose: Some("tea".into()),
-        },
-        ToolAction::FindPeople {
-            topic: "Tea on the deck".into(),
-            persons: vec![person("ann")],
-        },
-    ];
-    let host = r.engine.host_channel().await.unwrap();
-    let mut shown = r
-        .engine
-        .history(host.clone(), None, 1)
-        .await
-        .unwrap_or_default();
-    let mut message = shown.pop().unwrap_or_else(|| api::views::Message {
-        id: api::types::MessageId("9".into()),
-        channel: host.clone(),
-        author: api::types::Author::Host,
-        text: "Something small happened.".into(),
-        actions: Vec::new(),
-        attachment: None,
-        picture_lost: false,
-        cites: Vec::new(),
-        confidence: None,
-        forwarded_from: None,
-        reply: None,
-        original_at: None,
-        service: false,
-        at: api::types::Timestamp("2026-03-10T12:00:00+00:00".into()),
-    });
-    message.actions = actions;
-    r.show
-        .emit(api::port::Event::MessageAdded(api::events::MessageAdded {
-            message,
-        }));
-    r.session.offers_for_test();
-    let listed = r.out.take();
-    assert!(
-        listed.contains("1 start a group: ann, cy") && listed.contains("2 talk to ann"),
-        "{listed}"
-    );
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn people_come_into_a_group_and_leave_it_by_command() {
-    let mut r = rig().await;
-    r.run("/group ann cy").await;
-    assert!(r.run("/invite ann").await.contains("already in this group"));
-    r.run("/remove cy").await;
-    assert!(r.session.prompt().starts_with("[Doc, ann]"));
-    assert!(
-        r.run("/remove cy")
-            .await
-            .contains("cy is not in this group")
-    );
-    assert!(
-        r.run("/remove ann")
-            .await
-            .contains("keeps at least one person")
-    );
-    // Commas separate names; someone without a persona cannot be brought in.
-    assert!(r.run("/invite bo, cy").await.contains("no persona"));
-    assert!(r.run("/members").await.contains("ann"));
-    r.run("/invite cy").await;
-    assert!(r.session.prompt().starts_with("[Doc, ann, cy]"));
-    // The host comes in as the group's assistant, by its word or its name, and goes again.
-    r.run("/invite host").await;
-    let listed = r.run("/members").await;
-    assert!(
-        !listed.contains("host") && listed.matches(", ").count() == 3,
-        "{listed}"
-    );
-    r.run("/remove host").await;
-    assert_eq!(r.run("/members").await.matches(", ").count(), 2);
-    assert!(r.run("/invite").await.contains("usage: /invite"));
-    assert!(r.run("/remove").await.contains("usage: /remove"));
-    r.run("/talk ann").await;
-    assert!(r.run("/invite cy").await.contains("not a group"));
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn an_invitation_is_a_numbered_choice_that_adds_the_person() {
-    use api::port::Sink;
-    use api::types::PersonId;
-    use api::views::ToolAction;
-    let mut r = rig().await;
-    r.run("/group ann cy").await;
-    r.run("/remove cy").await;
-    let group = {
-        let w = world::World::open(Home::new(&r._home.0).save_path("default")).unwrap();
-        let g = world::channel::list(&w)
-            .unwrap()
-            .into_iter()
-            .find(|c| c.kind == world::ChannelKind::Group)
+    r.bridge.agent().await.unwrap().with_world(|w| {
+        let rows = [
+            ("fact", "Ann likes jasmine tea", "NULL", "NULL"),
+            ("plan", "Send the supply form", "'user'", "1000"),
+            (
+                "event",
+                "Handed in the approval form together",
+                "NULL",
+                "NULL",
+            ),
+            ("plan", "Visit the lab", "'both'", "2000"),
+        ];
+        for (kind, text, owner, due) in rows {
+            w.execute(
+                &format!(
+                    "INSERT INTO fact(author, audience_kind, kind, owner, due, text, created_at)
+                     VALUES ('user', 'world', '{kind}', {owner}, {due}, ?1, 0)"
+                ),
+                [text],
+            )
             .unwrap();
-        api::types::ChannelId(g.id.to_string())
+        }
+    });
+    let listed = r.run("/memories").await;
+    // Grouped by class in the order facts, plans, events; numbers follow what is on screen.
+    let at = |needle: &str| {
+        listed
+            .find(needle)
+            .unwrap_or_else(|| panic!("{needle}: {listed}"))
     };
-    let cy = api::types::PersonRef {
-        id: PersonId("cy".into()),
-        name: "cy".into(),
-        pronoun: None,
-    };
-    let offer = ToolAction::InviteToGroup {
-        channel: group.clone(),
-        persons: vec![cy],
-    };
-    let message = {
-        let w = world::World::open(Home::new(&r._home.0).save_path("default")).unwrap();
-        let calls = serde_json::to_value([&offer]).unwrap();
-        let id = world::message::append(
-            &w,
-            world::ChannelId(group.0.parse().unwrap()),
-            &world::Actor::Person(world::PersonId("ann".into())),
-            "cy could help",
-            Some(&calls),
-            None,
-            1,
-        )
-        .unwrap();
-        api::types::MessageId(id.to_string())
-    };
-    r.show
-        .emit(api::port::Event::ToolCalled(api::events::ToolCalled {
-            channel: group.clone(),
-            message,
-            author: api::types::Author::Person {
-                id: PersonId("ann".into()),
-            },
-            action: offer,
-        }));
-    r.session.offers_for_test();
-    let listed = r.out.take();
-    assert!(listed.contains("1 invite cy to join"), "{listed}");
-    assert!(r.session.prompt().starts_with("[Doc, ann]"));
-    r.run("/go 1").await;
-    assert!(r.session.prompt().starts_with("[Doc, ann, cy]"));
-    // Taking it again changes nothing.
-    r.run("/go 1").await;
-    assert!(r.session.prompt().starts_with("[Doc, ann, cy]"));
+    assert!(at("Facts") < at("1. [fact] Ann likes") && at("1. [fact]") < at("Plans"));
+    assert!(at("2. [plan] Send the supply form") < at("3. [plan] Visit the lab"));
+    assert!(at("3. [plan]") < at("Events") && at("Events") < at("4. [event] Handed in"));
+    assert!(
+        listed.contains("yours to do; open") && listed.contains("both; open"),
+        "{listed}"
+    );
+
+    assert!(r.run("/done 1").await.contains("not a plan"));
+    assert!(r.run("/done 2").await.contains("marked done"));
+    assert!(
+        r.run("/drop 3").await.contains("/memories first"),
+        "numbers are stale"
+    );
+    let listed = r.run("/memories").await;
+    assert!(listed.contains("done"), "{listed}");
+    assert!(r.run("/drop 3").await.contains("dropped"));
+    let listed = r.run("/memories").await;
+    assert!(
+        listed.contains("dropped") && listed.contains("done"),
+        "{listed}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -2319,7 +2184,7 @@ async fn who_with_the_hosts_name_prints_the_hosts_page() {
         let page = r.run(who).await;
         assert!(page.contains("The assistant of this place."), "{page}");
         assert!(page.contains("What it does:"), "{page}");
-        assert!(page.contains("/events"), "{page}");
+        assert!(page.contains("/about"), "{page}");
         assert!(!page.contains("trust"), "{page}");
     }
 }

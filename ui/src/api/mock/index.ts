@@ -25,7 +25,6 @@ import type {
   ChannelId,
   ChannelSummary,
   Citation,
-  DailyEvent,
   Confidence,
   EndpointSetup,
   EndpointsView,
@@ -141,7 +140,6 @@ export function createMock(params: URLSearchParams, opts: MockOptions = {}): { c
     bio: null,
     quiet_hours: { from: "23:00", to: "09:00" },
     notifications: true,
-    events_per_day: 1,
   };
   let away = false;
   let introPending = settings.user_name === null;
@@ -290,8 +288,6 @@ export function createMock(params: URLSearchParams, opts: MockOptions = {}): { c
 
   // ---- facts ----
   const facts = new Map<FactId, FactView>();
-  // The daily events; each names the fact that tells of it.
-  const events: DailyEvent[] = [];
   const addFact = (f: Omit<FactView, "id" | "created_at" | "delivered" | "outcome" | "retracted"> & Partial<FactView>, minutesAgo = 0) => {
     const fact: FactView = { id: nextId("f"), delivered: false, outcome: null, retracted: false, created_at: iso(minutesAgo), ...f };
     facts.set(fact.id, fact);
@@ -363,31 +359,21 @@ export function createMock(params: URLSearchParams, opts: MockOptions = {}): { c
       confidence: "low",
     });
 
-    addFact({ author: person("oren"), audience: { kind: "participants", channel: group.id, persons: group.participants }, kind: "fact", about: null, due: null, text: "Oren mentioned the east ward changed its rota this week." }, 60 * 3);
-    addFact({ author: USER, audience: { kind: "participants", channel: direct("oren"), persons: [ref("oren")] }, kind: "commitment", about: { kind: "person", id: "oren" }, due: iso(60), text: "You said you'd bring Oren the new rota today." }, 60 * 30);
-    addFact({ author: USER, audience: { kind: "participants", channel: direct("mira"), persons: [ref("mira")] }, kind: "hurt", about: { kind: "person", id: "mira" }, due: null, text: "Your ledgers are useless, nobody reads them." }, 60 * 47);
-    addFact({ author: USER, audience: { kind: "participants", channel: direct("mira"), persons: [ref("mira")] }, kind: "fact", about: { kind: "user" }, due: null, text: "You said you don't like sweets.", retracted: true }, 60 * 46);
-    addFact({ author: person("mira"), audience: { kind: "own", person: ref("mira") }, kind: "fact", about: { kind: "user" }, due: null, text: "Mira noticed you prefer short answers." }, 60 * 45);
-    // A happening and the world fact that tells everyone of it: the same memory under two views.
-    const tea = addFact({ author: HOST, audience: { kind: "world" }, kind: "fact", about: null, due: null, text: "Tea on the deck: Mira brewed a pot for whoever passed by." }, 20);
-    events.push({
-      id: 1,
-      day: iso().slice(0, 10),
-      at: iso(20),
-      title: "Tea on the deck",
-      text: "Mira brewed a pot for whoever passed by, and Oren stayed to argue about the water.",
-      persons: [ref("mira"), ref("oren")],
-      message: null,
-      deleted: false,
-      fact: tea.id,
-    });
+    addFact({ author: person("oren"), audience: { kind: "participants", channel: group.id, persons: group.participants }, kind: "fact", subject: null, owner: null, due: null, text: "Oren mentioned the east ward changed its rota this week." }, 60 * 3);
+    addFact({ author: USER, audience: { kind: "participants", channel: direct("oren"), persons: [ref("oren")] }, kind: "plan", subject: { kind: "person", id: "oren" }, owner: "user", due: iso(60), text: "You said you'd bring Oren the new rota today." }, 60 * 30);
+    addFact({ author: USER, audience: { kind: "participants", channel: direct("mira"), persons: [ref("mira")] }, kind: "hurt", subject: { kind: "person", id: "mira" }, owner: null, due: null, text: "Your ledgers are useless, nobody reads them." }, 60 * 47);
+    addFact({ author: USER, audience: { kind: "participants", channel: direct("mira"), persons: [ref("mira")] }, kind: "fact", subject: { kind: "user" }, owner: null, due: null, text: "You said you don't like sweets.", retracted: true }, 60 * 46);
+    addFact({ author: person("mira"), audience: { kind: "own", person: ref("mira") }, kind: "fact", subject: { kind: "user" }, owner: null, due: null, text: "Mira noticed you prefer short answers." }, 60 * 45);
+    // What happened between the two is an event; a plan settled by the talk is done.
+    addFact({ author: person("oren"), audience: { kind: "participants", channel: direct("oren"), persons: [ref("oren")] }, kind: "event", subject: null, owner: null, due: null, text: "You and Oren handed in the supply form together." }, 60 * 28);
+    addFact({ author: person("oren"), audience: { kind: "participants", channel: direct("oren"), persons: [ref("oren")] }, kind: "plan", subject: null, owner: "both", due: iso(60 * 24), text: "Oren and you walk the east ward tomorrow.", delivered: true, outcome: "done" }, 60 * 40);
   }
 
   const digestItems: Waiting[] = introPending
     ? []
     : [
         { person: ref("mira"), channel: direct("mira"), activity: { kind: "messaged", at: iso(60 * 20) } },
-        { person: ref("oren"), channel: direct("oren"), activity: { kind: "commitment_due", fact: [...facts.values()].find((f) => f.kind === "commitment")!.id, text: "Bring Oren the new rota", due: iso(60) } },
+        { person: ref("oren"), channel: direct("oren"), activity: { kind: "plan_due", fact: [...facts.values()].find((f) => f.kind === "plan")!.id, text: "Bring Oren the new rota", due: iso(60) } },
         { person: ref("tess"), channel: direct("tess"), activity: { kind: "came_by", at: iso(60 * 11) } },
         { person: ref("juno"), channel: direct("juno"), activity: { kind: "birthday" } },
       ];
@@ -488,7 +474,7 @@ export function createMock(params: URLSearchParams, opts: MockOptions = {}): { c
     } else if (/\bremember\b|\bnote\b/i.test(text)) {
       const note = text.replace(/.*?(remember|note)( that)?/i, "").trim() || text;
       actions.push({ tool: "remember", text: note });
-      addFact({ author: HOST, audience: { kind: "participants", channel: "host", persons: [] }, kind: "fact", about: { kind: "user" }, due: null, text: note });
+      addFact({ author: HOST, audience: { kind: "participants", channel: "host", persons: [] }, kind: "fact", subject: { kind: "user" }, owner: null, due: null, text: note });
       reply = "Noted. You can find it in the world drawer.";
     } else if (/\bwho\b|\bknows?\b|\bask\b|\bfind\b/i.test(text)) {
       const found = candidates(text);
@@ -535,14 +521,14 @@ export function createMock(params: URLSearchParams, opts: MockOptions = {}): { c
     }
   }
 
-  // What each intensity allows a day: visits and daily events (the engine's table).
-  const PACE: Record<Tier, { visits_per_day: number; events_max: number }> = {
-    low: { visits_per_day: 2, events_max: 2 },
-    middle: { visits_per_day: 5, events_max: 4 },
-    high: { visits_per_day: 6, events_max: 5 },
-    extra_high: { visits_per_day: 7, events_max: 6 },
-    max: { visits_per_day: 8, events_max: 6 },
-    ultra: { visits_per_day: 10, events_max: 6 },
+  // What each intensity allows a day: visits (the engine's table).
+  const PACE: Record<Tier, { visits_per_day: number }> = {
+    low: { visits_per_day: 2 },
+    middle: { visits_per_day: 5 },
+    high: { visits_per_day: 6 },
+    extra_high: { visits_per_day: 7 },
+    max: { visits_per_day: 8 },
+    ultra: { visits_per_day: 10 },
   };
   function quotaStatus(): QuotaStatus {
     if (tier === "ultra") return { tier, band: "open", window: null, spent: spend(), ...PACE[tier] };
@@ -597,7 +583,7 @@ export function createMock(params: URLSearchParams, opts: MockOptions = {}): { c
 
   function summaryOf(ch: Chan): ChannelSummary {
     const { log: _log, ...rest } = ch;
-    const unread = digestItems.filter((w) => w.channel === ch.id && w.activity.kind !== "commitment_due" && w.activity.kind !== "birthday").length;
+    const unread = digestItems.filter((w) => w.channel === ch.id && w.activity.kind !== "plan_due" && w.activity.kind !== "birthday").length;
     return { ...rest, unread };
   }
 
@@ -947,7 +933,7 @@ export function createMock(params: URLSearchParams, opts: MockOptions = {}): { c
       const before = digestItems.length;
       for (let i = digestItems.length - 1; i >= 0; i--) {
         const w = digestItems[i];
-        if (w.channel === channel && w.activity.kind !== "commitment_due" && w.activity.kind !== "birthday") digestItems.splice(i, 1);
+        if (w.channel === channel && w.activity.kind !== "plan_due" && w.activity.kind !== "birthday") digestItems.splice(i, 1);
       }
       if (digestItems.length !== before) setTimeout(() => announceWorld({ kind: "digest" }));
       return ok(null);
@@ -1086,8 +1072,8 @@ export function createMock(params: URLSearchParams, opts: MockOptions = {}): { c
             return !f.retracted && f.audience.kind === "world";
           case "own":
             return !f.retracted && f.audience.kind === "own";
-          case "commitment":
-            return !f.retracted && f.kind === "commitment";
+          case "plan":
+            return !f.retracted && f.kind === "plan";
           case "hurt":
             return !f.retracted && f.kind === "hurt";
           case "deleted":
@@ -1110,6 +1096,14 @@ export function createMock(params: URLSearchParams, opts: MockOptions = {}): { c
       const next = addFact({ ...rest, author: USER, text, retracted: false });
       setTimeout(() => announceWorld({ kind: "fact", id }, { kind: "fact", id: next.id }));
       return ok(next.id);
+    },
+    settlePlan: (id, mark) => {
+      const f = facts.get(id);
+      if (!f) return fail({ code: "not_found" });
+      if (f.kind !== "plan") return fail({ code: "invalid", field: "fact" });
+      facts.set(id, { ...f, delivered: true, outcome: mark });
+      setTimeout(() => bus.worldChanged.emit({ changes: [{ kind: "fact", id }, { kind: "digest" }] }));
+      return ok(null);
     },
     deleteFact: (id) => toggleFact(id, true),
     restoreFact: (id) => toggleFact(id, false),
@@ -1175,14 +1169,9 @@ export function createMock(params: URLSearchParams, opts: MockOptions = {}): { c
       return ok(null);
     },
     settings: () => ok({ ...settings }),
-    dailyEvents: (deleted) =>
-      ok(settings.events_per_day === 0 ? [] : events.filter((e) => e.deleted === deleted)),
-    deleteEvent: (id) => hideEvent(id, true),
-    restoreEvent: (id) => hideEvent(id, false),
     updateSettings: (next) => {
       if (next.user_name !== null && !next.user_name.trim()) return fail({ code: "invalid", field: "user_name" });
       if (next.bio !== null && Array.from(next.bio.trim()).length > 200) return fail({ code: "invalid", field: "bio" });
-      if (next.events_per_day > PACE[tier].events_max) return fail({ code: "invalid", field: "events_per_day" });
       settings = { ...next, bio: next.bio?.trim() || null };
       introduced = true;
       return ok(null);
@@ -1362,27 +1351,15 @@ export function createMock(params: URLSearchParams, opts: MockOptions = {}): { c
     },
   };
 
-  /** Deleting an event deletes the fact that tells of it, and the other way round. */
-  function hideEvent(id: number, deleted: boolean): Result<null> {
-    const e = events.find((x) => x.id === id);
-    if (!e) return fail({ code: "not_found" });
-    e.deleted = deleted;
-    const f = e.fact ? facts.get(e.fact) : undefined;
-    if (f) facts.set(f.id, { ...f, retracted: deleted });
-    setTimeout(() => announceWorld({ kind: "event" }));
-    return ok(null);
-  }
-
   function toggleFact(id: FactId, retracted: boolean): Result<null> {
     const f = facts.get(id);
     if (!f) return fail({ code: "not_found" });
     facts.set(id, { ...f, retracted });
-    for (const e of events) if (e.fact === id) e.deleted = retracted;
     const changes: { kind: "fact"; id: FactId }[] = [{ kind: "fact", id }];
-    if (f.kind === "hurt" && f.about?.kind === "person") {
-      const p = persons.get(f.about.id);
+    if (f.kind === "hurt" && f.subject?.kind === "person") {
+      const p = persons.get(f.subject.id);
       if (p) p.trust += retracted ? 10 : -10;
-      const pid = f.about.id;
+      const pid = f.subject.id;
       setTimeout(() => bus.worldChanged.emit({ changes: [...changes, { kind: "trust", person: pid }] }));
     } else {
       setTimeout(() => bus.worldChanged.emit({ changes }));

@@ -923,65 +923,47 @@ async fn facts_edit_delete_and_restore() {
 }
 
 #[tokio::test]
-async fn a_daily_event_can_be_deleted_by_itself_or_through_its_fact() {
+async fn the_user_settles_a_plan_and_only_a_plan() {
     let r = rig();
     let e = &r.engine;
     let now = e.now();
-    let make = |text: &str| {
-        let w = e.w();
-        let f = world::fact::write(
-            &w,
-            &world::fact::NewFact::new(
-                world::Actor::Host,
-                world::fact::Audience::World,
-                world::FactKind::Fact,
-                text,
-            ),
-            now.ms,
-        )
-        .unwrap()
-        .id();
-        world::event::record(
-            &w,
-            &world::event::New {
-                title: text.into(),
-                text: "x".into(),
-                persons: vec![],
-                material: vec![],
-                fact: Some(f),
-            },
-            now,
-        )
-        .unwrap();
-        f
-    };
-    let first = make("Tea on the deck");
-    make("A new shelf");
-    let shown = e.daily_events(false).await.unwrap();
-    assert_eq!(shown.len(), 2);
+    let person = world::PersonId::from("ann");
+    let ch = world::channel::direct(&e.w(), &person).unwrap();
+    let write = |new: world::fact::NewFact| world::fact::write(&e.w(), &new, now.ms).unwrap().id();
+    let aud = world::fact::Audience::Participants(ch);
+    let plan = write(world::fact::NewFact::plan(
+        world::Actor::Person(person.clone()),
+        aud.clone(),
+        world::Owner::User,
+        now.ms - 1000,
+        "send the form",
+    ));
+    let note = write(world::fact::NewFact::new(
+        world::Actor::Person(person.clone()),
+        aud,
+        world::FactKind::Fact,
+        "likes tea",
+    ));
+    let trust = || world::bond::user_bond(&e.w(), &person).unwrap().trust_exact;
+    let before = trust();
 
-    // Deleting the event takes its fact out of the list with it.
-    let id = shown.iter().find(|d| d.title == "A new shelf").unwrap().id;
-    e.delete_event(id).await.unwrap();
-    assert_eq!(e.daily_events(false).await.unwrap().len(), 1);
-    let gone = e.daily_events(true).await.unwrap();
-    assert_eq!((gone.len(), gone[0].deleted), (1, true));
-    assert_eq!(e.facts(FactFilter::default()).await.unwrap().total, 1);
-    e.restore_event(id).await.unwrap();
-    assert_eq!(e.daily_events(false).await.unwrap().len(), 2);
-    assert_eq!(e.facts(FactFilter::default()).await.unwrap().total, 2);
-
-    // Deleting the fact in the list takes its event out of the other one, and back again.
-    e.delete_fact(convert::fact_id(first)).await.unwrap();
-    let left = e.daily_events(false).await.unwrap();
-    assert_eq!(
-        left.iter().map(|d| d.title.as_str()).collect::<Vec<_>>(),
-        ["A new shelf"]
-    );
-    e.restore_fact(convert::fact_id(first)).await.unwrap();
-    assert_eq!(e.daily_events(false).await.unwrap().len(), 2);
     assert!(matches!(
-        e.delete_event(9999).await,
+        e.settle_plan(convert::fact_id(note), PlanMark::Done).await,
+        Err(ApiError::Invalid { .. })
+    ));
+    e.settle_plan(convert::fact_id(plan), PlanMark::Done)
+        .await
+        .unwrap();
+    let listed = e.facts(FactFilter::default()).await.unwrap().items;
+    let view = listed.iter().find(|f| f.kind == FactKind::Plan).unwrap();
+    assert_eq!(
+        (view.outcome, view.owner, view.delivered),
+        (Some(FactOutcome::Done), Some(FactOwner::User), true)
+    );
+    assert!(trust() > before, "a finished plan is a kept promise");
+    assert!(world::fact::due_plans(&e.w(), now.ms).unwrap().is_empty());
+    assert!(matches!(
+        e.settle_plan(FactId("999".into()), PlanMark::Done).await,
         Err(ApiError::NotFound)
     ));
 }
@@ -1144,27 +1126,13 @@ async fn away_silences_notifications_and_turning_it_off_goes_through_the_agent()
 }
 
 #[tokio::test]
-async fn the_tier_sets_the_events_default_and_cap_and_a_choice_survives_it() {
+async fn the_tier_sets_how_many_visits_a_day() {
     let r = rig();
     let e = &r.engine;
-    let mut s = e.settings().await.unwrap();
-    assert_eq!(s.events_per_day, 1);
-    // Saving settings unchanged is no choice: the default keeps following the tier.
-    e.update_settings(s.clone()).await.unwrap();
     e.set_tier(Tier::Ultra).await.unwrap();
-    s = e.settings().await.unwrap();
-    assert_eq!(s.events_per_day, 3);
-    assert_eq!(e.quota().await.unwrap().events_max, 6);
     assert_eq!(e.quota().await.unwrap().visits_per_day, 10);
-    // A choice is cut to the cap, kept, and clamped again on a lower tier.
-    s.events_per_day = 9;
-    e.update_settings(s).await.unwrap();
-    assert_eq!(e.settings().await.unwrap().events_per_day, 6);
     e.set_tier(Tier::Low).await.unwrap();
-    assert_eq!(e.settings().await.unwrap().events_per_day, 2);
     assert_eq!(e.quota().await.unwrap().visits_per_day, 2);
-    e.set_tier(Tier::Max).await.unwrap();
-    assert_eq!(e.settings().await.unwrap().events_per_day, 6);
 }
 
 #[tokio::test]

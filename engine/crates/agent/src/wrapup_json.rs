@@ -7,7 +7,7 @@ use world::clock::{self, Now};
 use world::wrapup::{Args, MemoryKind};
 
 /// The top-level keys of the `wrapup` arguments; anything else in a reply is dropped.
-const KEYS: [&str; 3] = ["facts", "hurt", "summary"];
+const KEYS: [&str; 4] = ["facts", "plans", "hurt", "summary"];
 
 /// The JSON document in a reply: the text, or the content of one fenced code block that
 /// wraps all of it. Only a JSON object whose known keys survive counts; a reply that
@@ -107,11 +107,11 @@ fn sample(root: &Value, node: &Value, depth: usize) -> Value {
     }
 }
 
-/// A commitment whose due time cannot be read (relative or prose, such as "tomorrow
+/// A plan whose due time cannot be read (relative or prose, such as "tomorrow
 /// afternoon") is kept as a plain fact with the words it was given, not dropped.
 pub(crate) fn keep_undated(args: &mut Args, now: Now, year_offset: i32) {
     for m in &mut args.facts {
-        if m.kind != MemoryKind::Commitment {
+        if m.kind != MemoryKind::Plan {
             continue;
         }
         let due = m.due.as_deref().map(str::trim).filter(|d| !d.is_empty());
@@ -126,6 +126,7 @@ pub(crate) fn keep_undated(args: &mut Args, now: Now, year_offset: i32) {
             m.text = format!("{} ({d})", m.text.trim());
         }
         m.due = None;
+        m.owner = None;
     }
 }
 
@@ -163,9 +164,12 @@ mod tests {
             .unwrap();
         let v: Value = serde_json::from_str(&example(&spec.parameters)).unwrap();
         let fact = &v["facts"][0];
-        assert_eq!(fact["kind"], "fact|commitment");
+        assert_eq!(fact["kind"], "fact|plan|event");
         assert!(fact["text"].is_string() && fact["due"].is_string());
+        assert_eq!(fact["owner"], "user|person|both");
+        assert!(v["plans"][0]["id"].is_string());
+        assert_eq!(v["plans"][0]["state"], "done|dropped|open");
         assert!(v["hurt"]["quote"].is_string() && v["summary"].is_string());
-        assert_eq!(v.as_object().unwrap().len(), 3);
+        assert_eq!(v.as_object().unwrap().len(), 4);
     }
 }

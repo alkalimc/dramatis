@@ -4,7 +4,7 @@ use rusqlite::{Connection, OptionalExtension};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use crate::params::{Pace, QuietHours, Seed};
+use crate::params::{QuietHours, Seed};
 use crate::types::{MonthDay, PersonId, Tier};
 use crate::{Error, Result};
 
@@ -18,10 +18,6 @@ pub const BIO_MAX: usize = 200;
 pub const INTENSITY: &str = "intensity";
 pub const QUIET_HOURS: &str = "quiet_hours";
 pub const NOTIFICATIONS: &str = "notifications";
-/// Daily events per local day the user chose (0 = none).
-pub const EVENTS_PER_DAY: &str = "events.per_day";
-/// When the last daily event was tried (unix ms), made or not.
-pub const EVENTS_TRIED: &str = "events.tried";
 
 /// Prefix of the per-person read-aloud voice keys.
 const VOICE_PREFIX: &str = "voice.";
@@ -42,8 +38,6 @@ pub fn is_known(key: &str) -> bool {
             INTENSITY,
             QUIET_HOURS,
             NOTIFICATIONS,
-            EVENTS_PER_DAY,
-            EVENTS_TRIED,
             crate::away::AWAY,
             crate::away::SPENT,
             crate::presence::ANNOUNCED,
@@ -160,14 +154,6 @@ pub fn notifications(conn: &Connection) -> Result<bool> {
     Ok(get(conn, NOTIFICATIONS)?.unwrap_or(true))
 }
 
-/// The user's choice, else the tier's default; never above what the tier allows (a
-/// choice made on a higher tier stays stored and applies again when it is back).
-pub fn events_per_day(conn: &Connection, pace: &Pace) -> Result<u32> {
-    Ok(get::<u32>(conn, EVENTS_PER_DAY)?
-        .unwrap_or(pace.events_default)
-        .min(pace.events_max))
-}
-
 pub fn voice(conn: &Connection, person: &PersonId) -> Result<Option<String>> {
     Ok(get::<Option<String>>(conn, &voice_key(person))?.flatten())
 }
@@ -188,7 +174,7 @@ mod tests {
                 seen += 1;
             }
         }
-        assert!(seen >= 9, "{seen}");
+        assert!(seen >= 7, "{seen}");
         assert!(is_known("voice.someone") && !is_known("voice") && !is_known("old.thing"));
     }
     use crate::testing::*;

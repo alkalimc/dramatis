@@ -22,7 +22,10 @@ use llm::{Event as LlmEvent, Message, Part, Response, ToolChoice};
 use world::log::{self, Role};
 use world::quota;
 use world::wrapup::Summary;
-use world::{Actor, ChannelId, ChannelKind, MessageId, SegmentId, Shape, bond, channel, message};
+use world::{
+    Actor, ChannelId, ChannelKind, FactKind, MessageId, Outcome, SegmentId, Shape, bond, channel,
+    message,
+};
 
 use crate::agent::{Agent, Event};
 use crate::assemble::{self, Ctx, Member};
@@ -261,6 +264,7 @@ impl Agent {
                     topic: None,
                     memories: &[],
                     memory_days: Vec::new(),
+                    memory_dues: Vec::new(),
                     memory_owner: None,
                     summary: summary.map(|s| s.text.as_str()),
                     recent: &recent,
@@ -324,6 +328,11 @@ impl Agent {
             Some(p) => log::opening_memories(conn, ch, Some(p))?,
             None => Vec::new(),
         };
+        // A plan that was dropped or never came about is not something to recall.
+        memories.retain(|f| {
+            f.kind != FactKind::Plan
+                || !matches!(f.outcome, Some(Outcome::Dropped | Outcome::Lapsed))
+        });
         let keep = self.config.agent.opening.memories as usize;
         if memories.len() > keep {
             memories.drain(..memories.len() - keep);
@@ -379,6 +388,11 @@ impl Agent {
                     .map(|f| self.day_label(f.created_at))
                     .collect(),
                 memories: &memories,
+                memory_dues: memories
+                    .iter()
+                    .map(|f| f.due.filter(|_| f.kind == FactKind::Plan))
+                    .map(|due| due.map(|ms| self.day_label(ms)))
+                    .collect(),
                 memory_owner: owner,
                 summary: summary.map(|s| s.text.as_str()),
                 recent: &recent,
@@ -447,7 +461,6 @@ impl Agent {
         summary: Option<&Summary>,
         tail: Option<Tail>,
     ) -> Result<SegmentId> {
-        self.sweep();
         let conn = self.db();
         let kind = self.log_kind(&conn, ch)?;
         let (role, _) = self.role_for(kind)?;

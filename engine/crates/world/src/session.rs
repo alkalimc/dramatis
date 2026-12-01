@@ -1,5 +1,5 @@
 //! Triggered sessions. A frozen person never speaks first, but being addressed,
-//! pulled in or reaching a due commitment thaws him for one budgeted session; when it
+//! pulled in or reaching a due plan thaws him for one budgeted session; when it
 //! ends he is frozen again. Modes are never rewritten for this: "thawed" is having an
 //! open session, so ending one cannot leave anyone accidentally enabled.
 
@@ -19,8 +19,8 @@ pub enum Cause {
     Addressed,
     /// Pulled in by a colleague.
     Join,
-    /// A commitment with him fell due.
-    Commitment,
+    /// A plan with him fell due.
+    Plan,
     /// He opened with a seed.
     Opening,
 }
@@ -30,7 +30,7 @@ impl Cause {
         match self {
             Self::Addressed => "addressed",
             Self::Join => "join",
-            Self::Commitment => "commitment",
+            Self::Plan => "plan",
             Self::Opening => "opening",
         }
     }
@@ -38,7 +38,7 @@ impl Cause {
     fn parse(s: &str) -> Self {
         match s {
             "join" => Self::Join,
-            "commitment" => Self::Commitment,
+            "plan" => Self::Plan,
             "opening" => Self::Opening,
             _ => Self::Addressed,
         }

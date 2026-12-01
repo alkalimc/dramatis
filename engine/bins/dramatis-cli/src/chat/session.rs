@@ -9,9 +9,9 @@ use std::time::Instant;
 use api::error::{ApiError, ApiResult};
 use api::types::{Author, ChannelId, FactId, MessageId, Mode, PersonId, Target, Tier, Timestamp};
 use api::views::{
-    Audience, ChannelKind, ChannelSummary, FactFilter, FactScope, FactView, ForwardTo,
-    InterfaceLanguage, Passage, QuietHours, RosterRow, SaveInfo, Settings, StorageKind,
-    StorageUsage, VersionChange, VersionStamp,
+    Audience, ChannelKind, ChannelSummary, FactFilter, FactKind, FactOutcome, FactOwner, FactScope,
+    FactView, ForwardTo, InterfaceLanguage, Passage, PlanMark, QuietHours, RosterRow, SaveInfo,
+    Settings, StorageKind, StorageUsage, VersionChange, VersionStamp,
 };
 use api::{Api, Engine};
 use runtime::{AgentBridge, Call};
@@ -108,11 +108,12 @@ pub struct Session {
 /// Asks for a password and returns what was typed.
 type Secret = Box<dyn Fn(&str) -> Option<String> + Send + Sync>;
 
-/// What `/forget`, `/restore` and `/edit` do to a listed memory.
+/// What `/forget`, `/restore`, `/edit`, `/done` and `/drop` do to a listed memory.
 enum Change {
     Forget,
     Restore,
     Edit(String),
+    Settle(PlanMark),
 }
 
 /// A confirmation on screen: the step, its question, and whether it was asked twice.
@@ -425,11 +426,15 @@ impl Session {
             Command::Memories(who) => self.memories(who.as_deref()).await,
             Command::Forget(n) => self.change_memory(n, Change::Forget).await,
             Command::Restore(n) => self.change_memory(n, Change::Restore).await,
+            Command::Done(n) => self.change_memory(n, Change::Settle(PlanMark::Done)).await,
+            Command::Drop(n) => {
+                self.change_memory(n, Change::Settle(PlanMark::Dropped))
+                    .await
+            }
             Command::Edit(n, text) => self.change_memory(n, Change::Edit(text)).await,
             Command::Lang(arg) => self.lang(arg.as_deref()).await,
             Command::Tier(level) => self.tier(level.as_deref()).await,
             Command::Quiet(arg) => self.quiet(arg.as_deref()).await,
-            Command::Events(arg) => self.events(arg.as_deref()).await,
             Command::Away(on) => self.away(on).await,
             Command::Save(cmd) => {
                 self.save(cmd).await;
@@ -1275,8 +1280,8 @@ impl Session {
             };
             let what = match &w.activity {
                 Activity::Messaged { .. } => word("activity.messaged", "wrote to you", &[]),
-                Activity::CommitmentDue { text, .. } => word(
-                    "activity.commitment_due",
+                Activity::PlanDue { text, .. } => word(
+                    "activity.plan_due",
                     "due: {text}",
                     &[("text", &excerpt(text, 50))],
                 ),
@@ -1525,11 +1530,47 @@ impl Session {
             .say("cli.memories.seen_by", &[("who", &self.audience(m))])
     }
 
+    /// What a plan adds to its line: when it is due, who is to do it and how it stands.
+    fn plan_detail(&self, m: &FactView) -> Option<String> {
+        if m.kind != FactKind::Plan {
+            return None;
+        }
+        let due = m.due.as_ref().map(Self::stamp).unwrap_or_default();
+        let owner = match m.owner {
+            Some(FactOwner::User) => "user",
+            Some(FactOwner::Person) => "person",
+            _ => "both",
+        };
+        let state = match m.outcome {
+            None => "open",
+            Some(FactOutcome::Raised) => "raised",
+            Some(FactOutcome::Done) => "done",
+            Some(FactOutcome::Dropped) => "dropped",
+            Some(FactOutcome::Lapsed) => "lapsed",
+        };
+        Some(self.names.say(
+            "cli.plan.detail",
+            &[
+                ("due", &due),
+                ("owner", &self.msg(&format!("cli.plan.owner.{owner}"))),
+                ("state", &self.msg(&format!("cli.plan.state.{state}"))),
+            ],
+        ))
+    }
+
+    /// One numbered memory: its line, the plan's particulars, who may recall it.
+    fn print_memory(&self, n: usize, m: &FactView) {
+        let kind = self.kind_word(m);
+        self.term.line(&format!("{n}. [{kind}] {}", m.text));
+        if let Some(detail) = self.plan_detail(m) {
+            self.term.note(&format!("    {detail}"));
+        }
+        self.term.note(&self.seen_by(m));
+    }
+
     fn print_memories(&self, memories: &[FactView]) {
         for (i, m) in memories.iter().enumerate() {
-            let kind = self.kind_word(m);
-            self.term.line(&format!("{}. [{kind}] {}", i + 1, m.text));
-            self.term.note(&self.seen_by(m));
+            self.print_memory(i + 1, m);
         }
     }
 
@@ -1545,6 +1586,15 @@ impl Session {
             Ok(m) => m,
             Err(e) => return self.fail(&e),
         };
+        // Grouped by class, each class in the order they were written; the numbers follow
+        // the order on screen.
+        let class = |m: &FactView| match m.kind {
+            FactKind::Fact => 0,
+            FactKind::Plan => 1,
+            FactKind::Event => 2,
+            FactKind::Hurt => 3,
+        };
+        all.sort_by_key(class);
         let live = all.len();
         // Deleted ones follow in the same numbering, so `/restore` has something to name.
         all.extend(
@@ -1555,15 +1605,22 @@ impl Session {
         if all.is_empty() {
             return self.term.note(&self.msg("cli.memories.none"));
         }
+        let mut heading = None;
         for (i, m) in all.iter().enumerate() {
-            let kind = self.kind_word(m);
-            let line = format!("{}. [{kind}] {}", i + 1, m.text);
             if i < live {
-                self.term.line(&line);
-                self.term.note(&self.seen_by(m));
+                if heading != Some(class(m)) {
+                    heading = Some(class(m));
+                    let kind = format!("{:?}", m.kind).to_lowercase();
+                    self.term
+                        .note(&self.msg(&format!("cli.memories.class.{kind}")));
+                }
+                self.print_memory(i + 1, m);
             } else {
+                let kind = self.kind_word(m);
                 self.term.note(&format!(
-                    "{line}  {}",
+                    "{}. [{kind}] {}  {}",
+                    i + 1,
+                    m.text,
                     self.msg("cli.memories.deleted_mark")
                 ));
             }
@@ -1584,7 +1641,7 @@ impl Session {
             }));
         };
         let done = match (&change, m.retracted) {
-            (Change::Forget, true) | (Change::Edit(_), true) => {
+            (Change::Forget, true) | (Change::Edit(_), true) | (Change::Settle(_), true) => {
                 return self.term.note(&self.msg("cli.memory.is_deleted"));
             }
             (Change::Restore, false) => {
@@ -1605,6 +1662,18 @@ impl Session {
                 .edit_fact(m.id, text.clone())
                 .await
                 .map(|_| "cli.memory.rewritten"),
+            (Change::Settle(_), false) if m.kind != FactKind::Plan => {
+                return self.term.note(&self.msg("cli.memory.not_plan"));
+            }
+            (Change::Settle(mark), false) => {
+                self.engine
+                    .settle_plan(m.id, *mark)
+                    .await
+                    .map(|()| match mark {
+                        PlanMark::Done => "cli.memory.done",
+                        PlanMark::Dropped => "cli.memory.dropped",
+                    })
+            }
         };
         match done {
             Ok(key) => {
@@ -2300,10 +2369,7 @@ impl Session {
                 ));
                 self.term.note(&self.names.say(
                     "cli.tier.pacing",
-                    &[
-                        ("visits", &q.visits_per_day.to_string()),
-                        ("events", &q.events_max.to_string()),
-                    ],
+                    &[("visits", &q.visits_per_day.to_string())],
                 ));
             }
             Err(e) => self.fail(&e),
@@ -2375,77 +2441,6 @@ impl Session {
                 .say("cli.quiet.on", &[("from", &q.from), ("to", &q.to)]),
             None => self.msg("cli.quiet.off"),
         });
-    }
-
-    /// The daily events: how many a day, and the last few. A number or `on`/`off` sets it.
-    async fn events(&self, arg: Option<&str>) {
-        let settings = match self.engine.settings().await {
-            Ok(s) => s,
-            Err(e) => return self.fail(&e),
-        };
-        let max = match self.engine.quota().await {
-            Ok(q) => q.events_max,
-            Err(e) => return self.fail(&e),
-        };
-        if arg.is_some_and(|a| a.trim().eq_ignore_ascii_case("now")) {
-            let bridge = self.bridge.clone();
-            let made = self
-                .interruptible(async move {
-                    let made = bridge.event_now().await;
-                    bridge.idle().await;
-                    made
-                })
-                .await;
-            if made != Some(true) {
-                self.term.note(&self.msg("cli.events.not_made"));
-            }
-            self.report_failures();
-            return;
-        }
-        let n = match arg.map(|a| a.trim().to_lowercase()).as_deref() {
-            None => settings.events_per_day,
-            Some("off") => 0,
-            Some("on") if settings.events_per_day > 0 => settings.events_per_day,
-            Some("on") => 1.min(max),
-            Some(n) => match n.parse::<u32>() {
-                Ok(n) if n <= max => n,
-                _ => {
-                    return self.term.line(
-                        &self
-                            .names
-                            .say("cli.usage.events", &[("max", &max.to_string())]),
-                    );
-                }
-            },
-        };
-        if arg.is_some() && n != settings.events_per_day {
-            let next = Settings {
-                events_per_day: n,
-                ..settings
-            };
-            if let Err(e) = self.engine.update_settings(next).await {
-                return self.fail(&e);
-            }
-        }
-        self.term.note(&match n {
-            0 => self.msg("cli.events.off"),
-            n => self.names.say("cli.events.on", &[("n", &n.to_string())]),
-        });
-        if arg.is_some() {
-            return;
-        }
-        match self.engine.daily_events(false).await {
-            Ok(events) if events.is_empty() => self.term.note(&self.msg("cli.events.none")),
-            Ok(events) => {
-                for e in events {
-                    let who: Vec<_> = e.persons.iter().map(|p| p.name.as_str()).collect();
-                    self.term
-                        .line(&format!("{}  {} ({})", e.day, e.title, who.join(", ")));
-                    self.term.line(&format!("    {}", e.text));
-                }
-            }
-            Err(e) => self.fail(&e),
-        }
     }
 
     // ---- saves ----

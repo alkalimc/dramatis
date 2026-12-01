@@ -93,8 +93,10 @@ impl Default for Cost {
 pub struct Seed {
     /// Unprompted openings per person per local day.
     pub per_agent_day: u32,
-    /// Hours after its due time at which a commitment nobody could bring up lapses.
+    /// Hours after its due time at which a plan nobody could bring up lapses.
     pub lapse_hours: u32,
+    /// Days after its due time at which a plan that was raised and never settled lapses.
+    pub stay_days: u32,
     /// Default quiet hours (user local time) until the user sets their own.
     pub quiet_hours: QuietHours,
 }
@@ -102,6 +104,10 @@ pub struct Seed {
 impl Seed {
     pub fn lapse_ms(&self) -> i64 {
         i64::from(self.lapse_hours) * crate::clock::HOUR_MS
+    }
+
+    pub fn stay_ms(&self) -> i64 {
+        i64::from(self.stay_days) * crate::clock::DAY_MS
     }
 }
 
@@ -117,6 +123,7 @@ impl Default for Seed {
         Self {
             per_agent_day: 1,
             lapse_hours: 72,
+            stay_days: 30,
             quiet_hours: QuietHours {
                 from: "23:00".into(),
                 to: "09:00".into(),
@@ -132,7 +139,7 @@ impl Default for Seed {
 pub struct Pace {
     /// Unprompted openings across everyone per local day.
     pub daily_total: u32,
-    /// Least minutes between two unprompted openings (and a daily event), whoever opens.
+    /// Least minutes between two unprompted openings, whoever opens.
     pub gap_min: u32,
     /// Minutes between plannings of the daily seeds while the user is about and not in
     /// a conversation, apart from his returns.
@@ -145,18 +152,12 @@ pub struct Pace {
     /// Share of the high retrieval boundary that lets a member add a line to a group
     /// (lower = more often).
     pub interject_relax: f64,
-    /// Daily events per local day until the user chooses another number.
-    pub events_default: u32,
-    /// The most daily events per day the user can choose.
-    pub events_max: u32,
 }
 
 /// Most openings a day on any tier.
 pub const VISITS_CEILING: u32 = 10;
 /// Fewest minutes between two openings on any tier.
 pub const GAP_FLOOR_MIN: u32 = 10;
-/// Most daily events a day on any tier.
-pub const EVENTS_CEILING: u32 = 6;
 /// Lowest `interject_relax` on any tier.
 pub const RELAX_FLOOR: f64 = 0.6;
 
@@ -168,7 +169,6 @@ impl Pace {
         visit_days: u32,
         group_quiet_hours: u32,
         interject_relax: f64,
-        events: (u32, u32),
     ) -> Self {
         Self {
             daily_total,
@@ -177,8 +177,6 @@ impl Pace {
             visit_days,
             group_quiet_hours,
             interject_relax,
-            events_default: events.0,
-            events_max: events.1,
         }
     }
 
@@ -188,8 +186,6 @@ impl Pace {
         self.gap_min = self.gap_min.max(GAP_FLOOR_MIN);
         self.interval_min = self.interval_min.max(1);
         self.interject_relax = self.interject_relax.max(RELAX_FLOOR);
-        self.events_max = self.events_max.min(EVENTS_CEILING);
-        self.events_default = self.events_default.min(self.events_max);
         self
     }
 }
@@ -197,7 +193,7 @@ impl Pace {
 impl Default for Pace {
     /// The Middle row.
     fn default() -> Self {
-        Self::row(5, 15, 15, 2, 6, 0.8, (1, 4))
+        Self::row(5, 15, 15, 2, 6, 0.8)
     }
 }
 
@@ -230,12 +226,12 @@ impl Pacing {
 impl Default for Pacing {
     fn default() -> Self {
         Self {
-            low: Pace::row(2, 30, 30, 4, 12, 1.0, (1, 2)),
+            low: Pace::row(2, 30, 30, 4, 12, 1.0),
             middle: Pace::default(),
-            high: Pace::row(6, 15, 15, 2, 5, 0.8, (2, 5)),
-            extra_high: Pace::row(7, 12, 15, 1, 4, 0.75, (2, 6)),
-            max: Pace::row(8, 10, 10, 1, 3, 0.7, (3, 6)),
-            ultra: Pace::row(10, 10, 10, 1, 3, 0.7, (3, 6)),
+            high: Pace::row(6, 15, 15, 2, 5, 0.8),
+            extra_high: Pace::row(7, 12, 15, 1, 4, 0.75),
+            max: Pace::row(8, 10, 10, 1, 3, 0.7),
+            ultra: Pace::row(10, 10, 10, 1, 3, 0.7),
         }
     }
 }
@@ -269,6 +265,8 @@ pub struct Wrapup {
     /// A memory whose text overlaps a live one of the same author and subject by this
     /// percent of character pairs or more is not stored again.
     pub similar: u32,
+    /// Most open plans between the two a wrap-up lists for the model to report on.
+    pub plans: u32,
 }
 
 impl Default for Wrapup {
@@ -276,28 +274,7 @@ impl Default for Wrapup {
         Self {
             max_facts: 2,
             similar: 45,
-        }
-    }
-}
-
-/// `events.*`: the happenings the host posts about the day.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Events {
-    /// Past happenings a listing shows, and how far back the units used are avoided.
-    pub list: u32,
-    /// Most people one happening involves.
-    pub max_persons: u32,
-    /// Minutes before another try when one made nothing.
-    pub retry_min: u32,
-}
-
-impl Default for Events {
-    fn default() -> Self {
-        Self {
-            list: 5,
-            max_persons: 3,
-            retry_min: 60,
+            plans: 8,
         }
     }
 }
@@ -337,7 +314,6 @@ pub struct Params {
     pub pacing: Pacing,
     pub session: Session,
     pub wrapup: Wrapup,
-    pub events: Events,
     pub trust: Trust,
 }
 
@@ -361,10 +337,7 @@ mod tests {
             ),
             (2, 30, 30, 4, 12)
         );
-        assert_eq!(
-            (low.events_default, low.events_max, low.interject_relax),
-            (1, 2, 1.0)
-        );
+        assert_eq!(low.interject_relax, 1.0);
         assert_eq!(middle, Pace::default());
         assert_eq!(
             (
@@ -375,14 +348,7 @@ mod tests {
             ),
             (10, 10, 1, 3)
         );
-        assert_eq!(
-            (
-                ultra.events_default,
-                ultra.events_max,
-                ultra.interject_relax
-            ),
-            (3, 6, 0.7)
-        );
+        assert_eq!(ultra.interject_relax, 0.7);
         // More life as the tier goes up, never past the ceilings.
         let tiers = [
             Tier::Low,
@@ -395,32 +361,22 @@ mod tests {
         for pair in tiers.windows(2) {
             let (a, b) = (table.get(pair[0]), table.get(pair[1]));
             assert!(a.daily_total <= b.daily_total && a.gap_min >= b.gap_min);
-            assert!(a.events_max <= b.events_max && a.interject_relax >= b.interject_relax);
+            assert!(a.interject_relax >= b.interject_relax);
         }
         for tier in tiers {
             let pace = table.get(tier);
             assert!(pace.daily_total <= VISITS_CEILING && pace.gap_min >= GAP_FLOOR_MIN);
-            assert!(pace.events_max <= EVENTS_CEILING && pace.interject_relax >= RELAX_FLOOR);
+            assert!(pace.interject_relax >= RELAX_FLOOR);
         }
         // A configuration cannot lift them.
         let wild: Pacing = serde_json::from_str(
-            r#"{"ultra": {"daily_total": 99, "gap_min": 1, "events_max": 40, "events_default": 40, "interject_relax": 0.1}}"#,
+            r#"{"ultra": {"daily_total": 99, "gap_min": 1, "interject_relax": 0.1}}"#,
         )
         .unwrap();
         let ultra = wild.get(Tier::Ultra);
         assert_eq!(
-            (
-                ultra.daily_total,
-                ultra.gap_min,
-                ultra.events_max,
-                ultra.events_default
-            ),
-            (
-                VISITS_CEILING,
-                GAP_FLOOR_MIN,
-                EVENTS_CEILING,
-                EVENTS_CEILING
-            )
+            (ultra.daily_total, ultra.gap_min),
+            (VISITS_CEILING, GAP_FLOOR_MIN)
         );
         assert_eq!(ultra.interject_relax, RELAX_FLOOR);
     }

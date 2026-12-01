@@ -14,7 +14,6 @@ mod dispatch;
 mod edit;
 pub mod endpoint;
 pub mod error;
-mod events;
 mod flows;
 mod guard;
 mod leak;

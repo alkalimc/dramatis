@@ -6,14 +6,6 @@ import { quotaExhaustedLine } from "../lib/quota";
 import { useActions, useApi, useStore } from "../store";
 import { Body, Choices, Note, Row, Section } from "../ui/SettingsKit";
 
-/** The choices for happenings a day: 0 up to what the intensity allows. */
-const eventCounts = (max: number) => Array.from({ length: max + 1 }, (_, n) => n);
-
-function eventCount(n: number, t: ReturnType<typeof useT>): string {
-  if (n === 0) return t("events.count.0");
-  return n === 1 ? t("events.count.1") : t("events.count.n", { count: n });
-}
-
 export const TIERS: Tier[] = ["low", "middle", "high", "extra_high", "max", "ultra"];
 
 /** The one quota control, the rolling hour, and which band they put us in. */
@@ -31,7 +23,7 @@ export function QuotaPanel({ quota, onTier, children }: { quota: QuotaStatus; on
             <Row key={tier} kind="choice" group={id} checked={tier === quota.tier} onChange={() => onTier(tier)} label={t(`quota.tier.${tier}`)} />
           ))}
         </Choices>
-        <Note>{t("quota.pacing", { visits: quota.visits_per_day, events: quota.events_max })}</Note>
+        <Note>{t("quota.pacing", { visits: quota.visits_per_day })}</Note>
         {children}
       </Section>
 
@@ -187,35 +179,11 @@ export function NameAndBirthday(p: {
   );
 }
 
-/** How many small happenings the host mentions a day; the tier sets the most. */
-function EventsControl({ settings, max, save }: { settings: Settings; max: number; save: (s: Settings) => void }) {
-  const t = useT();
-  const id = useId();
-  return (
-    <div className="field-group">
-      <label className="field">
-        <span>{t("events.per_day")}</span>
-        <select value={settings.events_per_day} aria-describedby={`${id}-e`} onChange={(e) => save({ ...settings, events_per_day: Number(e.target.value) })}>
-          {eventCounts(Math.max(max, settings.events_per_day)).map((n) => (
-            <option key={n} value={n}>
-              {eventCount(n, t)}
-            </option>
-          ))}
-        </select>
-      </label>
-      <p id={`${id}-e`} className="muted small">
-        {t("events.hint")}
-      </p>
-    </div>
-  );
-}
-
 /** The quota page of the settings card; loads the numbers when it opens. */
 export function QuotaSection() {
   const api = useApi();
   const actions = useActions();
   const quota = useStore((s) => s.quota);
-  const settings = useStore((s) => s.settings);
 
   useEffect(() => {
     void actions.refreshQuota();
@@ -227,9 +195,7 @@ export function QuotaSection() {
       onTier={async (tier) => {
         if ((await actions.attempt(api.commands.setTier(tier))) !== undefined) void actions.refreshQuota();
       }}
-    >
-      {settings && <EventsControl settings={settings} max={quota.events_max} save={(s) => void actions.saveSettings(s)} />}
-    </QuotaPanel>
+    />
   ) : null;
 }
 

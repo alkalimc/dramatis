@@ -14,7 +14,6 @@ pub mod bond;
 pub mod channel;
 pub mod cipher;
 pub mod clock;
-pub mod event;
 pub mod fact;
 pub mod leakcheck;
 pub mod log;
@@ -46,7 +45,7 @@ pub const SCHEMA: &str = include_str!("../schema.sql");
 /// migrated: bringing an older save up to date is the job of `dramatis-migrate`, which
 /// keeps the steps from every released layout to this one. Raising this number means
 /// editing `schema.sql` and adding the step to that tool.
-pub const SCHEMA_VERSION: i64 = 9;
+pub const SCHEMA_VERSION: i64 = 10;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -354,7 +353,6 @@ mod tests {
         "picture",
         "save_meta",
         "channel_summary",
-        "daily_event",
     ];
 
     fn created() -> Connection {

@@ -516,7 +516,6 @@ impl Agent {
         }
         let query = self.retrieval_query(posted.channel, &posted.text, Some(posted.message))?;
         lines.extend(self.attachment(seg, &mut turn, &query, &posted.text, Vec::new())?);
-        lines.extend(self.event_lines(seg, &mut turn, std::slice::from_ref(person))?);
         self.user_entry(seg, posted, &lines).await?;
         self.drive(&mut turn, self.config.agent.turn_loop.max_steps)
             .await?;
@@ -1063,7 +1062,6 @@ impl Agent {
             ];
         let query = self.retrieval_query(posted.channel, &posted.text, Some(posted.message))?;
         lines.extend(self.attachment(seg, &mut turn, &query, &posted.text, Vec::new())?);
-        lines.extend(self.event_lines(seg, &mut turn, &members)?);
         self.user_entry(seg, posted, &lines).await?;
         self.drive(&mut turn, self.config.agent.turn_loop.max_steps)
             .await?;
@@ -1648,6 +1646,9 @@ impl Agent {
         if let Some(known) = self.wrapup_known(ch, &author, &names)? {
             line = format!("{line}\n\n{known}");
         }
+        if let Some(plans) = self.wrapup_plans(ch, &author, &names)? {
+            line = format!("{line}\n\n{plans}");
+        }
         if emulated {
             // The endpoint may not enforce the response schema, so the request text
             // shows the shape itself, built from the schema.
@@ -1702,6 +1703,7 @@ impl Agent {
             let mut changes: Vec<WorldChange> = outcome
                 .facts
                 .iter()
+                .chain(&outcome.settled)
                 .chain(&outcome.hurt)
                 .map(|f| WorldChange::Fact {
                     id: view::fact_id(*f),
@@ -1712,7 +1714,7 @@ impl Agent {
                     person: view::person_id(&author),
                 });
             }
-            if outcome.facts.is_empty() && outcome.hurt.is_none() {
+            if outcome.facts.is_empty() && outcome.hurt.is_none() && outcome.settled.is_empty() {
                 self.note_wrapup(
                     ch,
                     "wrapup wrote nothing",
@@ -1729,8 +1731,9 @@ impl Agent {
         done
     }
 
-    /// The memories the author already holds in this channel (the latest few), listed
-    /// after the wrap-up line so a repeat can be left out. Added at the end of the
+    /// The memories the author already holds in this channel (the latest few, the open
+    /// plans apart: they are listed on their own), listed after the wrap-up line so a repeat
+    /// can be left out. Added at the end of the
     /// request, so the cached prefix is unchanged.
     fn wrapup_known(
         &self,
@@ -1741,7 +1744,7 @@ impl Agent {
         let conn = self.db();
         let mut known: Vec<_> = world::fact::visible_to(&conn, Some(author), ch)?
             .into_iter()
-            .filter(|f| f.kind != world::types::FactKind::Hurt)
+            .filter(|f| f.kind != world::types::FactKind::Hurt && !world::fact::is_open(f))
             .collect();
         let keep = WRAPUP_KNOWN_MAX;
         if known.len() > keep {
@@ -1756,6 +1759,58 @@ impl Agent {
             .collect();
         Ok(Some(self.corpus.wording.fill(
             "harness.wrapup.known",
+            names,
+            &[("list", &list.join("\n"))],
+        )))
+    }
+
+    /// The plans still open between the author and the user here (the latest few, soonest
+    /// due first), listed after the wrap-up line for the model to report on. Like the known
+    /// memories it goes at the end of the request, so the cached prefix is unchanged. A
+    /// group lists only what every member may recall.
+    fn wrapup_plans(
+        &self,
+        ch: ChannelId,
+        author: &PersonId,
+        names: &Names,
+    ) -> Result<Option<String>> {
+        let conn = self.db();
+        let mut open: Vec<_> = world::fact::visible_to(&conn, Some(author), ch)?
+            .into_iter()
+            .filter(world::fact::is_open)
+            .collect();
+        let keep = self.config.world.wrapup.plans as usize;
+        if open.len() > keep {
+            open.drain(..open.len() - keep);
+        }
+        if open.is_empty() {
+            return Ok(None);
+        }
+        open.sort_by_key(|f| (f.due, f.id));
+        let w = &self.corpus.wording;
+        let list: Vec<String> = open
+            .iter()
+            .map(|f| {
+                let owner = match f.owner.unwrap_or(world::Owner::Both) {
+                    world::Owner::User => w.fill("harness.plan.owner.user", names, &[]),
+                    world::Owner::Person => w.fill("harness.plan.owner.person", names, &[]),
+                    world::Owner::Both => w.fill("harness.plan.owner.both", names, &[]),
+                };
+                let due = f.due.map_or_else(String::new, |ms| self.day_label(ms));
+                w.fill(
+                    "harness.wrapup.plan",
+                    names,
+                    &[
+                        ("id", &f.id.0.to_string()),
+                        ("text", &names.sub(f.text.trim())),
+                        ("due", &due),
+                        ("owner", &owner),
+                    ],
+                )
+            })
+            .collect();
+        Ok(Some(w.fill(
+            "harness.wrapup.plans",
             names,
             &[("list", &list.join("\n"))],
         )))
@@ -1994,10 +2049,6 @@ impl Agent {
                 }
             }
         }
-        // The user is here: today's happening, if one is due.
-        if self.daily_event().await? {
-            out.host_spoke = true;
-        }
         Ok(out)
     }
 
@@ -2013,7 +2064,8 @@ impl Agent {
         let due: Vec<_> = {
             let conn = self.db();
             fact::lapse_overdue(&conn, now.ms, self.config.world.seed.lapse_ms())?;
-            fact::due_commitments(&conn, now.ms)?
+            fact::lapse_stale(&conn, now.ms, self.config.world.seed.stay_ms())?;
+            fact::due_plans(&conn, now.ms)?
                 .into_iter()
                 .filter(|f| f.author == Actor::Host)
                 .collect()
@@ -2036,7 +2088,7 @@ impl Agent {
             let ran = self.remind(ch, &f.text).await;
             drop(guard);
             let outcome = if ran.is_ok() {
-                world::Outcome::Kept
+                world::Outcome::Done
             } else {
                 world::Outcome::Lapsed
             };
@@ -2082,7 +2134,7 @@ impl Agent {
         Ok(())
     }
 
-    /// Event seeds outside presence (a commitment fell due):
+    /// Event seeds outside presence (a plan fell due):
     /// at most one opening, within every limit.
     pub async fn on_event(&self) -> Result<Option<(PersonId, ChannelId)>> {
         let _plan = self.planner.lock().await;
@@ -2160,12 +2212,8 @@ impl Agent {
         }
         self.host_reminders().await?;
         let mut opened = self.on_event().await?;
-        if present && self.chat().is_ok() {
-            if opened.is_none() {
-                opened = self.on_daily().await?;
-            }
-            let _plan = self.planner.lock().await;
-            self.daily_event().await?;
+        if present && self.chat().is_ok() && opened.is_none() {
+            opened = self.on_daily().await?;
         }
         if !ended.is_empty() {
             self.changed(vec![WorldChange::Digest]);
@@ -2329,8 +2377,8 @@ impl Agent {
             let n = [("name", name.as_str())];
             lines.push(match &item.activity {
                 Activity::Messaged { .. } => w.fill("harness.digest.messaged", names, &n),
-                Activity::CommitmentDue { text, .. } => w.fill(
-                    "harness.digest.commitment_due",
+                Activity::PlanDue { text, .. } => w.fill(
+                    "harness.digest.plan_due",
                     names,
                     &[("name", &name), ("text", text)],
                 ),
@@ -2380,11 +2428,10 @@ impl Agent {
             text.map(|t| w.fill(key, &names, &[("name", &name), ("text", t)]))
         };
         let line = match &o.kind {
-            SeedKind::Commitment(_) => detail("harness.opening.commitment", fact_text.as_ref()),
+            SeedKind::Plan(_) => detail("harness.opening.plan", fact_text.as_ref()),
             SeedKind::Memory(_) => detail("harness.opening.memory", fact_text.as_ref()),
             SeedKind::Words(_) => detail("harness.opening.words", words_text.as_ref()),
             SeedKind::Birthday(_) => Some(w.fill("harness.opening.birthday", &names, &[])),
-            SeedKind::Happening(_) => detail("harness.opening.event", fact_text.as_ref()),
             SeedKind::Visit(..) => Some(w.fill("harness.opening.visit", &names, &[])),
         };
         lines.extend(line);
@@ -2397,7 +2444,7 @@ impl Agent {
             found
         };
         let mut turn = Turn::new(o.channel, Actor::Person(o.person.clone()), Shape::Opening);
-        turn.promise = matches!(o.kind, SeedKind::Commitment(_));
+        turn.promise = matches!(o.kind, SeedKind::Plan(_));
         if !units.is_empty() {
             let mut seen: HashSet<String> = self.seen(seg)?;
             let m = assemble::units(&self.ctx(&names), &units, &mut seen);

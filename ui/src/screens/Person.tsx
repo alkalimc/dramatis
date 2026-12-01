@@ -57,10 +57,6 @@ export function HostDrawer({ card = false }: { card?: boolean }) {
     dispatch({ type: "hostCard", open: false });
     dispatch({ type: "drawer", drawer: null });
   };
-  const settings = () => {
-    dispatch({ type: "hostCard", open: false });
-    dispatch({ type: "drawer", drawer: { kind: "system", tab: "quota" } });
-  };
 
   return (
     <div className={`drawer-body info-panel person-page host-page${card ? " in-card" : ""}`}>
@@ -89,13 +85,6 @@ export function HostDrawer({ card = false }: { card?: boolean }) {
             <li key={k}>{t(k)}</li>
           ))}
         </ul>
-      </section>
-      <section className="info-section">
-        <p>
-          <button type="button" className="link" onClick={settings}>
-            {t("events.per_day")}
-          </button>
-        </p>
       </section>
     </div>
   );

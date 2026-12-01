@@ -60,6 +60,9 @@ pub enum Command {
     /// Delete, restore or rewrite memory n of the last `/memories` list.
     Forget(usize),
     Restore(usize),
+    /// Mark plan n of the last `/memories` list done or dropped.
+    Done(usize),
+    Drop(usize),
     Edit(usize, String),
     /// Show or set the intensity tier.
     Tier(Option<String>),
@@ -67,8 +70,6 @@ pub enum Command {
     Lang(Option<String>),
     /// Show quiet hours, switch them `on`/`off`, or set `HH:MM-HH:MM`.
     Quiet(Option<String>),
-    /// List the daily events, or switch them `on`/`off` or set how many a day.
-    Events(Option<String>),
     /// Show away mode, or turn it on or off.
     Away(Option<bool>),
     Save(Save),
@@ -323,6 +324,15 @@ pub fn parse(line: &str) -> Command {
                 "cli.usage.restore"
             }),
         },
+        "done" | "drop" => match args.parse::<usize>() {
+            Ok(n) if n > 0 && name == "done" => Command::Done(n),
+            Ok(n) if n > 0 => Command::Drop(n),
+            _ => Command::Invalid(if name == "done" {
+                "cli.usage.done"
+            } else {
+                "cli.usage.drop"
+            }),
+        },
         "edit" => match args.split_once(char::is_whitespace) {
             Some((n, text))
                 if n.parse::<usize>().is_ok_and(|n| n > 0) && !text.trim().is_empty() =>
@@ -334,7 +344,6 @@ pub fn parse(line: &str) -> Command {
         "tier" => Command::Tier(optional(args)),
         "lang" => Command::Lang(optional(args)),
         "quiet" => Command::Quiet(optional(args)),
-        "events" => Command::Events(optional(args)),
         "away" => match args {
             "" => Command::Away(None),
             "on" => Command::Away(Some(true)),
@@ -500,6 +509,10 @@ mod tests {
         );
         assert_eq!(parse("/forget 2"), Command::Forget(2));
         assert_eq!(parse("/restore 3"), Command::Restore(3));
+        assert_eq!(parse("/done 2"), Command::Done(2));
+        assert_eq!(parse("/drop 4"), Command::Drop(4));
+        assert_eq!(parse("/done"), Command::Invalid("cli.usage.done"));
+        assert_eq!(parse("/drop x"), Command::Invalid("cli.usage.drop"));
         assert_eq!(
             parse("/edit 1 new  words "),
             Command::Edit(1, "new  words".into())
@@ -510,8 +523,6 @@ mod tests {
         assert_eq!(parse("/away on"), Command::Away(Some(true)));
         assert_eq!(parse("/away off"), Command::Away(Some(false)));
         assert_eq!(parse("/away soon"), Command::Invalid("cli.usage.away"));
-        assert_eq!(parse("/events"), Command::Events(None));
-        assert_eq!(parse("/events 2"), Command::Events(Some("2".into())));
         assert_eq!(parse("/chats"), Command::Chats(false));
         assert_eq!(parse("/chats archived"), Command::Chats(true));
         assert_eq!(parse("/chat 2"), Command::Chat(2));

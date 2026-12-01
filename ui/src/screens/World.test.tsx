@@ -1,55 +1,66 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { renderApp, renderWith } from "../test/render";
+import { renderWith } from "../test/render";
 import { WorldPage } from "./World";
 
-test("the event log lists what happened, with who was part of it", async () => {
+test("memories sit in cards grouped by class, each class under its own heading", async () => {
   renderWith(<WorldPage />);
-  const log = await screen.findByRole("region", { name: "On board lately" });
-  expect(within(log).getByText("Tea on the deck")).toBeDefined();
-  expect(within(log).getByText(/With Mira Vale, /)).toBeDefined();
+  const facts = await screen.findByRole("region", { name: "Facts" });
+  expect(within(facts).getByText(/Oren mentioned the east ward/)).toBeDefined();
+  const plans = screen.getByRole("region", { name: "Plans" });
+  expect(within(plans).getByText(/bring Oren the new rota/)).toBeDefined();
+  const events = screen.getByRole("region", { name: "Events" });
+  expect(within(events).getByText(/handed in the supply form/)).toBeDefined();
+  expect(screen.getByRole("region", { name: "Relationship" })).toBeDefined();
+  // The classes follow each other: facts, plans, events, relationship.
+  const order = screen.getAllByRole("region").map((r) => r.getAttribute("aria-label"));
+  expect(order).toEqual(["Facts", "Plans", "Events", "Relationship"]);
 });
 
-test("a happening is one memory: it shows once, and deleting it leaves the list and comes back from Deleted", async () => {
+test("every card can be deleted, and comes back from Deleted", async () => {
   const user = userEvent.setup();
   renderWith(<WorldPage />);
-  const log = await screen.findByRole("region", { name: "On board lately" });
-  // Its fact is not listed a second time.
-  expect(screen.queryAllByText(/Tea on the deck/).length).toBe(1);
-  const card = within(log).getByText("Tea on the deck").closest("li")!;
-  await user.click(within(card).getByRole("button", { name: "Delete" }));
-  await waitFor(() => expect(screen.queryByText("Tea on the deck")).toBeNull());
+  for (const [region, text] of [
+    ["Facts", /Oren mentioned the east ward/],
+    ["Plans", /bring Oren the new rota/],
+    ["Events", /handed in the supply form/],
+  ] as const) {
+    const row = within(await screen.findByRole("region", { name: region })).getByText(text).closest("li")!;
+    await user.click(within(row).getByRole("button", { name: "Delete" }));
+    await waitFor(() => expect(screen.queryByText(text)).toBeNull());
+  }
   await user.click(screen.getByRole("button", { name: "Deleted" }));
-  const gone = (await screen.findByText("Tea on the deck")).closest("li")!;
+  const gone = (await screen.findByText(/handed in the supply form/)).closest("li")!;
   await user.click(within(gone).getByRole("button", { name: "Restore" }));
-  await waitFor(() => expect(screen.queryByText("Tea on the deck")).toBeNull());
+  await waitFor(() => expect(screen.queryByText(/handed in the supply form/)).toBeNull());
   await user.click(screen.getByRole("button", { name: "All" }));
-  expect(await screen.findByText("Tea on the deck")).toBeDefined();
+  expect(await screen.findByText(/handed in the supply form/)).toBeDefined();
 });
 
-test("deleting a happening's fact takes the happening out of recently on board too", async () => {
-  const user = userEvent.setup();
-  const { api } = renderApp();
-  await screen.findByRole("heading", { name: "Who's waiting" });
-  await user.click(screen.getByRole("button", { name: "World" }));
-  await screen.findByText("Tea on the deck");
-  const list = await api.commands.facts({ scope: "world", person: null });
-  const fact = list.status === "ok" ? list.data.items.find((f) => f.text.startsWith("Tea on the deck")) : undefined;
-  expect(fact).toBeDefined();
-  await api.commands.deleteFact(fact!.id);
-  await waitFor(() => expect(screen.queryByText("Tea on the deck")).toBeNull());
-});
-
-test("recently on board holds the newest memories of each category, each one deletable", async () => {
+test("an open plan is marked done or dropped from its card, and shows how it stands", async () => {
   const user = userEvent.setup();
   renderWith(<WorldPage />);
-  const log = await screen.findByRole("region", { name: "On board lately" });
-  const groups = within(log).getAllByRole("group").map((g) => g.getAttribute("aria-label"));
-  expect(groups).toEqual(expect.arrayContaining(["Happenings", "Said", "Private", "Promises", "Relationship"]));
-  const promises = within(log).getByRole("group", { name: "Promises" });
-  const row = within(promises).getByText(/bring Oren the new rota/).closest("li")!;
-  await user.click(within(row).getByRole("button", { name: "Delete" }));
-  await waitFor(() => expect(screen.queryByText(/bring Oren the new rota/)).toBeNull());
-  // Listed once while live: a memory in a card is not repeated in the list under it.
-  expect(screen.queryAllByText(/Oren mentioned the east ward/).length).toBe(1);
+  const plans = await screen.findByRole("region", { name: "Plans" });
+  const open = within(plans).getByText(/bring Oren the new rota/).closest("li")!;
+  expect(within(open).getByText("open")).toBeDefined();
+  expect(within(open).getByText("for you")).toBeDefined();
+  // The plan the talk settled is done and has no buttons to settle it again.
+  const settled = within(plans).getByText(/walk the east ward/).closest("li")!;
+  expect(within(settled).getByText("done")).toBeDefined();
+  expect(within(settled).queryByRole("button", { name: "Done" })).toBeNull();
+
+  await user.click(within(open).getByRole("button", { name: "Done" }));
+  await waitFor(() => expect(within(screen.getByRole("region", { name: "Plans" }).querySelector("li")!.parentElement!).getAllByText("done").length).toBe(2));
+  const after = within(screen.getByRole("region", { name: "Plans" })).getByText(/bring Oren the new rota/).closest("li")!;
+  expect(within(after).queryByRole("button", { name: "Done" })).toBeNull();
+  expect(within(after).queryByRole("button", { name: "Drop" })).toBeNull();
+});
+
+test("the Plans chip shows only plans", async () => {
+  const user = userEvent.setup();
+  renderWith(<WorldPage />);
+  await screen.findByRole("region", { name: "Facts" });
+  await user.click(screen.getByRole("button", { name: "Plans" }));
+  await waitFor(() => expect(screen.queryByRole("region", { name: "Facts" })).toBeNull());
+  expect(screen.getByRole("region", { name: "Plans" })).toBeDefined();
 });

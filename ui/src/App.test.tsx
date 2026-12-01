@@ -216,10 +216,8 @@ test("the host's name and avatar in its channel open its page, which has no trus
   expect(within(card).getByRole("heading", { name: "What it does" })).toBeDefined();
   expect(within(card).queryByText(/Trust/)).toBeNull();
   expect(within(card).queryByRole("radio")).toBeNull();
-  // The happenings setting is one click away, on the quota page, and the card gives way to it.
-  await user.click(within(card).getByRole("button", { name: "Happenings on board" }));
-  expect(await screen.findByRole("region", { name: "Quota and intensity" })).toBeDefined();
-  expect(screen.queryByRole("dialog", { name: "Host" })).toBeNull();
+  // The page is a description; it holds no setting.
+  expect(within(card).queryByRole("button", { name: "Happenings on board" })).toBeNull();
 });
 
 const rail = () => within(screen.getByRole("navigation", { name: "Sections" }));

@@ -521,11 +521,6 @@ impl Engine {
 
     fn settings_impl(&self) -> ApiResult<Settings> {
         let w = self.w();
-        let pace = self
-            .params
-            .world
-            .pacing
-            .get(world::settings::intensity(&w).map_err(world_err)?);
         Ok(Settings {
             user_name: world::settings::user_name(&w).map_err(world_err)?,
             birthday: world::settings::user_birthday(&w)
@@ -542,7 +537,6 @@ impl Engine {
                     to: q.to,
                 }),
             notifications: world::settings::notifications(&w).map_err(world_err)?,
-            events_per_day: world::settings::events_per_day(&w, &pace).map_err(world_err)?,
         })
     }
 
@@ -572,7 +566,6 @@ impl Engine {
         {
             return Err(invalid("bio"));
         }
-        let events = s.events_per_day;
         let renamed = {
             let w = self.w();
             // Both sit in the cached prefix, so a change of either starts new segments.
@@ -587,15 +580,6 @@ impl Engine {
             world::settings::set(&w, world::settings::QUIET_HOURS, &quiet).map_err(world_err)?;
             world::settings::set(&w, world::settings::NOTIFICATIONS, &s.notifications)
                 .map_err(world_err)?;
-            // The tier's cap holds; a number that is only the current one is no choice, so
-            // the tier's default keeps following the tier until the user picks another.
-            let tier = world::settings::intensity(&w).map_err(world_err)?;
-            let pace = self.params.world.pacing.get(tier);
-            let events = events.min(pace.events_max);
-            if events != world::settings::events_per_day(&w, &pace).map_err(world_err)? {
-                world::settings::set(&w, world::settings::EVENTS_PER_DAY, &events)
-                    .map_err(world_err)?;
-            }
             world::settings::set(&w, world::settings::USER_INTRODUCED, &true).map_err(world_err)?;
             renamed || rebio
         };
@@ -798,6 +782,9 @@ impl Api for Engine {
     async fn restore_fact(&self, fact: FactId) -> ApiResult<()> {
         self.retract_impl(&fact, false)
     }
+    async fn settle_plan(&self, fact: FactId, mark: PlanMark) -> ApiResult<()> {
+        self.settle_plan_impl(&fact, mark)
+    }
     async fn search_corpus(
         &self,
         query: String,
@@ -853,15 +840,6 @@ impl Api for Engine {
     }
     async fn set_away(&self, away: bool) -> ApiResult<()> {
         self.set_away_impl(away).await
-    }
-    async fn daily_events(&self, deleted: bool) -> ApiResult<Vec<DailyEvent>> {
-        self.daily_events_impl(deleted)
-    }
-    async fn delete_event(&self, event: u32) -> ApiResult<()> {
-        self.hide_event_impl(event, true)
-    }
-    async fn restore_event(&self, event: u32) -> ApiResult<()> {
-        self.hide_event_impl(event, false)
     }
     async fn settings(&self) -> ApiResult<Settings> {
         self.settings_impl()

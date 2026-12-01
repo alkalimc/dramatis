@@ -1,205 +1,4 @@
 {
-  "event": {
-    "chat": [
-      {
-        "function": {
-          "description": "Make up one small happening of the day, for the user to hear about. Everyday, small and\npleasant or neutral, told in two or three short sentences about the listed people only, without retelling\nthe story or lore.",
-          "name": "make_event",
-          "parameters": {
-            "additionalProperties": false,
-            "properties": {
-              "group": {
-                "additionalProperties": false,
-                "description": "A gathering the user could join, or null.",
-                "properties": {
-                  "members": {
-                    "description": "Ids of the people who would gather.",
-                    "items": {
-                      "type": "string"
-                    },
-                    "type": "array"
-                  },
-                  "purpose": {
-                    "description": "Why they gather, a few words.",
-                    "type": "string"
-                  }
-                },
-                "required": [
-                  "members",
-                  "purpose"
-                ],
-                "type": [
-                  "object",
-                  "null"
-                ]
-              },
-              "persons": {
-                "description": "Ids of the people it involves, one to three.",
-                "items": {
-                  "type": "string"
-                },
-                "type": "array"
-              },
-              "talk": {
-                "description": "Ids of people the user might talk to about it.",
-                "items": {
-                  "type": "string"
-                },
-                "type": "array"
-              },
-              "text": {
-                "description": "Two or three short, natural sentences.",
-                "type": "string"
-              },
-              "title": {
-                "description": "A short title.",
-                "type": "string"
-              }
-            },
-            "required": [
-              "title",
-              "text",
-              "persons",
-              "talk"
-            ],
-            "type": "object"
-          }
-        },
-        "type": "function"
-      }
-    ],
-    "messages": [
-      {
-        "description": "Make up one small happening of the day, for the user to hear about. Everyday, small and\npleasant or neutral, told in two or three short sentences about the listed people only, without retelling\nthe story or lore.",
-        "input_schema": {
-          "additionalProperties": false,
-          "properties": {
-            "group": {
-              "additionalProperties": false,
-              "description": "A gathering the user could join, or null.",
-              "properties": {
-                "members": {
-                  "description": "Ids of the people who would gather.",
-                  "items": {
-                    "type": "string"
-                  },
-                  "type": "array"
-                },
-                "purpose": {
-                  "description": "Why they gather, a few words.",
-                  "type": "string"
-                }
-              },
-              "required": [
-                "members",
-                "purpose"
-              ],
-              "type": [
-                "object",
-                "null"
-              ]
-            },
-            "persons": {
-              "description": "Ids of the people it involves, one to three.",
-              "items": {
-                "type": "string"
-              },
-              "type": "array"
-            },
-            "talk": {
-              "description": "Ids of people the user might talk to about it.",
-              "items": {
-                "type": "string"
-              },
-              "type": "array"
-            },
-            "text": {
-              "description": "Two or three short, natural sentences.",
-              "type": "string"
-            },
-            "title": {
-              "description": "A short title.",
-              "type": "string"
-            }
-          },
-          "required": [
-            "title",
-            "text",
-            "persons",
-            "talk"
-          ],
-          "type": "object"
-        },
-        "name": "make_event"
-      }
-    ],
-    "responses": [
-      {
-        "description": "Make up one small happening of the day, for the user to hear about. Everyday, small and\npleasant or neutral, told in two or three short sentences about the listed people only, without retelling\nthe story or lore.",
-        "name": "make_event",
-        "parameters": {
-          "additionalProperties": false,
-          "properties": {
-            "group": {
-              "additionalProperties": false,
-              "description": "A gathering the user could join, or null.",
-              "properties": {
-                "members": {
-                  "description": "Ids of the people who would gather.",
-                  "items": {
-                    "type": "string"
-                  },
-                  "type": "array"
-                },
-                "purpose": {
-                  "description": "Why they gather, a few words.",
-                  "type": "string"
-                }
-              },
-              "required": [
-                "members",
-                "purpose"
-              ],
-              "type": [
-                "object",
-                "null"
-              ]
-            },
-            "persons": {
-              "description": "Ids of the people it involves, one to three.",
-              "items": {
-                "type": "string"
-              },
-              "type": "array"
-            },
-            "talk": {
-              "description": "Ids of people the user might talk to about it.",
-              "items": {
-                "type": "string"
-              },
-              "type": "array"
-            },
-            "text": {
-              "description": "Two or three short, natural sentences.",
-              "type": "string"
-            },
-            "title": {
-              "description": "A short title.",
-              "type": "string"
-            }
-          },
-          "required": [
-            "title",
-            "text",
-            "persons",
-            "talk"
-          ],
-          "type": "object"
-        },
-        "type": "function"
-      }
-    ]
-  },
   "host": {
     "chat": [
       {
@@ -1208,12 +1007,12 @@
             "properties": {
               "facts": {
                 "default": [],
-                "description": "What will still be worth knowing days from now: lasting facts about the user, what was\ndecided or promised, what changed between you; one or two short lines. Empty is the\nnormal result of an ordinary chat. Not what was said in this conversation, greetings,\nreminders, or anything already among the memories shown.",
+                "description": "What will still be worth knowing days from now, each of one class: a lasting fact\nabout the user, a plan (what was agreed or promised, with its time), or an event (a\nconcrete thing that happened between you); one or two short lines. Empty is the\nnormal result of an ordinary chat. Not what was said in this conversation, greetings,\nreminders, or anything already among the memories shown.",
                 "items": {
                   "additionalProperties": false,
                   "properties": {
                     "due": {
-                      "description": "For a commitment: when it is due, ISO 8601 date or date-time, in the calendar the\ncontext line shows.",
+                      "description": "For a plan: when it is due, ISO 8601 date or date-time, in the calendar the context\nline shows.",
                       "type": [
                         "string",
                         "null"
@@ -1223,15 +1022,47 @@
                       "oneOf": [
                         {
                           "const": "fact",
-                          "description": "A preference, or a specific thing that happened.",
+                          "description": "A lasting circumstance of the user: a preference, a situation, someone close.",
                           "type": "string"
                         },
                         {
-                          "const": "commitment",
-                          "description": "Something someone promised to do, with a time.",
+                          "const": "plan",
+                          "description": "Something agreed or promised for a time.",
+                          "type": "string"
+                        },
+                        {
+                          "const": "event",
+                          "description": "A concrete thing that happened between you and the user.",
                           "type": "string"
                         }
                       ]
+                    },
+                    "owner": {
+                      "anyOf": [
+                        {
+                          "oneOf": [
+                            {
+                              "const": "user",
+                              "description": "The user is to do it.",
+                              "type": "string"
+                            },
+                            {
+                              "const": "person",
+                              "description": "The person is to do it.",
+                              "type": "string"
+                            },
+                            {
+                              "const": "both",
+                              "description": "Both of them.",
+                              "type": "string"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "description": "For a plan: who is to do it."
                     },
                     "text": {
                       "description": "One short sentence.",
@@ -1269,6 +1100,46 @@
                   "object",
                   "null"
                 ]
+              },
+              "plans": {
+                "default": [],
+                "description": "The open plans you were shown, each once: done, dropped or still open, as the\nconversation went. Leave out when none were shown.",
+                "items": {
+                  "additionalProperties": false,
+                  "description": "What the conversation said of one open plan.",
+                  "properties": {
+                    "id": {
+                      "description": "The number the plan was listed with.",
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "state": {
+                      "oneOf": [
+                        {
+                          "const": "done",
+                          "description": "It has been carried out.",
+                          "type": "string"
+                        },
+                        {
+                          "const": "dropped",
+                          "description": "It is called off.",
+                          "type": "string"
+                        },
+                        {
+                          "const": "open",
+                          "description": "Nothing settled it.",
+                          "type": "string"
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "state"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
               },
               "summary": {
                 "description": "A summary of the conversation so far, when asked for one.",
@@ -1411,12 +1282,12 @@
           "properties": {
             "facts": {
               "default": [],
-              "description": "What will still be worth knowing days from now: lasting facts about the user, what was\ndecided or promised, what changed between you; one or two short lines. Empty is the\nnormal result of an ordinary chat. Not what was said in this conversation, greetings,\nreminders, or anything already among the memories shown.",
+              "description": "What will still be worth knowing days from now, each of one class: a lasting fact\nabout the user, a plan (what was agreed or promised, with its time), or an event (a\nconcrete thing that happened between you); one or two short lines. Empty is the\nnormal result of an ordinary chat. Not what was said in this conversation, greetings,\nreminders, or anything already among the memories shown.",
               "items": {
                 "additionalProperties": false,
                 "properties": {
                   "due": {
-                    "description": "For a commitment: when it is due, ISO 8601 date or date-time, in the calendar the\ncontext line shows.",
+                    "description": "For a plan: when it is due, ISO 8601 date or date-time, in the calendar the context\nline shows.",
                     "type": [
                       "string",
                       "null"
@@ -1426,15 +1297,47 @@
                     "oneOf": [
                       {
                         "const": "fact",
-                        "description": "A preference, or a specific thing that happened.",
+                        "description": "A lasting circumstance of the user: a preference, a situation, someone close.",
                         "type": "string"
                       },
                       {
-                        "const": "commitment",
-                        "description": "Something someone promised to do, with a time.",
+                        "const": "plan",
+                        "description": "Something agreed or promised for a time.",
+                        "type": "string"
+                      },
+                      {
+                        "const": "event",
+                        "description": "A concrete thing that happened between you and the user.",
                         "type": "string"
                       }
                     ]
+                  },
+                  "owner": {
+                    "anyOf": [
+                      {
+                        "oneOf": [
+                          {
+                            "const": "user",
+                            "description": "The user is to do it.",
+                            "type": "string"
+                          },
+                          {
+                            "const": "person",
+                            "description": "The person is to do it.",
+                            "type": "string"
+                          },
+                          {
+                            "const": "both",
+                            "description": "Both of them.",
+                            "type": "string"
+                          }
+                        ]
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "For a plan: who is to do it."
                   },
                   "text": {
                     "description": "One short sentence.",
@@ -1472,6 +1375,46 @@
                 "object",
                 "null"
               ]
+            },
+            "plans": {
+              "default": [],
+              "description": "The open plans you were shown, each once: done, dropped or still open, as the\nconversation went. Leave out when none were shown.",
+              "items": {
+                "additionalProperties": false,
+                "description": "What the conversation said of one open plan.",
+                "properties": {
+                  "id": {
+                    "description": "The number the plan was listed with.",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "state": {
+                    "oneOf": [
+                      {
+                        "const": "done",
+                        "description": "It has been carried out.",
+                        "type": "string"
+                      },
+                      {
+                        "const": "dropped",
+                        "description": "It is called off.",
+                        "type": "string"
+                      },
+                      {
+                        "const": "open",
+                        "description": "Nothing settled it.",
+                        "type": "string"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "id",
+                  "state"
+                ],
+                "type": "object"
+              },
+              "type": "array"
             },
             "summary": {
               "description": "A summary of the conversation so far, when asked for one.",
@@ -1614,12 +1557,12 @@
           "properties": {
             "facts": {
               "default": [],
-              "description": "What will still be worth knowing days from now: lasting facts about the user, what was\ndecided or promised, what changed between you; one or two short lines. Empty is the\nnormal result of an ordinary chat. Not what was said in this conversation, greetings,\nreminders, or anything already among the memories shown.",
+              "description": "What will still be worth knowing days from now, each of one class: a lasting fact\nabout the user, a plan (what was agreed or promised, with its time), or an event (a\nconcrete thing that happened between you); one or two short lines. Empty is the\nnormal result of an ordinary chat. Not what was said in this conversation, greetings,\nreminders, or anything already among the memories shown.",
               "items": {
                 "additionalProperties": false,
                 "properties": {
                   "due": {
-                    "description": "For a commitment: when it is due, ISO 8601 date or date-time, in the calendar the\ncontext line shows.",
+                    "description": "For a plan: when it is due, ISO 8601 date or date-time, in the calendar the context\nline shows.",
                     "type": [
                       "string",
                       "null"
@@ -1629,15 +1572,47 @@
                     "oneOf": [
                       {
                         "const": "fact",
-                        "description": "A preference, or a specific thing that happened.",
+                        "description": "A lasting circumstance of the user: a preference, a situation, someone close.",
                         "type": "string"
                       },
                       {
-                        "const": "commitment",
-                        "description": "Something someone promised to do, with a time.",
+                        "const": "plan",
+                        "description": "Something agreed or promised for a time.",
+                        "type": "string"
+                      },
+                      {
+                        "const": "event",
+                        "description": "A concrete thing that happened between you and the user.",
                         "type": "string"
                       }
                     ]
+                  },
+                  "owner": {
+                    "anyOf": [
+                      {
+                        "oneOf": [
+                          {
+                            "const": "user",
+                            "description": "The user is to do it.",
+                            "type": "string"
+                          },
+                          {
+                            "const": "person",
+                            "description": "The person is to do it.",
+                            "type": "string"
+                          },
+                          {
+                            "const": "both",
+                            "description": "Both of them.",
+                            "type": "string"
+                          }
+                        ]
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "For a plan: who is to do it."
                   },
                   "text": {
                     "description": "One short sentence.",
@@ -1675,6 +1650,46 @@
                 "object",
                 "null"
               ]
+            },
+            "plans": {
+              "default": [],
+              "description": "The open plans you were shown, each once: done, dropped or still open, as the\nconversation went. Leave out when none were shown.",
+              "items": {
+                "additionalProperties": false,
+                "description": "What the conversation said of one open plan.",
+                "properties": {
+                  "id": {
+                    "description": "The number the plan was listed with.",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "state": {
+                    "oneOf": [
+                      {
+                        "const": "done",
+                        "description": "It has been carried out.",
+                        "type": "string"
+                      },
+                      {
+                        "const": "dropped",
+                        "description": "It is called off.",
+                        "type": "string"
+                      },
+                      {
+                        "const": "open",
+                        "description": "Nothing settled it.",
+                        "type": "string"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "id",
+                  "state"
+                ],
+                "type": "object"
+              },
+              "type": "array"
             },
             "summary": {
               "description": "A summary of the conversation so far, when asked for one.",

@@ -14,7 +14,6 @@ function status(band: QuotaBand, tier: Tier = "middle"): QuotaStatus {
       { shape: "host", calls: 25 },
     ],
     visits_per_day: 5,
-    events_max: 4,
   };
 }
 
@@ -59,7 +58,7 @@ test("the intensity is a labelled choice that shows the tier and picks another",
 
 test("says what the intensity also sets", () => {
   renderWith(<QuotaPanel quota={status("open")} onTier={() => undefined} />);
-  expect(screen.getByText(/up to 5 visits and 4 happenings on board a day/)).toBeDefined();
+  expect(screen.getByText(/up to 5 visits a day/)).toBeDefined();
 });
 
 test("a time is read with or without the leading zero and stored as HH:MM", () => {

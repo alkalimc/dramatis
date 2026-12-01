@@ -97,7 +97,7 @@ fn rewind_in(conn: &Connection, ch: ChannelId, id: MessageId) -> Result<Rewound>
     drop(stmt);
 
     // Seeds: those the dropped memories or messages queued, and the openings delivered
-    // here since (a commitment brought up again may be brought up again).
+    // here since (a plan brought up again may be brought up again).
     let removed_messages: Vec<MessageId> = {
         let mut stmt = conn.prepare("SELECT id FROM message WHERE channel = ?1 AND id >= ?2")?;
         stmt.query_map((ch, id), |r| r.get(0))?
@@ -105,7 +105,7 @@ fn rewind_in(conn: &Connection, ch: ChannelId, id: MessageId) -> Result<Rewound>
     };
     for f in &facts {
         conn.execute(
-            "DELETE FROM seed WHERE kind IN ('commitment', 'memory') AND ref = ?1",
+            "DELETE FROM seed WHERE kind IN ('plan', 'memory') AND ref = ?1",
             [f.0.to_string()],
         )?;
     }
@@ -116,8 +116,8 @@ fn rewind_in(conn: &Connection, ch: ChannelId, id: MessageId) -> Result<Rewound>
         )?;
     }
     conn.execute(
-        "UPDATE fact SET delivered = 0 WHERE kind = 'commitment' AND delivered = 1
-           AND CAST(id AS TEXT) IN (SELECT ref FROM seed WHERE kind = 'commitment'
+        "UPDATE fact SET delivered = 0, outcome = NULL WHERE kind = 'plan' AND outcome = 'raised'
+           AND CAST(id AS TEXT) IN (SELECT ref FROM seed WHERE kind = 'plan'
                                     AND channel = ?1 AND delivered_at >= ?2)",
         (ch, t),
     )?;
@@ -162,7 +162,7 @@ fn rewind_in(conn: &Connection, ch: ChannelId, id: MessageId) -> Result<Rewound>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fact::{About, Audience, NewFact};
+    use crate::fact::{Audience, NewFact, Subject};
     use crate::log::{self, Role};
     use crate::testing::*;
     use crate::wrapup::Summary;
@@ -202,13 +202,13 @@ mod tests {
         };
         let s1 =
             log::open_segment(&w, c, [b"A", b"B", b"C"], "{}", Some(&summary), "d", 203).unwrap();
-        let late = NewFact::new(
+        let late = NewFact::plan(
             person.clone(),
             Audience::Participants(c),
-            FactKind::Commitment,
+            crate::Owner::Both,
+            900,
             "later",
-        )
-        .due(900);
+        );
         let late = fact::write(&w, &late, 204).unwrap().id();
         let edited = NewFact::new(
             Actor::User,
@@ -227,7 +227,7 @@ mod tests {
         )
         .unwrap();
         w.execute(
-            "INSERT INTO seed(person, kind, ref, created_at) VALUES ('a', 'commitment', ?1, 208)",
+            "INSERT INTO seed(person, kind, ref, created_at) VALUES ('a', 'plan', ?1, 208)",
             [late.0.to_string()],
         )
         .unwrap();
@@ -307,7 +307,7 @@ mod tests {
             FactKind::Hurt,
             "rude",
         )
-        .about(About::Person(a.clone()));
+        .subject(Subject::Person(a.clone()));
         let id = fact::write(&w, &hurt, 150).unwrap().id();
         crate::trust::take_hurt(&w, &fact::get(&w, id).unwrap(), &Default::default()).unwrap();
         assert!(bond::user_bond(&w, &a).unwrap().trust_exact < before);

@@ -313,7 +313,7 @@ async fn wrapup_closes(wire: WireApi) {
         say("See you tomorrow at nine."),
         call(
             "wrapup",
-            json!({"facts": [{"kind": "commitment", "text": "Tea tomorrow", "due": "2026-03-11T09:00"},
+            json!({"facts": [{"kind": "plan", "text": "Tea tomorrow", "due": "2026-03-11T09:00"},
                              {"kind": "fact", "text": "Prefers green tea"}],
                    "hurt": {"quote": "you are useless"}}),
         ),
@@ -336,7 +336,7 @@ async fn wrapup_closes(wire: WireApi) {
     assert!(
         facts
             .iter()
-            .any(|f| f.kind == FactKind::Commitment && f.due.is_some())
+            .any(|f| f.kind == FactKind::Plan && f.due.is_some())
     );
     let trust = e
         .agent
@@ -543,7 +543,7 @@ async fn an_emulated_wrapup_in_prose_records_nothing() {
 }
 
 /// The reply a proxy that ignores the schema gave: fenced, with the right keys.
-const FENCED: &str = "```json\n{\n  \"facts\": [\n    {\"kind\": \"commitment\", \"text\": \"The host reviews the supply requests.\", \"due\": \"2031-04-02T15:00\"},\n    {\"kind\": \"commitment\", \"text\": \"The host walks the deck with the user.\", \"due\": \"tomorrow afternoon\"}\n  ],\n  \"summary\": \"Paperwork done.\"\n}\n```";
+const FENCED: &str = "```json\n{\n  \"facts\": [\n    {\"kind\": \"plan\", \"text\": \"The host reviews the supply requests.\", \"due\": \"2031-04-02T15:00\"},\n    {\"kind\": \"plan\", \"text\": \"The host walks the deck with the user.\", \"due\": \"tomorrow afternoon\"}\n  ],\n  \"summary\": \"Paperwork done.\"\n}\n```";
 
 /// The reply that invented its own field names.
 const INVENTED: &str = "```json\n{\n  \"summary\": \"Paperwork done.\",\n  \"appointments\": [\n    {\"date\": \"tomorrow\", \"time\": \"15:00\", \"content\": \"Review the requests\"}\n  ]\n}\n```";
@@ -596,7 +596,7 @@ async fn the_emulated_wrapup_line_shows_the_schema_keys() {
     for key in ["facts", "kind", "text", "due", "hurt", "quote", "summary"] {
         assert!(ask.contains(&format!("\\\"{key}\\\"")), "{key}: {ask}");
     }
-    assert!(ask.contains("fact|commitment"));
+    assert!(ask.contains("fact|plan|event"));
 }
 
 #[tokio::test]
@@ -608,7 +608,7 @@ async fn the_native_wrapup_line_carries_no_example() {
     e.agent.wrapup(ch).await.unwrap();
     let last = e.fake.json().pop().unwrap();
     let ask = list(&last).last().unwrap().to_string();
-    assert!(ask.contains("wrapup call") && !ask.contains("fact|commitment"));
+    assert!(ask.contains("wrapup call") && !ask.contains("fact|plan|event"));
 }
 
 #[tokio::test]
@@ -1944,18 +1944,200 @@ async fn a_log_continues_across_a_change_of_wire_api() {
     );
 }
 
+fn write_plan(e: &Env, ch: ChannelId, text: &str, due: i64) -> world::FactId {
+    e.agent.with_world(|w| {
+        let new = NewFact::plan(
+            Actor::Person(p("ann")),
+            Audience::Participants(ch),
+            world::Owner::User,
+            due,
+            text,
+        );
+        fact::write(w, &new, T0 - 3_600_000).unwrap().id()
+    })
+}
+
+fn outcome_of(e: &Env, id: world::FactId) -> Option<world::Outcome> {
+    e.agent.with_world(|w| fact::get(w, id).unwrap().outcome)
+}
+
 #[tokio::test]
-async fn a_due_commitment_opens_on_its_own_log_even_for_a_frozen_person() {
+async fn the_wrapup_lists_the_open_plans_and_settles_each_from_the_report() {
+    let e = env(WireApi::Chat);
+    let ch = direct(&e, "ann");
+    let sent = write_plan(&e, ch, "Send the supply form", T0 + 3_600_000);
+    let visit = write_plan(&e, ch, "Visit the lab", T0 + 7_200_000);
+    let call_home = write_plan(&e, ch, "Call home", T0 + 10_800_000);
+    // A plan of someone else's talk is not listed, so it cannot be reported on.
+    let other = direct(&e, "bo");
+    let theirs = e.agent.with_world(|w| {
+        let new = NewFact::plan(
+            Actor::Person(p("bo")),
+            Audience::Participants(other),
+            world::Owner::Both,
+            T0 + 3_600_000,
+            "Bo's own plan",
+        );
+        fact::write(w, &new, T0).unwrap().id()
+    });
+    e.fake.push([
+        say("I sent the form this morning, it is done."),
+        call(
+            "wrapup",
+            json!({"facts": [],
+                   "plans": [{"id": sent.0, "state": "done"},
+                             {"id": visit.0, "state": "dropped"},
+                             {"id": call_home.0, "state": "open"},
+                             {"id": theirs.0, "state": "done"}]}),
+        ),
+    ]);
+    let before = e
+        .agent
+        .with_world(|w| bond::user_bond(w, &p("ann")).unwrap().trust_exact);
+    e.agent
+        .send(
+            ch,
+            "Did you send the supply form? Forget the lab visit.",
+            None,
+        )
+        .await
+        .unwrap();
+    e.agent.wrapup(ch).await.unwrap();
+
+    // The request names each open plan with its number, and not the other talk's.
+    let ask = last_entry(&e);
+    for id in [sent, visit, call_home] {
+        assert!(ask.contains(&format!("[{}]", id.0)), "{ask}");
+    }
+    assert!(
+        ask.contains("Send the supply form") && ask.contains("for Doc"),
+        "{ask}"
+    );
+    assert!(!ask.contains("Bo's own plan"), "{ask}");
+    assert!(
+        !ask.contains("Memories already held"),
+        "listed once, as plans: {ask}"
+    );
+
+    assert_eq!(outcome_of(&e, sent), Some(world::Outcome::Done));
+    assert_eq!(outcome_of(&e, visit), Some(world::Outcome::Dropped));
+    assert_eq!(
+        outcome_of(&e, call_home),
+        None,
+        "still open, left as it was"
+    );
+    assert_eq!(
+        outcome_of(&e, theirs),
+        None,
+        "another talk's plan is out of reach"
+    );
+    let after = e
+        .agent
+        .with_world(|w| bond::user_bond(w, &p("ann")).unwrap().trust_exact);
+    assert!(after > before, "a finished plan is a step of trust");
+    // The ones that ended are not listed again; the open one is.
+    e.fake.push([say("Soon."), say("{}")]);
+    e.agent.send(ch, "And the call?", None).await.unwrap();
+    e.agent.wrapup(ch).await.unwrap();
+    let ask = last_entry(&e);
+    assert!(
+        ask.contains(&format!("[{}] Call home", call_home.0)),
+        "{ask}"
+    );
+    assert!(!ask.contains(&format!("[{}]", sent.0)), "{ask}");
+}
+
+#[tokio::test]
+async fn a_plan_the_talk_finished_is_never_raised_again_and_an_open_one_is_raised_once() {
+    let e = env(WireApi::Chat);
+    let ch = direct(&e, "ann");
+    let due = T0 - 60_000;
+    let finished = write_plan(&e, ch, "Send the supply form", due);
+    // It was done before it came due in the harness's eyes: marked by the user.
+    e.agent.with_world(|w| {
+        fact::mark(w, finished, world::Outcome::Done, &Default::default()).unwrap();
+    });
+    assert_eq!(
+        e.agent.on_event().await.unwrap(),
+        None,
+        "a done plan is no seed"
+    );
+    assert!(e.fake.bodies().is_empty());
+
+    // A waiting one opens, asking the person to settle it, and is open until the talk ends it.
+    let waiting = write_plan(&e, ch, "Tea together at noon", due);
+    e.fake.push([say("It is noon. Did the tea happen?")]);
+    assert_eq!(e.agent.on_event().await.unwrap(), Some((p("ann"), ch)));
+    let entry = last_entry(&e);
+    assert!(
+        entry.contains("A plan has come due: Tea together at noon") && entry.contains("Settle it"),
+        "{entry}"
+    );
+    assert_eq!(outcome_of(&e, waiting), Some(world::Outcome::Raised));
+    assert_eq!(e.agent.on_event().await.unwrap(), None, "raised once");
+    e.fake.push([
+        say("Then it is settled."),
+        call(
+            "wrapup",
+            json!({"facts": [], "plans": [{"id": waiting.0, "state": "done"}]}),
+        ),
+    ]);
+    e.agent
+        .send(ch, "We had it an hour ago.", None)
+        .await
+        .unwrap();
+    e.agent.wrapup(ch).await.unwrap();
+    assert_eq!(outcome_of(&e, waiting), Some(world::Outcome::Done));
+    assert_eq!(e.agent.on_event().await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn a_wrapup_writes_facts_plans_and_events_and_only_a_fact_about_the_user_is_a_seed() {
+    let e = env(WireApi::Chat);
+    let ch = direct(&e, "ann");
+    e.fake.push([
+        say("Fine."),
+        call(
+            "wrapup",
+            json!({"facts": [
+                {"kind": "event", "text": "Handed in the approval form together"},
+                {"kind": "plan", "text": "Tea tomorrow", "due": "2026-03-11T09:00", "owner": "person"}]}),
+        ),
+    ]);
+    e.agent.send(ch, "We handed it in.", None).await.unwrap();
+    e.agent.wrapup(ch).await.unwrap();
+    let facts = e.agent.with_world(|w| fact::all(w, false).unwrap());
+    let event = facts.iter().find(|f| f.kind == FactKind::Event).unwrap();
+    assert_eq!(
+        (event.due, event.owner, event.subject.clone()),
+        (None, None, None)
+    );
+    let plan = facts.iter().find(|f| f.kind == FactKind::Plan).unwrap();
+    assert_eq!(plan.owner, Some(world::Owner::Person));
+    // Nothing about the user was written as a fact, so no memory seed is left to raise.
+    e.agent.with_world(|w| {
+        bond::set_mode(w, &p("ann"), Mode::Enabled).unwrap();
+        assert!(
+            fact::visible_to_person(w, &p("ann"))
+                .unwrap()
+                .iter()
+                .all(|f| f.kind != FactKind::Fact)
+        );
+    });
+}
+
+#[tokio::test]
+async fn a_due_plan_opens_on_its_own_log_even_for_a_frozen_person() {
     let e = env(WireApi::Chat);
     let ch = direct(&e, "ann");
     e.agent.with_world(|w| {
-        let new = NewFact::new(
+        let new = NewFact::plan(
             Actor::Person(p("ann")),
             Audience::Participants(ch),
-            FactKind::Commitment,
+            world::Owner::Both,
+            T0 - 60_000,
             "Tea together at noon",
-        )
-        .due(T0 - 60_000);
+        );
         fact::write(w, &new, T0 - 3_600_000).unwrap();
     });
     e.fake.push([say("It is noon, Dr.Doc. Tea?")]);
@@ -1963,13 +2145,13 @@ async fn a_due_commitment_opens_on_its_own_log_even_for_a_frozen_person() {
     assert_eq!(opened, Some((p("ann"), ch)));
     let entry = list(&e.fake.json()[0]).last().unwrap().to_string();
     assert!(
-        entry.contains("A promise has come due: Tea together at noon"),
+        entry.contains("A plan has come due: Tea together at noon"),
         "{entry}"
     );
     assert_eq!(meter(&e.agent)[0].0, "opening");
     let due = e.agent.with_world(|w| fact::all(w, false).unwrap());
     assert!(due[0].delivered, "brought up once");
-    assert_eq!(due[0].outcome, Some(world::Outcome::Kept));
+    assert_eq!(due[0].outcome, Some(world::Outcome::Raised));
     assert_eq!(e.agent.on_event().await.unwrap(), None);
 }
 
@@ -1983,17 +2165,17 @@ fn raw_id(m: &api::views::Message) -> world::MessageId {
 }
 
 #[tokio::test]
-async fn a_commitment_nobody_could_bring_up_lapses_and_is_not_brought_up_late() {
+async fn a_plan_nobody_could_bring_up_lapses_and_is_not_brought_up_late() {
     let e = env(WireApi::Chat);
     let ch = direct(&e, "ann");
     e.agent.with_world(|w| {
-        let new = NewFact::new(
+        let new = NewFact::plan(
             Actor::Person(p("ann")),
             Audience::Participants(ch),
-            FactKind::Commitment,
+            world::Owner::Both,
+            T0 - 60_000,
             "Tea together at noon",
-        )
-        .due(T0 - 60_000);
+        );
         fact::write(w, &new, T0 - 3_600_000).unwrap();
     });
     // She is switched off the whole time.
@@ -2026,13 +2208,13 @@ async fn a_person_acts_on_a_due_promise_by_posting_into_a_group() {
         .create_group(&[p("ann"), p("bo")], Some("plan the tea"))
         .unwrap();
     e.agent.with_world(|w| {
-        let new = NewFact::new(
+        let new = NewFact::plan(
             Actor::Person(p("ann")),
             Audience::Participants(ch),
-            FactKind::Commitment,
+            world::Owner::Both,
+            T0 - 60_000,
             "Ask the tea group how far along it is",
-        )
-        .due(T0 - 60_000);
+        );
         fact::write(w, &new, T0 - 3_600_000).unwrap();
     });
     e.fake.push([
@@ -2053,7 +2235,7 @@ async fn a_person_acts_on_a_due_promise_by_posting_into_a_group() {
         .collect();
     assert_eq!(texts, ["How far along are you?", "Nearly done."]);
     let all = e.agent.with_world(|w| fact::all(w, false).unwrap());
-    assert_eq!(all[0].outcome, Some(world::Outcome::Kept));
+    assert_eq!(all[0].outcome, Some(world::Outcome::Raised));
 }
 
 #[tokio::test]
@@ -3653,7 +3835,7 @@ async fn recent_returns_the_last_eight_lines_within_the_cap() {
 }
 
 #[tokio::test]
-async fn a_promise_is_a_due_commitment_for_a_named_person_with_limits() {
+async fn a_promise_is_a_due_plan_for_a_named_person_with_limits() {
     let e = long_host();
     let host = e.agent.with_world(|w| channel::host(w).unwrap());
     e.fake.push([
@@ -3699,10 +3881,7 @@ async fn a_promise_is_a_due_commitment_for_a_named_person_with_limits() {
     let [f] = facts.as_slice() else {
         panic!("{facts:?}")
     };
-    assert_eq!(
-        (f.kind, f.text.as_str()),
-        (FactKind::Commitment, "call home")
-    );
+    assert_eq!((f.kind, f.text.as_str()), (FactKind::Plan, "call home"));
     assert!(f.due.is_some());
     assert_eq!(f.audience, Audience::Own(p("ann")));
 
@@ -3716,23 +3895,20 @@ async fn a_promise_is_a_due_commitment_for_a_named_person_with_limits() {
     let opened = e.agent.on_event().await.unwrap();
     assert_eq!(opened.map(|o| o.0), Some(p("ann")));
     let entry = last_entry(&e);
-    assert!(
-        entry.contains("A promise has come due: call home"),
-        "{entry}"
-    );
+    assert!(entry.contains("A plan has come due: call home"), "{entry}");
 
     // At most twenty wait at once.
     let full = env(WireApi::Chat);
     let host = full.agent.with_world(|w| channel::host(w).unwrap());
     full.agent.with_world(|w| {
         for i in 0..20 {
-            let new = NewFact::new(
+            let new = NewFact::plan(
                 Actor::User,
                 Audience::Own(p("ann")),
-                FactKind::Commitment,
+                world::Owner::User,
+                i64::MAX / 2,
                 format!("promise number {i}"),
-            )
-            .due(i64::MAX / 2);
+            );
             fact::write(w, &new, 0).unwrap();
         }
     });
@@ -4123,14 +4299,14 @@ async fn a_due_written_in_the_world_calendar_fires_at_the_real_time() {
 }
 
 #[tokio::test]
-async fn a_wrapup_commitment_in_the_world_calendar_is_stored_in_the_real_one() {
+async fn a_wrapup_plan_in_the_world_calendar_is_stored_in_the_real_one() {
     let e = offset_env();
     let ch = direct(&e, "ann");
     e.fake.push([
         say("See you tomorrow at nine."),
         call(
             "wrapup",
-            json!({"facts": [{"kind": "commitment", "text": "Tea tomorrow", "due": "1103-03-11T09:00"}]}),
+            json!({"facts": [{"kind": "plan", "text": "Tea tomorrow", "due": "1103-03-11T09:00"}]}),
         ),
     ]);
     e.agent
@@ -4140,7 +4316,7 @@ async fn a_wrapup_commitment_in_the_world_calendar_is_stored_in_the_real_one() {
     e.agent.wrapup(ch).await.unwrap();
     let facts = e.agent.with_world(|w| fact::all(w, false).unwrap());
     let tea = facts.iter().find(|f| f.text == "Tea tomorrow").unwrap();
-    assert_eq!(tea.kind, FactKind::Commitment);
+    assert_eq!(tea.kind, FactKind::Plan);
     assert_eq!(tea.due, Some(T0 + 21 * 3_600_000));
 }
 
@@ -4415,7 +4591,7 @@ async fn a_group_is_told_whether_the_host_is_there_and_a_find_names_it() {
 
 fn host_commitment(e: &Env, text: &str, due: i64) {
     e.agent.with_world(|w| {
-        let new = NewFact::new(Actor::Host, Audience::World, FactKind::Commitment, text).due(due);
+        let new = NewFact::plan(Actor::Host, Audience::World, world::Owner::Both, due, text);
         fact::write(w, &new, T0 - 3_600_000).unwrap();
     });
 }
@@ -4428,13 +4604,13 @@ async fn while_away_nothing_starts_and_the_return_gives_one_line_without_a_model
         .with_world(|w| world::away::begin(w, T0).map(drop).unwrap());
     host_commitment(&e, "water the plants", T0 + 3_600_000);
     e.agent.with_world(|w| {
-        let theirs = NewFact::new(
+        let theirs = NewFact::plan(
             Actor::Person(p("ann")),
             Audience::Participants(ch),
-            FactKind::Commitment,
+            world::Owner::Both,
+            T0 + 3_600_000,
             "Tea together at noon",
-        )
-        .due(T0 + 3_600_000);
+        );
         fact::write(w, &theirs, T0).unwrap();
     });
     e.clock.advance(2 * 3_600_000);
@@ -4467,7 +4643,7 @@ async fn while_away_nothing_starts_and_the_return_gives_one_line_without_a_model
     });
     assert_eq!(
         outcomes,
-        [Some(world::Outcome::Kept), Some(world::Outcome::Lapsed)]
+        [Some(world::Outcome::Raised), Some(world::Outcome::Lapsed)]
     );
     assert_eq!(e.agent.tick(true).await.unwrap(), None);
     assert_eq!(e.agent.on_event().await.unwrap(), None);

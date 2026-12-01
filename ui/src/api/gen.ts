@@ -196,6 +196,12 @@ export const commands = {
 	deleteFact: (fact: FactId) => typedError<null, ApiError>(__TAURI_INVOKE("delete_fact", { fact })),
 	restoreFact: (fact: FactId) => typedError<null, ApiError>(__TAURI_INVOKE("restore_fact", { fact })),
 	/**
+	 *  Mark a plan done or dropped. A plan finished while it was open is a kept promise
+	 *  (a step of trust with the person it is with). `Invalid` for a memory that is not a
+	 *  plan. The plan is never raised again.
+	 */
+	settlePlan: (fact: FactId, mark: PlanMark) => typedError<null, ApiError>(__TAURI_INVOKE("settle_plan", { fact, mark })),
+	/**
 	 *  Library-mode search: the whole corpus, no memories. Empty `persons` or `templates`
 	 *  mean no restriction on that side.
 	 */
@@ -253,19 +259,6 @@ export const commands = {
 	 */
 	setAway: (away: boolean) => typedError<null, ApiError>(__TAURI_INVOKE("set_away", { away })),
 	settings: () => typedError<Settings, ApiError>(__TAURI_INVOKE("settings")),
-	/**
-	 *  The daily events the host told of, today's and the last few, newest first; with
-	 *  `deleted`, the ones the user deleted instead.
-	 */
-	dailyEvents: (deleted: boolean) => typedError<DailyEvent[], ApiError>(__TAURI_INVOKE("daily_events", { deleted })),
-	/**
-	 *  Delete a daily event from the drawer. It is kept out of sight, not erased (it still
-	 *  counts toward the day and keeps its material from being drawn again), and the fact
-	 *  that told people about it is deleted with it. `NotFound` for an event that is not there.
-	 */
-	deleteEvent: (event: number) => typedError<null, ApiError>(__TAURI_INVOKE("delete_event", { event })),
-	/**  Bring back an event deleted with `delete_event`, and its fact. */
-	restoreEvent: (event: number) => typedError<null, ApiError>(__TAURI_INVOKE("restore_event", { event })),
 	updateSettings: (settings: Settings) => typedError<null, ApiError>(__TAURI_INVOKE("update_settings", { settings })),
 	/**
 	 *  Show the system's file dialog for a corpus. The path chosen, or `None` when the
@@ -435,10 +428,8 @@ export const events = {
 };
 
 /* Types */
-export type About = { kind: "fact"; id: FactId } | { kind: "person"; id: PersonId } | { kind: "user" } | { kind: "citation"; citation: Citation };
-
 /**  Something a person did that the user has not seen, or that is due. */
-export type Activity = { kind: "messaged"; at: Timestamp } | { kind: "commitment_due"; fact: FactId; text: string; due: Timestamp } | { kind: "came_by"; at: Timestamp } | { kind: "birthday" };
+export type Activity = { kind: "messaged"; at: Timestamp } | { kind: "plan_due"; fact: FactId; text: string; due: Timestamp } | { kind: "came_by"; at: Timestamp } | { kind: "birthday" };
 
 /**  Why a turn failed, coarse enough to pick a word and nothing more. */
 export type ActivityFailure = "rate_limited" | "quota_exhausted" | 
@@ -689,26 +680,6 @@ export type CorpusState = { state: "missing" } | { state: "loaded"; name: string
 /**  Refused: the corpus requires a reader feature this build lacks. */
 { state: "missing_requirement"; requirement: string };
 
-/**
- *  A happening of the day the host told of: the host's channel history holds the post
- *  itself; this is the log of them.
- */
-export type DailyEvent = {
-	id: number,
-	/**  The local date it belongs to, `YYYY-MM-DD`. */
-	day: string,
-	at: Timestamp,
-	title: string,
-	text: string,
-	persons: PersonRef[],
-	/**  The host's post, where its offers are. */
-	message: MessageId | null,
-	/**  The fact that tells people about it while its day lasts; deleting either deletes both. */
-	fact: FactId | null,
-	/**  Deleted by the user; listed only under the drawer's deleted chip, where it can come back. */
-	deleted: boolean,
-};
-
 /**  The waiting panel: pure data, no model call. */
 export type Digest = {
 	items: Waiting[],
@@ -761,7 +732,14 @@ export type FactFilter = {
 
 export type FactId = string;
 
-export type FactKind = "fact" | "commitment" | "hurt";
+/**  The class of a memory. */
+export type FactKind = 
+/**  A lasting circumstance of the user. */
+"fact" | 
+/**  An agreement with a due time. */
+"plan" | 
+/**  A concrete thing that happened between the two. */
+"event" | "hurt";
 
 export type FactList = {
 	total: number,
@@ -769,25 +747,35 @@ export type FactList = {
 	items: FactView[],
 };
 
-/**  How a commitment ended. */
+/**  How a plan stands once it has left the waiting state. */
 export type FactOutcome = 
-/**  It was brought up when due. */
-"kept" | 
-/**  It expired before anyone could bring it up. */
+/**  It was brought up when due and is still open. */
+"raised" | 
+/**  It was carried out. */
+"done" | 
+/**  It was called off. */
+"dropped" | 
+/**  Its time passed before anyone could bring it up. */
 "lapsed";
 
+/**  Who is to do what a plan says. */
+export type FactOwner = "user" | "person" | "both";
+
 /**  The world drawer's filter chips. */
-export type FactScope = "all" | "world" | "own" | "commitment" | "hurt" | "deleted";
+export type FactScope = "all" | "world" | "own" | "plan" | "hurt" | "deleted";
 
 export type FactView = {
 	id: FactId,
 	author: Author,
 	audience: Audience,
 	kind: FactKind,
-	about: About | null,
+	/**  Who the memory is about; none for a memory about neither. */
+	subject: Subject | null,
+	/**  Who is to do what a plan says; none on every other class. */
+	owner: FactOwner | null,
 	due: Timestamp | null,
 	delivered: boolean,
-	/**  How a commitment ended; none while it is pending. */
+	/**  How a plan stands once raised or ended; none while it waits. */
 	outcome: FactOutcome | null,
 	text: string,
 	retracted: boolean,
@@ -1059,6 +1047,9 @@ export type PersonRef = {
 	pronoun?: Pronoun | null,
 };
 
+/**  How the user can end a plan by hand. */
+export type PlanMark = "done" | "dropped";
+
 /**  One plugin folder, as the settings list shows it. */
 export type PluginInfo = {
 	/**  The folder's name, which is the plugin's. */
@@ -1127,8 +1118,6 @@ export type QuotaStatus = {
 	spent: ShapeSpend[],
 	/**  Most openings a day this tier allows. */
 	visits_per_day: number,
-	/**  Most daily events a day this tier allows. */
-	events_max: number,
 };
 
 export type QuotaWindow = {
@@ -1304,11 +1293,6 @@ export type Settings = {
 	/**  `None`: no quiet hours. The engine fills the register default on first run. */
 	quiet_hours: QuietHours | null,
 	notifications: boolean,
-	/**
-	 *  Daily events the host may post per day: 0 turns them off. Without a choice of the
-	 *  user's it is the tier's default; a larger number is cut to the tier's most.
-	 */
-	events_per_day: number,
 };
 
 export type ShapeSpend = {
@@ -1350,6 +1334,8 @@ export type StorageUsage = {
 	/**  The size the avatar and audio caches are trimmed to (`media.cache_gb`). */
 	cache_limit_kb: number,
 };
+
+export type Subject = { kind: "person"; id: PersonId } | { kind: "user" };
 
 export type Target = { kind: "person"; id: PersonId } | { kind: "channel"; id: ChannelId };
 
@@ -1500,9 +1486,7 @@ export type Wording = {
 	scene_marker: SceneMarker,
 };
 
-export type WorldChange = { kind: "fact"; id: FactId } | 
-/**  A daily event was deleted or restored. */
-{ kind: "event" } | { kind: "channel"; id: ChannelId } | { kind: "trust"; person: PersonId } | { kind: "digest" } | 
+export type WorldChange = { kind: "fact"; id: FactId } | { kind: "channel"; id: ChannelId } | { kind: "trust"; person: PersonId } | { kind: "digest" } | 
 /**
  *  The open save's file was changed by another process and this one stopped using it
  *  (see `AppStatus::changed_elsewhere`).
