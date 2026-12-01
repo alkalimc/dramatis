@@ -269,8 +269,9 @@ export const commands = {
 	/**
 	 *  Use the `.folio` at `path` as the corpus from now on: checked, remembered in the
 	 *  home directory, and the app reopens on it. `NotFound` when there is no such file,
-	 *  `Invalid` with field `corpus` (unreadable), `corpus_version` (written for another format)
-	 *  or `corpus_requirement` (needs a reader feature this build lacks).
+	 *  `Invalid` with field `corpus` (unreadable), `corpus_version` (written for another format),
+	 *  `corpus_requirement` (needs a reader feature this build lacks) or
+	 *  `corpus_incomplete` (a required table, column or key is absent).
 	 */
 	setCorpus: (path: string) => typedError<null, ApiError>(__TAURI_INVOKE("set_corpus", { path })),
 	/**
@@ -680,7 +681,12 @@ export type CorpusState = { state: "missing" } | { state: "loaded"; name: string
 /**  Refused: unknown format version. The user needs a newer app. */
 { state: "unsupported_version"; format_version: number } | 
 /**  Refused: the corpus requires a reader feature this build lacks. */
-{ state: "missing_requirement"; requirement: string };
+{ state: "missing_requirement"; requirement: string } | 
+/**
+ *  Refused: a required part is absent (a table, a column, the format version). `part`
+ *  names it, e.g. `chunks_fts` or `chunks.page`.
+ */
+{ state: "incomplete"; part: string };
 
 /**  The waiting panel: pure data, no model call. */
 export type Digest = {

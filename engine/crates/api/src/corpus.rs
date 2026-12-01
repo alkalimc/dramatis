@@ -17,8 +17,9 @@ use crate::views::CorpusState;
 
 /// The host's subject id in the prompts table.
 pub const HOST: &str = "host";
-/// The prompt slots a persona is made of: a person has one only with all of them.
-pub const PERSONA_SLOTS: [&str; 3] = ["system", "tone", "capability"];
+/// The prompt slots a persona must have: a person has one with the `system` slot. `tone`,
+/// `capability` and `lines` refine it and may be absent.
+pub const PERSONA_SLOTS: [&str; 1] = ["system"];
 /// Built at corpus time: the first-run card, `[{person_id, reason}]`.
 const COLDSTART_SLOT: &str = "coldstart";
 /// Co-appearing people kept per person; screens show fewer, after dropping the disabled.
@@ -68,6 +69,10 @@ pub fn refusal(e: &folio::Error) -> CorpusState {
         folio::Error::UnmetRequirement { requirement } => CorpusState::MissingRequirement {
             requirement: requirement.clone(),
         },
+        // A required part is absent: say which.
+        e if e.missing_part().is_some() => CorpusState::Incomplete {
+            part: e.missing_part().unwrap_or_default(),
+        },
         // Absent or unreadable: nothing to show but the open prompt.
         _ => CorpusState::Missing,
     }
@@ -80,8 +85,8 @@ fn typed_path(text: &str) -> std::path::PathBuf {
 
 /// The file a user named as their corpus, checked: it exists and is a corpus this version
 /// reads. The errors are `NotFound` and `Invalid` with field `corpus` (unreadable),
-/// `corpus_version` (another format) or `corpus_requirement` (needs a reader feature this
-/// build lacks).
+/// `corpus_version` (another format), `corpus_requirement` (needs a reader feature this
+/// build lacks) or `corpus_incomplete` (a required table, column or key is absent).
 pub fn choose(typed: &str) -> ApiResult<PathBuf> {
     let invalid = |field: &str| ApiError::Invalid {
         field: field.into(),
@@ -97,6 +102,7 @@ pub fn choose(typed: &str) -> ApiResult<PathBuf> {
         Ok(_) => Ok(path),
         Err(folio::Error::UnknownFormat { .. }) => Err(invalid("corpus_version")),
         Err(folio::Error::UnmetRequirement { .. }) => Err(invalid("corpus_requirement")),
+        Err(e) if e.missing_part().is_some() => Err(invalid("corpus_incomplete")),
         Err(_) => Err(invalid("corpus")),
     }
 }

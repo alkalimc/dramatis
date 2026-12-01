@@ -1,4 +1,4 @@
-//! Who may have a session at all: a person with every persona slot in the corpus, or the
+//! Who may have a session at all: a person with a `system` persona prompt in the corpus, or the
 //! host with its in-world layer. Everyone else is treated like a disabled person: never
 //! addressed, asked, pulled in, offered or opened with.
 
@@ -21,9 +21,8 @@ pub struct Personas {
 impl Personas {
     pub fn load(folio: &Folio) -> Result<Self> {
         let mut stmt = folio.conn().prepare(
-            "SELECT subject FROM prompts WHERE slot IN ('system', 'tone', 'capability')
-               AND subject <> 'host' AND trim(body) <> ''
-             GROUP BY subject HAVING count(DISTINCT slot) = 3 ORDER BY subject",
+            "SELECT DISTINCT subject FROM prompts WHERE slot = 'system'
+               AND subject <> 'host' AND trim(body) <> '' ORDER BY subject",
         )?;
         let persons = stmt
             .query_map([], |r| r.get::<_, String>(0))?
@@ -61,6 +60,7 @@ impl Personas {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Persona {
     pub system: String,
+    /// Habits of speech; empty when the corpus has none.
     pub tone: String,
     /// The person's own lines, one per line; empty when the corpus has none.
     pub lines: String,
@@ -68,13 +68,13 @@ pub struct Persona {
 
 pub fn person(folio: &Folio, person: &str) -> Result<Option<Persona>> {
     let get = |slot| folio.prompt(person, slot);
-    Ok(match (get("system")?, get("tone")?) {
-        (Some(system), Some(tone)) => Some(Persona {
+    Ok(match get("system")?.filter(|s| !s.trim().is_empty()) {
+        Some(system) => Some(Persona {
             system,
-            tone,
+            tone: get("tone")?.unwrap_or_default(),
             lines: get("lines")?.unwrap_or_default(),
         }),
-        _ => None,
+        None => None,
     })
 }
 

@@ -266,6 +266,11 @@ def _build(pk: Pack, paths: Paths, *, samples: bool) -> None:
                   + " · ".join(f"{t} {n:,}" for t, n in sorted(crep.by_template.items()))
                   + f" · segmenter {crep.segmenter}")
 
+    with Folio(paths.folio, readonly=True) as folio:
+        absent = folio.absent_optional()
+    if absent:
+        console.print("optional parts absent (the app runs without them): " + " · ".join(absent))
+
     console.rule("[bold]evals")
     with Folio(paths.folio, readonly=True) as folio:
         suite = evals_mod.build(folio)

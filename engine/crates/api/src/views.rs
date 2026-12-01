@@ -144,6 +144,11 @@ pub enum CorpusState {
     MissingRequirement {
         requirement: String,
     },
+    /// Refused: a required part is absent (a table, a column, the format version). `part`
+    /// names it, e.g. `chunks_fts` or `chunks.page`.
+    Incomplete {
+        part: String,
+    },
 }
 
 /// Which words the interface speaks. The person's choice, kept in the home, so the app and

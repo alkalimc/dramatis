@@ -7,9 +7,11 @@
 // (scene lines in `(...)` instead of `*...*`). Sending a message that contains the word
 // `fail` ends the turn in a rate-limit failure instead of a reply. First-run switches:
 // `nosave=1` (no save open: the picker), `saves=0` (and none exist), `missing=NAME` (the
-// last used save is gone), `corpus=missing` (no corpus yet; a path with `newer` in it is
+// last used save is gone), `corpus=incomplete` (a required part is absent), `corpus=missing` (no corpus yet; a path with `newer` in it is
 // from a newer format, one not ending in `.folio` is not a corpus), `dialog=1` (a file
-// dialog exists). Update check: `update=1` (a newer release was already found), `update=fail`
+// dialog exists). `corpus=minimal`: a corpus of only the required parts (no people, no pictures, no credits, no pack
+// version, no wording of its own): the roster and the waiting panel are empty and only the host can be reached.
+// Update check: `update=1` (a newer release was already found), `update=fail`
 // (the check cannot reach GitHub); "Check now" finds a newer release otherwise.
 //
 // `ui/wording.local.json` (git-ignored; exported by the forge) supplies a corpus's wording
@@ -591,7 +593,7 @@ export function createMock(params: URLSearchParams, opts: MockOptions = {}): { c
     appStatus: () =>
       ok<AppStatus>({
         form: library ? "library" : "full",
-        corpus: corpusLoaded ? { state: "loaded", name: "demo" } : { state: "missing" },
+        corpus: params.get("corpus") === "incomplete" ? { state: "incomplete", part: "chunks_fts" } : corpusLoaded ? { state: "loaded", name: "demo" } : { state: "missing" },
         needs_setup: settings.user_name === null && !introduced,
         locked,
         changed_elsewhere: changedElsewhere,
@@ -627,6 +629,7 @@ export function createMock(params: URLSearchParams, opts: MockOptions = {}): { c
       const p = path.trim().replace(/^["']|["']$/g, "");
       if (!p || p.includes("missing")) return fail({ code: "not_found" });
       if (p.includes("newer")) return fail({ code: "invalid", field: "corpus_version" });
+      if (p.includes("incomplete")) return fail({ code: "invalid", field: "corpus_incomplete" });
       if (!p.endsWith(".folio")) return fail({ code: "invalid", field: "corpus" });
       corpusLoaded = true;
       return ok(null);
@@ -1366,6 +1369,22 @@ export function createMock(params: URLSearchParams, opts: MockOptions = {}): { c
       setTimeout(() => bus.worldChanged.emit({ changes }));
     }
     return ok(null);
+  }
+
+  // A corpus of only the required parts has units and nothing else: nobody to list, wait for
+  // or suggest, no credits or pack release to show, and only the host's channel.
+  if (params.get("corpus") === "minimal") {
+    const nobody = <T,>(value: T) => () => ok(value);
+    Object.assign(commands, {
+      roster: nobody<Roster>({ total: 0, enabled: 0, groups: [] }),
+      digest: nobody({ items: [] }),
+      presence: nobody({ items: [] }),
+      coldstart: nobody([]),
+      findPeople: nobody([]),
+      personPage: () => fail({ code: "not_found" }),
+      channels: () => ok([...channels.values()].filter((c) => c.kind === "host").map(summaryOf)),
+      appInfo: () => ok({ ...info, corpus_credits: null, corpus_version: null }),
+    } satisfies Partial<Commands>);
   }
 
   return { commands, events: bus };

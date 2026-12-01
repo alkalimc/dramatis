@@ -38,6 +38,7 @@ activity.birthday
 activity.came_by
 activity.messaged
 activity.plan_due
+app.corpus.incomplete
 app.corpus.requirement
 app.corpus.unsupported
 app.crash
@@ -586,6 +587,7 @@ error.exists
 error.invalid
 error.invalid.base_url
 error.invalid.corpus
+error.invalid.corpus_incomplete
 error.invalid.corpus_requirement
 error.invalid.corpus_version
 error.invalid.home

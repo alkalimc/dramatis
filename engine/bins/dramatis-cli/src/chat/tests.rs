@@ -230,7 +230,16 @@ async fn rig_setup(
     recorded: Option<&str>,
     endpoints: bool,
 ) -> Rig {
-    let folio = corpus(wording, host);
+    rig_over(corpus(wording, host), with_save, recorded, endpoints).await
+}
+
+/// The same over a corpus of the caller's.
+async fn rig_over(
+    folio: TempFolio,
+    with_save: bool,
+    recorded: Option<&str>,
+    endpoints: bool,
+) -> Rig {
     let home = TempHome::new();
     if endpoints {
         std::fs::write(
@@ -449,7 +458,8 @@ async fn search_runs_retrieval_as_the_current_speaker_without_a_model_call() {
     assert!(r.run("/memories ann").await.contains("no memories"));
     let group = r.run("/group ann bo").await;
     assert!(group.contains("has no persona"), "{group}");
-    assert!(r.run("/host").await.contains("no host"));
+    // A corpus without a host layer still has the neutral host.
+    assert!(!r.run("/host").await.contains("no host"));
 }
 
 fn host_called(action: api::views::ToolAction) -> api::port::Event {
@@ -2225,4 +2235,50 @@ async fn the_update_question_is_asked_once_and_only_a_yes_turns_it_on() {
     super::setup::update_check(&e2, &n2, &mut yes).await;
     assert!(oh.auto_update_check());
     assert!(yes.said[0].contains("downloads nothing"), "{:?}", yes.said);
+}
+
+/// A corpus with only the required parts: units and their lexical index.
+fn bare_corpus() -> TempFolio {
+    let mut b = Builder::minimal();
+    for (id, page, text) in [
+        ("m1", "Harbour", "The lantern burns at the harbour"),
+        ("m2", "Cape", "Boats return before the tide"),
+    ] {
+        b.unit(UnitSpec {
+            id,
+            template: "note",
+            page,
+            text,
+            ..UnitSpec::default()
+        });
+    }
+    b.finish()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_corpus_of_only_the_required_parts_chats_with_the_host_and_lists_nobody() {
+    let mut r = rig_over(bare_corpus(), true, None, true).await;
+    let listed = r.run("/list").await;
+    assert!(!listed.to_lowercase().contains("error"), "{listed}");
+    assert!(r.run("/talk ann").await.contains("ann"));
+    let found = r.run("/search lantern").await;
+    assert!(found.contains("Harbour"), "{found}");
+    assert!(r.run("/who lantern").await.len() < 400);
+    for line in [
+        "/find lantern",
+        "/birthday",
+        "/waiting",
+        "/clock",
+        "/about",
+        "/help",
+    ] {
+        let out = r.run(line).await;
+        assert!(!out.contains("panicked"), "{line}: {out}");
+    }
+
+    let hosted = r.run("/host").await;
+    assert!(!hosted.contains("no host"), "{hosted}");
+    r.script.0.lock().unwrap().push_back(Reply::Say("Welcome."));
+    let said = r.run("hello").await;
+    assert!(said.contains("Welcome."), "{said}");
 }

@@ -41,6 +41,16 @@ CREATE TABLE template_stats (template TEXT PRIMARY KEY, count INTEGER NOT NULL,
 CREATE TABLE manifest (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 ";
 
+/// The least a corpus can be: the manifest with its format version, the unit table with
+/// its five required columns, and the lexical index. Nothing else is created.
+pub const MINIMAL_SCHEMA: &str = "
+CREATE TABLE chunks (id TEXT PRIMARY KEY, ord INTEGER NOT NULL, template TEXT NOT NULL,
+    page TEXT NOT NULL, text TEXT NOT NULL);
+CREATE UNIQUE INDEX idx_chunks_ord ON chunks(ord);
+CREATE VIRTUAL TABLE chunks_fts USING fts5(tokens, content='');
+CREATE TABLE manifest (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+";
+
 /// One unit to write. `span_of` defaults to the page and `span_from..=span_to` to the
 /// unit's ordinal, so consecutive units of one page are neighbours.
 #[derive(Debug, Clone, Default)]
@@ -76,6 +86,7 @@ pub struct Builder {
     file: TempFolio,
     next_ord: i64,
     units: usize,
+    minimal: bool,
 }
 
 fn tokens(text: &str) -> String {
@@ -89,6 +100,22 @@ impl Builder {
     /// A fresh corpus with a format-2 manifest that declares `neighbor_expand` and the
     /// `char-bigram` segmenter.
     pub fn new() -> Self {
+        Self::with_schema(SCHEMA, false)
+    }
+
+    /// A corpus with only the required parts ([`MINIMAL_SCHEMA`]) and a manifest holding
+    /// only `format_version`. Attribution and every other table are absent, so `persons`
+    /// given to [`Builder::unit`] are ignored.
+    pub fn minimal() -> Self {
+        let builder = Self::with_schema(MINIMAL_SCHEMA, true);
+        builder
+            .conn
+            .execute("DELETE FROM manifest WHERE key <> 'format_version'", [])
+            .expect("trim manifest");
+        builder
+    }
+
+    fn with_schema(schema: &str, minimal: bool) -> Self {
         static SEQ: AtomicUsize = AtomicUsize::new(0);
         let path = std::env::temp_dir().join(format!(
             "folio-fixture-{}-{}.folio",
@@ -97,12 +124,13 @@ impl Builder {
         ));
         let _ = std::fs::remove_file(&path);
         let conn = Connection::open(&path).expect("create fixture file");
-        conn.execute_batch(SCHEMA).expect("fixture schema");
+        conn.execute_batch(schema).expect("fixture schema");
         let builder = Self {
             conn,
             file: TempFolio { path },
             next_ord: 0,
             units: 0,
+            minimal,
         };
         builder
             .manifest("format_version", "2")
@@ -131,6 +159,22 @@ impl Builder {
     pub fn unit(&mut self, spec: UnitSpec<'_>) -> i64 {
         let ord = self.next_ord;
         self.next_ord += 1;
+        if self.minimal {
+            self.conn
+                .execute(
+                    "INSERT INTO chunks VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![spec.id, ord, spec.template, spec.page, spec.text],
+                )
+                .expect("chunk row");
+            self.conn
+                .execute(
+                    "INSERT INTO chunks_fts(rowid, tokens) VALUES (?1, ?2)",
+                    params![ord, tokens(spec.text)],
+                )
+                .expect("fts row");
+            self.units += 1;
+            return ord;
+        }
         let (span_of, from, to) = spec.span.unwrap_or((spec.page, ord, ord));
         let embed = if spec.header.is_empty() {
             spec.text.to_string()
@@ -224,7 +268,11 @@ impl Builder {
     /// Close the file, recording the unit count, and hand back its guard.
     pub fn finish(self) -> TempFolio {
         let units = self.units.to_string();
-        let this = self.manifest("chunk_count", &units);
+        let this = if self.minimal {
+            self
+        } else {
+            self.manifest("chunk_count", &units)
+        };
         this.conn.close().expect("close fixture");
         this.file
     }

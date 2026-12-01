@@ -386,10 +386,17 @@ fn inspect(path: &Path) -> Result<()> {
     let manifest = folio.manifest();
 
     println!("corpus     {}", path.display());
-    println!("pack       {} v{}", manifest.pack, manifest.pack_version);
+    match (manifest.pack.as_str(), manifest.pack_version.as_str()) {
+        ("", _) => println!("pack       (unnamed)"),
+        (name, "") => println!("pack       {name}"),
+        (name, version) => println!("pack       {name} v{version}"),
+    }
     println!("format     {}", manifest.format_version);
     println!("parser     v{}", manifest.parser_version);
-    println!("segmenter  {}", manifest.segmenter);
+    match manifest.segmenter.as_str() {
+        "" => println!("segmenter  (none declared; bigram)"),
+        spec => println!("segmenter  {spec}"),
+    }
     println!("units      {}", manifest.unit_count);
     println!("people     {}", folio.person_count()?);
     println!("fingerprint {}", manifest.build_fingerprint);
@@ -410,7 +417,18 @@ fn inspect(path: &Path) -> Result<()> {
     }
 
     println!("\nunits by template");
-    for stats in folio.template_stats()? {
+    let stats = folio.template_stats()?;
+    if stats.is_empty() {
+        // The corpus carries no size statistics: count what is there.
+        let mut stmt = folio.conn().prepare(
+            "SELECT template, COUNT(*) FROM chunks GROUP BY template ORDER BY 2 DESC, 1",
+        )?;
+        for row in stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))? {
+            let (template, count) = row?;
+            println!("  {template:<10} {count:>7}");
+        }
+    }
+    for stats in stats {
         println!(
             "  {:<10} {:>7}  chars p50 {:>4}  p95 {:>4}  max {:>5}",
             stats.template, stats.count, stats.embed_p50, stats.embed_p95, stats.embed_max

@@ -170,3 +170,39 @@ fn toy_folio_honours_the_contract() -> anyhow::Result<()> {
     assert!((0.0..=1.0).contains(&person.persona_confidence));
     Ok(())
 }
+
+/// The forge-built toy corpus with every optional part removed still opens and reads: only
+/// the manifest's format version, the units and their lexical index remain.
+#[test]
+fn toy_folio_stripped_to_the_required_parts_still_reads() -> anyhow::Result<()> {
+    let Some(path) = contract_folio() else {
+        return Ok(());
+    };
+    let copy = std::env::temp_dir().join(format!("toy-stripped-{}.folio", std::process::id()));
+    std::fs::copy(&path, &copy)?;
+    {
+        let conn = rusqlite::Connection::open(&copy)?;
+        conn.execute_batch(
+            "DROP TABLE persons; DROP TABLE unit_persons; DROP TABLE cooccur;
+             DROP TABLE knowledge_scope; DROP TABLE topic_terms; DROP TABLE aliases;
+             DROP TABLE prompts; DROP TABLE template_stats;
+             ALTER TABLE chunks DROP COLUMN revid; ALTER TABLE chunks DROP COLUMN title;
+             ALTER TABLE chunks DROP COLUMN header; ALTER TABLE chunks DROP COLUMN chars;
+             DELETE FROM manifest WHERE key NOT IN ('format_version', 'requires', 'segmenter');",
+        )?;
+    }
+    let folio = Folio::open(&copy)?;
+    assert!(folio.persons()?.is_empty() && folio.resolve_alias("Alice (Winter)")?.is_empty());
+    let ord: i64 = folio.conn().query_row(
+        "SELECT rowid FROM chunks_fts WHERE chunks_fts MATCH ?1",
+        [KNOWN_TERM],
+        |row| row.get(0),
+    )?;
+    let [hit] = &folio.units_by_ord(&[ord])?[..] else {
+        panic!("one unit expected for ordinal {ord}");
+    };
+    assert!(hit.text.contains(KNOWN_TERM) && hit.revid.is_none() && hit.header.is_empty());
+    assert_eq!(folio.neighbours(hit, 1, 1)?.len(), 2);
+    let _ = std::fs::remove_file(&copy);
+    Ok(())
+}

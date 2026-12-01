@@ -316,17 +316,70 @@ Query-side segmentation must match the build side: the folio records the segment
 installed and the bigram fallback otherwise. A toy unit has the header
 `[scene] Chapter One · Chapter 1 · Alice, Bob` and the dialogue lines as its text.
 
-The app opens the folio with `Folio::open`, which refuses an unknown `format_version` or
-unmet requirement with a message to update the app. A pack does not write any of this by
+The app opens the folio with `Folio::open`, which refuses an unknown `format_version`, an
+unmet requirement or a missing required part (see "Required and optional") with a message
+naming it. A pack does not write any of this by
 hand; it is the output of `build`.
+
+## Required and optional
+
+A corpus need not use every table, column or key the reference pack writes. The app opens
+a folio that has only what its core features need, and every optional part that is absent
+switches off the feature it feeds, quietly. A pack for other material can start small and
+add parts as it needs them. Only the parts in the first table are required; without one the
+app refuses the file and names what is missing (the status screen, `dramatis-cli inspect`,
+and the "Open your corpus" prompt all say which).
+
+**Required**
+
+| Part | Why |
+| --- | --- |
+| `manifest` table with `format_version` = 2 | The app refuses any other version. |
+| `requires` entries, if any are written | Each must be a capability this build implements (today `neighbor_expand`). The key itself is optional. |
+| `chunks` table with `id`, `ord`, `template`, `page`, `text` | The retrieval units. `ord` is the unit's ordinal and the key into the index. |
+| `chunks_fts` table | The lexical (BM25) index; its rowid is the unit's `ord`. Tokens must come from the segmenter the manifest names. |
+
+**Optional, with what the app does without it**
+
+| Part | Without it |
+| --- | --- |
+| `chunks.revid`, `title`, `header`, `chars`, `span_of`, `span_from`, `span_to` | No revision in a citation, no unit title or header line, size taken as the text length, no widening of a hit with its neighbours. |
+| `persons` table (only `person_id` is needed) | An empty roster: no people to list, wait for or suggest. Search, the library and the host still work. |
+| `persons.display`, `primary_page`, `forms`, `facets`, `material`, `persona_confidence`, `birthday` | The id is the name and the page. No alternate forms, no pronoun or roster attributes, no ordering by persona confidence, no birthdays (the birthday tool and the waiting-panel birthday entry find nobody). |
+| `unit_persons` | Units belong to nobody: a search cannot be narrowed to a person, `find_people` finds nobody, no profile summary. |
+| `prompts`: persona `system` slot | A person is listed but cannot be spoken to (library only). Slots `tone`, `capability` and `lines` refine a persona and are each optional. |
+| `prompts`: host `in_world` and `meta` | The host is the app's built-in neutral host, using the harness wording. |
+| `prompts`: host `coldstart` | No first-run suggestions. |
+| `aliases` | A name typed in a query is not resolved to a person or page. |
+| `cooccur` | No "often seen with" list on a person page. |
+| `knowledge_scope`, `topic_terms` | A person's search is not weighted toward their own first-hand material. |
+| `template_stats` | `inspect` counts units by template itself. |
+| `pack`, `pack_version` | The file name stands for the pack name; no pack version is shown. |
+| `segmenter`, `stopwords`, `parser_version` | `char-bigram`, no stopwords, version 0. A corpus whose index used another tokenizer must name it, or lexical matching degrades. |
+| `chunk_count`, `chunks_by_template`, `build_fingerprint`, `source_revid_max` | The count is taken from the table; the others read as empty. |
+| `template_shapes` | A template is its own shape: no profile-based person summary. |
+| `wording` | The English defaults in the app (UI, terminal, harness, tool descriptions). The host is named `Host`, the user `you`. Set `host.name` and the other in-world names first. |
+| `scene_marker`, `user_placeholder`, `clock.year_offset` | `*` and `*` around an action line, no placeholder in stored text, in-world year equals the real year. |
+| `credits` | Nothing on the About page. |
+| `source_url_pattern`, `revision_url_pattern` | A citation carries no link. |
+| `avatar_url_pattern`, `player_avatar_url`, `host_avatar_url` | Initials instead of pictures. |
+| `voice` and read-aloud settings | These come from the user's endpoints, not the corpus. |
+
+A key present with a value of the wrong shape (a string where a list is expected) reads as
+absent rather than refusing the file. `format_version` and `requires` stay strict.
+
+`forge build` prints the optional parts the folio it just wrote does not carry, so a pack
+author sees what is switched off. The app has no dense (vector) index; every search is
+lexical.
 
 ## Personas
 
-A person can be spoken to only if the corpus holds all three persona slots for them:
-`system`, `tone` and `capability` (`engine/crates/agent/src/persona.rs`, `PERSONA_SLOTS` in
-`engine/crates/api/src/corpus.rs`). A roster person without them is treated like a disabled
-person. The host needs an `in_world` layer, and a `meta` layer for talk about the
-simulation itself. The optional `lines` slot holds a person's own lines, one per line, as
+A person can be spoken to only if the corpus holds a `system` persona slot for them
+(`engine/crates/agent/src/persona.rs`, `PERSONA_SLOTS` in `engine/crates/api/src/corpus.rs`).
+The `tone`, `capability` and `lines` slots refine it and may be absent; the forge writes all
+three. A roster person without a `system` slot is treated like a disabled person. The host
+has a built-in neutral persona; an `in_world` layer gives it the corpus's own voice, and a
+`meta` layer covers talk about the simulation itself. The optional `lines` slot holds a person's own lines, one per line, as
 tone references; `forge persona` picks them from the material.
 
 | Slot | Content | Limit (defaults, `persona.*` in `params.toml`) |
@@ -382,8 +435,8 @@ the reason recorded; the corrected text still goes through the gates.
 ### Hand-written personas
 
 The app also reads `$DRAMATIS_HOME/prompts/<subject>.yaml`, a map of slot to body, and
-counts those slots as present (`system`, `tone`, `capability`, one rule per line in
-`tone`). This is a local override that wins over the folio; it is not part of a
+counts those slots as present (`system`, and optionally `tone`, `capability`, one rule per
+line in `tone`). This is a local override that wins over the folio; it is not part of a
 distributed corpus. This path was read from the code, not run. To ship hand-written
 personas in a folio, use `Correction` fields (applied over a generated reply); there is no
 separate import command.

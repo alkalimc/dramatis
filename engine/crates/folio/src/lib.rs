@@ -19,6 +19,7 @@ pub mod error;
 #[cfg(feature = "fixture")]
 pub mod fixture;
 pub mod manifest;
+pub mod shape;
 pub mod unit;
 
 use std::collections::{BTreeMap, HashMap};
@@ -71,7 +72,13 @@ impl Folio {
         // Generous page cache: the lexical path touches the FTS index repeatedly and this
         // is the cheapest latency win available. Negative means KiB.
         conn.pragma_update(None, "cache_size", -32_000)?;
-        let manifest = Manifest::load(&conn)?;
+        let mut manifest = Manifest::load(&conn)?;
+        shape::conform(&conn)?;
+        if manifest.unit_count == 0 {
+            // A corpus that does not record its size is counted.
+            let count: i64 = conn.query_row("SELECT COUNT(*) FROM chunks", [], |r| r.get(0))?;
+            manifest.unit_count = count as usize;
+        }
         Ok(Self {
             conn,
             manifest,

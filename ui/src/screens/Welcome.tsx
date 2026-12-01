@@ -73,7 +73,14 @@ export function CorpusSetup({ corpus }: { corpus: CorpusState }) {
     }
   };
 
-  const problem = corpus.state === "unsupported_version" ? t("app.corpus.unsupported", { version: corpus.format_version }) : corpus.state === "missing_requirement" ? t("app.corpus.requirement", { requirement: corpus.requirement }) : null;
+  const problem =
+    corpus.state === "unsupported_version"
+      ? t("app.corpus.unsupported", { version: corpus.format_version })
+      : corpus.state === "missing_requirement"
+        ? t("app.corpus.requirement", { requirement: corpus.requirement })
+        : corpus.state === "incomplete"
+          ? t("app.corpus.incomplete", { part: corpus.part })
+          : null;
 
   return (
     <main className="first-open setup">

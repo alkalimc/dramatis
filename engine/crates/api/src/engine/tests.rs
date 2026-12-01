@@ -122,7 +122,7 @@ fn fixture() -> TempFolio {
     });
     persona(&b, "amy", &ALL);
     persona(&b, "kal", &ALL);
-    persona(&b, "zed", &["system"]);
+    persona(&b, "zed", &["tone", "capability"]);
     b.conn()
         .execute(
             "INSERT INTO prompts(subject, slot, body) VALUES ('host', 'coldstart', ?1)",
@@ -283,7 +283,10 @@ fn rig_with(net: Arc<dyn NetPort>) -> Rig {
 }
 
 fn rig_full(net: Arc<dyn NetPort>, params: &str) -> Rig {
-    let folio = fixture();
+    rig_over(fixture(), net, params)
+}
+
+fn rig_over(folio: TempFolio, net: Arc<dyn NetPort>, params: &str) -> Rig {
     let home = temp_home();
     home.create().unwrap();
     // A home with a save to open, as a first run leaves it after the user picks one.
@@ -2836,6 +2839,18 @@ async fn choosing_a_corpus_checks_it_remembers_it_and_asks_for_a_reopen() {
             field: "corpus_version".into()
         })
     );
+    let headless = Builder::minimal();
+    headless
+        .conn()
+        .execute_batch("DROP TABLE chunks_fts")
+        .unwrap();
+    let headless = headless.finish();
+    assert_eq!(
+        e.set_corpus(headless.path().display().to_string()).await,
+        Err(ApiError::Invalid {
+            field: "corpus_incomplete".into()
+        })
+    );
     assert_eq!(reopened.load(Ordering::Relaxed), 0);
     assert_eq!(home.chosen_corpus(), None);
 
@@ -3965,4 +3980,91 @@ async fn moving_the_home_copies_or_starts_empty_keeps_the_old_one_and_asks_for_a
         Err(ApiError::NotImplemented)
     );
     std::fs::remove_dir_all(&base).unwrap();
+}
+
+/// Only what a corpus must have: units and their lexical index.
+fn minimal_fixture() -> TempFolio {
+    let mut b = Builder::minimal();
+    for (id, page, text) in [
+        ("m1", "Harbour", "The lantern burns at the harbour"),
+        ("m2", "Harbour", "Boats return before the tide"),
+        ("m3", "Cape", "A quiet lantern on the cape"),
+    ] {
+        b.unit(UnitSpec {
+            id,
+            template: "note",
+            page,
+            text,
+            ..UnitSpec::default()
+        });
+    }
+    b.finish()
+}
+
+#[tokio::test]
+async fn a_corpus_of_only_the_required_parts_runs_every_screen() {
+    let r = rig_over(minimal_fixture(), Arc::new(Offline), "");
+    let e = &r.engine;
+    let status = e.app_status().await.unwrap();
+    assert!(
+        matches!(status.corpus, CorpusState::Loaded { .. }),
+        "{:?}",
+        status.corpus
+    );
+
+    // No roster, nobody waiting, no first-run picks, no pictures, no credits.
+    assert!(
+        e.roster()
+            .await
+            .unwrap()
+            .groups
+            .iter()
+            .all(|g| g.rows.is_empty())
+    );
+    assert!(e.digest().await.unwrap().items.is_empty());
+    assert!(e.coldstart().await.unwrap().is_empty());
+    assert_eq!(e.host_avatar().await.unwrap(), None);
+    assert_eq!(e.user_avatar().await.unwrap(), None);
+    let info = e.app_info().await.unwrap();
+    assert!(info.corpus_credits.is_none() && info.corpus_version.is_none());
+    assert_eq!(e.tts_voices().await.unwrap(), Vec::<String>::new());
+    assert!(e.wording().await.unwrap().entries.is_empty());
+    e.clock().await.unwrap();
+
+    // The library reads and searches without anyone to speak.
+    assert_eq!(e.corpus_templates().await.unwrap(), ["note"]);
+    let found = e
+        .search_corpus("lantern".into(), vec![], vec![])
+        .await
+        .unwrap();
+    assert_eq!(found.hits.len(), 2, "{found:?}");
+    let cited = e
+        .resolve_citation(found.hits[0].citation.clone())
+        .await
+        .unwrap();
+    assert!(cited.passage.is_some());
+    let unit = e.read_unit("m1".into(), 1).await.unwrap();
+    assert_eq!(unit.unit.citation.chunk_id, "m1");
+    assert!(e.find_people("lantern".into()).await.unwrap().is_empty());
+
+    // The host's channel opens without any host prompt in the corpus.
+    e.host_channel().await.unwrap();
+    assert!(e.open_direct(id("nobody")).await.is_err());
+}
+
+#[tokio::test]
+async fn a_corpus_missing_a_required_part_is_refused_naming_it() {
+    let home = temp_home();
+    home.create().unwrap();
+    drop(world::World::open(home.save_path("default")).unwrap());
+    let b = Builder::minimal();
+    b.conn().execute_batch("DROP TABLE chunks_fts").unwrap();
+    let file = b.finish();
+    let e = Engine::open(home, Some(file.path().to_path_buf()), Ports::default()).unwrap();
+    assert_eq!(
+        e.app_status().await.unwrap().corpus,
+        CorpusState::Incomplete {
+            part: "chunks_fts".into()
+        }
+    );
 }

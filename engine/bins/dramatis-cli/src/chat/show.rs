@@ -150,12 +150,10 @@ impl Names {
         self.word("host.name", "the host")
     }
 
-    /// Whether the corpus gives the host a persona to talk to.
+    /// Whether there is a host to talk to: any open corpus has one. Its `in_world` layer is
+    /// optional; without it the host speaks as the neutral built-in host.
     pub fn has_host(&self) -> bool {
-        self.corpus
-            .as_ref()
-            .and_then(|c| c.prompt("host", "in_world").ok().flatten())
-            .is_some_and(|body| !body.trim().is_empty())
+        self.corpus.is_some()
     }
 
     pub fn person(&self, id: &str) -> String {

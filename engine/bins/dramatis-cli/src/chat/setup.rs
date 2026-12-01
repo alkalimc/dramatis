@@ -62,6 +62,9 @@ fn corpus_problem(e: &ApiError) -> &'static str {
         ApiError::Invalid { field } if field == "corpus_requirement" => {
             "that corpus needs a feature this version does not have"
         }
+        ApiError::Invalid { field } if field == "corpus_incomplete" => {
+            "that corpus lacks a required part (the unit table, its lexical index or the format version)"
+        }
         _ => "that file is not a corpus this program can read",
     }
 }
