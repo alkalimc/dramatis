@@ -294,6 +294,23 @@ def test_placeholders_and_unresolved_labels_are_nobodys(tmp_path, pack):
     assert list(sp.conflicts) == [("s1", "Bob")]
 
 
+def test_a_label_the_pack_pins_names_its_person_and_becomes_an_alias(tmp_path, pack):
+    from dramatis_forge.speakers import Speakers
+    # A person speaking under another's name with a question mark, too few portraits to tell.
+    policy = replace(pack.chunking, speaker_persons={"Bob?": "Ann"})
+    p = replace(pack, chunking=policy)
+    rows = [{"speaker": s, "portrait": None} for s in ("Bob?", "Bob", "Ann")]
+    with Archive(tmp_path / "t.archive") as a:
+        a.write_identity({"Ann": [("Ann", "canonical", 0)]})
+        a.commit()
+        sp = Speakers(a, p, Params().speaker)
+        got = sp.scene_owners("s1", rows)
+        aliases = sp.speaker_aliases()
+    # the pinned label is the person; the bare name stays nobody's, a page title stands
+    assert got == {"Bob?": "Ann", "Bob": None, "Ann": "Ann"}
+    assert ("Bob?", "Ann") in aliases
+
+
 def test_a_real_name_segment_names_its_only_person(tmp_path, pack):
     from dramatis_forge.records import Alias
     from dramatis_forge.speakers import Speakers

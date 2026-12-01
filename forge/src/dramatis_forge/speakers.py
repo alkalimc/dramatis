@@ -85,10 +85,15 @@ class Speakers:
     segment_person: dict[str, tuple[str, int]] = field(init=False, default_factory=dict)
     segment_shared: dict[str, tuple[list[str], int]] = field(init=False, default_factory=dict)
     conflicts: dict[tuple[str, str], Conflict] = field(init=False, default_factory=dict)
+    #: label -> person, pinned by the pack (`ChunkPolicy.speaker_persons`).
+    fixed: dict[str, str] = field(init=False, default_factory=dict)
 
     def __post_init__(self) -> None:
         self.person_of = self.archive.person_of()
         self.generic = frozenset(self.pack.chunking.generic_speakers)
+        # Pinned by the pack; a page title is resolved to its person.
+        self.fixed = {label: self.person_of.get(page, page)
+                      for label, page in self.pack.chunking.speaker_persons.items()}
         self._portraits()
         self._script_keys()
         self._aliases()
@@ -214,6 +219,8 @@ class Speakers:
             return self.person_of[label]
         if label in self.generic:
             return None
+        if label in self.fixed:
+            return self.fixed[label]
         return self.alias_person.get(label) or self.label_person.get(label)
 
     def scene_owners(self, scene: str, rows: list) -> dict[str, str | None]:
@@ -256,8 +263,10 @@ class Speakers:
         return dict(out)
 
     def speaker_aliases(self) -> list[tuple[str, str]]:
-        """(label, person) for labels settled by portrait and not already an alias."""
-        return sorted((label, person) for label, person in self.label_person.items()
+        """(label, person) for labels settled by portrait or pinned by the pack, and not
+        already an alias."""
+        settled = {**self.label_person, **self.fixed}
+        return sorted((label, person) for label, person in settled.items()
                       if self.alias_person.get(label) != person)
 
 

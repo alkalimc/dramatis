@@ -583,6 +583,11 @@ class ChunkPolicy:
     #: Speaker labels that stand for someone not named yet. They belong to nobody: the
     #: same label is a different person each time, and a portrait only shows who was on screen.
     generic_speakers: tuple[str, ...] = ()
+    #: Speaker label -> page title of the person it stands for, settled by reading the
+    #: story where the site gives no name and the portraits are too few to tell (a person
+    #: who wakes in another's body and speaks under that name with a question mark). Wins
+    #: over every inferred table; a page-title label still wins over it.
+    speaker_persons: Mapping[str, str] = field(default_factory=dict)
     #: Regex over a scene id with a named group `owner` for scenes that belong to one
     #: person (a record of their own); the owner missing from their own scene is a failure
     #: of attribution, not a fact about the story. Empty disables the check.
