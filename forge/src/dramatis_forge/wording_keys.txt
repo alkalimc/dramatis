@@ -572,7 +572,6 @@ endpoints.test.network
 endpoints.test.of
 endpoints.test.ok
 endpoints.test.ok.empty
-endpoints.title
 endpoints.wire.chat
 endpoints.wire.chat.hint
 endpoints.wire.messages

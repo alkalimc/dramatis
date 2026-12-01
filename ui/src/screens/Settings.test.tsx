@@ -30,7 +30,7 @@ test("settings is a card with a list of sections; each opens its page and back r
   await user.click(within(card).getByRole("button", { name: /^Quota and intensity/ }));
   const quota = within(card).getByRole("region", { name: "Quota and intensity" });
   // The intensity is the one control here; there is no count of daily happenings.
-  expect(within(quota).getByRole("group", { name: "Intensity" })).toBeDefined();
+  expect(within(quota).getByRole("radiogroup", { name: "Intensity" })).toBeDefined();
   expect(within(quota).queryByLabelText("Happenings on board")).toBeNull();
   await user.click(within(card).getByRole("button", { name: "Back" }));
   expect(within(card).getByRole("button", { name: /^Saves/ })).toBeDefined();

@@ -614,7 +614,6 @@ export const en = {
   "you.preview": "They will call you {title}.",
 
   // ---- endpoints ----
-  "endpoints.title": "Endpoints",
   "endpoints.list": "Saved endpoints",
   "endpoints.add": "Add endpoint",
   "endpoints.empty": "No endpoints yet. Add one to let the {people} here talk.",
