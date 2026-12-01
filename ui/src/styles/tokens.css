@@ -11,6 +11,8 @@
   --raised: #2d3439;
   --field: #363e44;
   --line: #14171a;
+  /* the band between settings sections: a shade lighter than the panel, as in a desktop messenger */
+  --band: #2d363e;
   --hover: rgb(255 255 255 / 0.06);
   --edge: rgb(255 255 255 / 0.2);
   --scroll: rgb(255 255 255 / 0.22);
@@ -142,6 +144,7 @@
   --raised: #eef2f5;
   --field: #f2f5f7;
   --line: #d3dce2;
+  --band: #edf1f4;
   --hover: rgb(20 30 40 / 0.06);
   --edge: rgb(20 30 40 / 0.3);
   --scroll: rgb(20 30 40 / 0.28);
