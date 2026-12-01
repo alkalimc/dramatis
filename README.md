@@ -22,7 +22,7 @@ ui/       TypeScript    React 19 + Vite, talks only to the engine's `api` comman
 - Python 3.13 with [uv](https://docs.astral.sh/uv/) (`forge/`). `make install` installs the `.[zh,tokens]` extras; `.[zh]` adds jieba word segmentation for CJK text.
 - Perl and make, to build the vendored OpenSSL under the SQLCipher dependency.
 - A pack and a built `.folio` corpus. This repository ships neither; see [Writing a pack](#writing-a-pack).
-- The desktop app and the signing steps below are macOS-only for now. The forge and the terminal client do not depend on the platform.
+- The desktop app runs on macOS 13+ (Apple Silicon) and Windows 10 or 11 (x64, with WebView2). The signing steps below are for macOS. The forge and the terminal client do not depend on the platform.
 
 ## Install
 
@@ -296,7 +296,7 @@ needed to honour them.
 
 ## Desktop app
 
-macOS 13+ on Apple Silicon only, for now. Node and pnpm as in [Requirements](#requirements).
+macOS 13+ on Apple Silicon, or Windows 10 or 11 on x64 with the WebView2 runtime. Node and pnpm as in [Requirements](#requirements). On Windows, `pnpm tauri build --bundles nsis` makes the installer.
 
 ```sh
 cd ui && pnpm i                              # once
