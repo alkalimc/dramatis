@@ -3979,6 +3979,8 @@ async fn moving_the_home_copies_or_starts_empty_keeps_the_old_one_and_asks_for_a
         fixed.choose_home_folder().await,
         Err(ApiError::NotImplemented)
     );
+    // Windows will not remove a folder while a save in it is open.
+    drop((fixed, e));
     std::fs::remove_dir_all(&base).unwrap();
 }
 

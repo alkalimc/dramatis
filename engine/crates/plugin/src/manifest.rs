@@ -264,7 +264,9 @@ impl Manifest {
             return Ok(PathBuf::from(first));
         }
         let rel = Path::new(first);
+        // `has_root`: on Windows `\x` is not absolute (no drive) but joins to the drive's root.
         if rel.is_absolute()
+            || rel.has_root()
             || rel
                 .components()
                 .any(|c| matches!(c, Component::ParentDir | Component::Prefix(_)))
@@ -337,5 +339,11 @@ type = "integer"
         assert!(m.program(dir).is_err());
         m.command = vec!["/bin/x".into()];
         assert!(m.program(dir).is_err());
+        // On Windows a leading separator is the root of the current drive.
+        #[cfg(windows)]
+        {
+            m.command = vec![r"\Windows\x.exe".into()];
+            assert!(m.program(dir).is_err());
+        }
     }
 }

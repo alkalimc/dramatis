@@ -1395,7 +1395,8 @@ async fn a_save_of_other_versions_shows_the_difference_and_loads_only_on_a_yes()
 async fn the_save_list_shows_versions_and_an_earlier_release_gets_the_command_not_a_load() {
     let mut r = rig().await;
     r.run("/save new old").await;
-    let path = r._home.0.join("saves/old.sqlite");
+    // One component at a time: the path is shown with the platform's separator.
+    let path = r._home.0.join("saves").join("old.sqlite");
     let before = {
         let w = world::World::open(&path).unwrap();
         w.pragma_update(None, "user_version", 7).unwrap();
