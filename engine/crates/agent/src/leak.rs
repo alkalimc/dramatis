@@ -9,7 +9,7 @@ use crate::assemble;
 use crate::text::Wording;
 
 /// Wording keys whose filled text the harness puts in front of a turn.
-const KEYS: [&str; 11] = [
+const KEYS: [&str; 12] = [
     "harness.speaker",
     "harness.interject",
     "harness.chorus",
@@ -18,6 +18,7 @@ const KEYS: [&str; 11] = [
     "harness.context",
     "harness.context.gap",
     "harness.context.days",
+    "harness.recent.at",
     "harness.joined",
     "harness.left",
     "harness.said",

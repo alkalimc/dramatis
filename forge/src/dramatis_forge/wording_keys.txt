@@ -767,6 +767,7 @@ harness.low_match
 harness.memories
 harness.memories.shared
 harness.memory.day
+harness.memory.event
 harness.memory.plan
 harness.memory.plan.done
 harness.next
@@ -795,6 +796,7 @@ harness.read_recent
 harness.read_recent.line
 harness.read_recent.none
 harness.recent
+harness.recent.at
 harness.remembered
 harness.reminder
 harness.reply
@@ -812,6 +814,7 @@ harness.say_mark
 harness.speaker
 harness.suggested
 harness.summary
+harness.summary.span
 harness.talk_offered
 harness.tone.close
 harness.tone.deep

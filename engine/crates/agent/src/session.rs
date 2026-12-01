@@ -246,9 +246,13 @@ impl Agent {
         let ctx = self.ctx(names);
         let c = channel::get(conn, ch)?;
         // Before the corpus lock below: `recent` takes it too.
-        let recent = match tail {
-            Some(t) => self.recent(conn, ch, t.before)?,
-            None => Vec::new(),
+        let (recent, recent_ms): (Vec<(String, String)>, Vec<i64>) = match tail {
+            Some(t) => self
+                .recent(conn, ch, t.before)?
+                .into_iter()
+                .map(|(who, text, at)| ((who, text), at))
+                .unzip(),
+            None => (Vec::new(), Vec::new()),
         };
         if c.is_host_channel() {
             let a = assemble::block_a_host(
@@ -267,6 +271,10 @@ impl Agent {
                     memory_dues: Vec::new(),
                     memory_owner: None,
                     summary: summary.map(|s| s.text.as_str()),
+                    summary_span: tail
+                        .and_then(|t| t.span)
+                        .map(|(from, to)| (self.moment(from), self.moment(to))),
+                    recent_at: recent_ms.iter().map(|&ms| self.stamp(ms)).collect(),
                     recent: &recent,
                     groups: None,
                     host_here: None,
@@ -395,6 +403,10 @@ impl Agent {
                     .collect(),
                 memory_owner: owner,
                 summary: summary.map(|s| s.text.as_str()),
+                summary_span: tail
+                    .and_then(|t| t.span)
+                    .map(|(from, to)| (self.moment(from), self.moment(to))),
+                recent_at: recent_ms.iter().map(|&ms| self.stamp(ms)).collect(),
                 recent: &recent,
                 groups,
                 host_here: (c.kind == ChannelKind::Group).then(|| c.has(&Actor::Host)),
@@ -412,13 +424,13 @@ impl Agent {
         Ok([a, b, c_block])
     }
 
-    /// The last `roll.tail` messages with text before `before`, as `(author, text)`.
+    /// The last `roll.tail` messages with text before `before`, as `(author, text, instant)`.
     fn recent(
         &self,
         conn: &rusqlite::Connection,
         ch: ChannelId,
         before: Option<MessageId>,
-    ) -> Result<Vec<(String, String)>> {
+    ) -> Result<Vec<(String, String, i64)>> {
         let n = self.config.agent.roll.tail;
         let mut out = Vec::new();
         let msgs = message::history(conn, ch, before, n.saturating_mul(4).max(n))?;
@@ -436,7 +448,7 @@ impl Agent {
                     .map(|x| x.display)
                     .unwrap_or_else(|| p.0.clone()),
             };
-            out.push((who, m.text));
+            out.push((who, m.text, m.at));
         }
         out.reverse();
         Ok(out)
@@ -483,7 +495,19 @@ impl Agent {
     /// summary and its last messages stand in for what the log held.
     fn open_without_log(&self, ch: ChannelId, before: Option<MessageId>) -> Result<SegmentId> {
         let summary = log::last_summary(&self.db(), ch)?;
-        self.open_segment(ch, summary.as_ref(), Some(Tail { before }))
+        self.open_segment(ch, summary.as_ref(), Some(Tail { before, span: None }))
+    }
+
+    /// The instants the channel's current segment began and last took an entry, if it has
+    /// one with entries.
+    fn log_span(&self, ch: ChannelId) -> Result<Option<(i64, i64)>> {
+        let conn = self.db();
+        let Some(seg) = log::current(&conn, ch)? else {
+            return Ok(None);
+        };
+        Ok(log::entries(&conn, seg.id)?
+            .last()
+            .map(|e| (seg.opened_at, e.at)))
     }
 
     /// Why the current segment must roll over, if it must.
@@ -585,8 +609,10 @@ impl Agent {
 
     /// Roll a channel over: the wrap-up with a summary on the old segment, then a new one.
     pub(crate) async fn roll(&self, ch: ChannelId, before: Option<MessageId>) -> Result<SegmentId> {
+        // The span is taken before the wrap-up, which adds its own entries to the old log.
+        let span = self.log_span(ch)?;
         let summary = self.run_wrapup(ch, true).await?;
-        self.open_segment(ch, summary.as_ref(), Some(Tail { before }))
+        self.open_segment(ch, summary.as_ref(), Some(Tail { before, span }))
     }
 
     /// A segment's prefix blocks and items, in body order.
@@ -667,6 +693,23 @@ impl Agent {
             .wording
             .get(&format!("weekday.{weekday}"))
             .to_owned()
+    }
+
+    /// An instant as the in-world `(date, weekday, time)`, the way the context line gives
+    /// the present.
+    pub(crate) fn stamp(&self, ms: i64) -> (String, String, String) {
+        let d = world::clock::in_world_date(self.now().at(ms), self.corpus.year_offset);
+        (
+            format!("{:04}-{:02}-{:02}", d.year, d.month, d.day),
+            self.weekday_word(ms),
+            world::clock::local_time(self.now().at(ms)),
+        )
+    }
+
+    /// An instant on one line: date, weekday and time.
+    fn moment(&self, ms: i64) -> String {
+        let (date, weekday, time) = self.stamp(ms);
+        format!("{date} {weekday} {time}")
     }
 
     /// The in-world date and weekday of the day an instant falls in.
@@ -1643,6 +1686,9 @@ fn log_role(role: llm::Role) -> Role {
 pub(crate) struct Tail {
     /// Only messages before this one.
     pub before: Option<MessageId>,
+    /// The first and last instant the carried summary covers, when it was written from the
+    /// old segment just now.
+    pub span: Option<(i64, i64)>,
 }
 
 enum Roll {

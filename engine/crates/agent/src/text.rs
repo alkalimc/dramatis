@@ -195,7 +195,12 @@ const DEFAULTS: &[(&str, &str)] = &[
     ("harness.memories", "{name} remembers:"),
     ("harness.memories.shared", "Everyone here remembers:"),
     ("harness.summary", "Earlier in this conversation: {summary}"),
+    (
+        "harness.summary.span",
+        "Earlier in this conversation ({from} to {to}): {summary}",
+    ),
     ("harness.recent", "The last things said:"),
+    ("harness.recent.at", "[{date} {weekday} {time}]"),
     ("harness.context", "[{date} {weekday} {time}, {part}]"),
     (
         "harness.context.days",
@@ -205,6 +210,7 @@ const DEFAULTS: &[(&str, &str)] = &[
     ("harness.context.holiday.note", "(today is {name}, {note})"),
     ("harness.context.holiday.eve", "(tomorrow is {name})"),
     ("harness.memory.day", " (noted {day})"),
+    ("harness.memory.event", " (happened {day})"),
     ("harness.context.gap", "({user} last spoke {span} ago)"),
     ("span.hours", "{n} hours"),
     ("span.days", "{n} days"),
