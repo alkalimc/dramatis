@@ -667,7 +667,7 @@ button.drawer-item:hover,
    conversation only while the area beside the chat list (.body) is at least DOCK_MIN_REM
    wide, so it never squeezes the conversation below CHAT_MIN_REM; narrower, it is closed
    and opens over the conversation when asked for. Numbers: lib/breakpoints.ts. */
-@container body (max-width: 56rem) {
+@container body (max-width: 68rem) {
   .drawer {
     position: absolute;
     top: 0;

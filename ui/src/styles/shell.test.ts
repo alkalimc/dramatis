@@ -5,7 +5,7 @@ import base from "./base.css?raw";
 import chat from "./chat.css?raw";
 import layout from "./layout.css?raw";
 import panels from "./panels.css?raw";
-import { CHAT_MIN_REM, DOCK_MIN_REM, LIST_FOLDS, PANEL_REM } from "../lib/breakpoints";
+import { CHAT_MIN_REM, DOCK_MIN_REM, LIST_FOLDS, OVERLAY_FULL_REM, PANEL_REM } from "../lib/breakpoints";
 import tokens from "./tokens.css?raw";
 
 /** The declarations of the first rule whose selector list is exactly `selector`. */
@@ -74,6 +74,7 @@ test("shrinking the window closes the right panel first, keeps the conversation,
   expect(tokens).toMatch(new RegExp(`--info-w:\\s*${PANEL_REM}rem`));
   expect(rule(layout, ".body")).toMatch(/container:\s*body\s*\/\s*inline-size/);
   expect(inQuery(layout, `@container body (max-width: ${DOCK_MIN_REM}rem)`, ".drawer")).toMatch(/position:\s*absolute/);
+  expect(inQuery(layout, `@container body (max-width: ${OVERLAY_FULL_REM}rem)`, ".drawer")).toMatch(/width:\s*100%/);
   expect(inQuery(layout, `@media (max-width: ${LIST_FOLDS}px)`, ".chat-list")).toMatch(/width:\s*4\.5rem/);
   // Order: the narrowest window that still docks the panel (rail, widest-folded list is not
   // yet in play, list at its least) is wider than the one where the list folds.
