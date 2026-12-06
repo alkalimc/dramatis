@@ -7,15 +7,14 @@
 #[derive(Debug, Clone)]
 pub struct Unit {
     pub id: String,
-    /// Dense index into the vector store. Also the FTS rowid.
+    /// Zero-based unit ordinal and FTS5 rowid.
     pub ord: i64,
     pub template: String,
     pub page: String,
     /// Source revision. Every unit has one; it is what makes redistribution traceable.
     pub revid: Option<i64>,
     pub title: String,
-    /// Context line prepended when embedding. Part of what was indexed, so it is part of
-    /// what a citation should show.
+    /// Context line prepended to the indexed text and shown in citations.
     pub header: String,
     pub text: String,
     pub chars: i64,
@@ -48,7 +47,7 @@ impl Unit {
 
 /// Per-template size statistics, published so the ranker can calibrate.
 ///
-/// Lexical and dense scores are not comparable across unit types whose lengths differ by
+/// Raw lexical scores are not comparable across unit types whose lengths differ by
 /// an order of magnitude — a short dialogue line and a long descriptive section can sit in
 /// the same corpus. Without these the ranker would have to guess.
 #[derive(Debug, Clone)]

@@ -1,6 +1,6 @@
 [package]
 name = "dramatis-cli"
-description = "Maintainer surface: inspect a corpus, query it, measure it"
+description = "Terminal chat client and corpus CLI: chat, inspect, search, evaluate"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

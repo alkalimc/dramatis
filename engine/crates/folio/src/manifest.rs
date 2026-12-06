@@ -49,8 +49,8 @@ pub struct Holiday {
 /// What a corpus says about itself.
 ///
 /// Read once at open. Every field here answers a question the reader would otherwise have
-/// to guess: which segmenter to use at query time, how wide a vector is, whether this
-/// build may serve this file at all.
+/// to guess: which segmenter to use at query time, which capabilities are required, and
+/// whether this build may serve this file at all.
 #[derive(Debug, Clone)]
 pub struct Manifest {
     pub format_version: i64,

@@ -44,7 +44,7 @@ fn default_folio() -> Result<PathBuf> {
 #[command(
     name = "dramatis-cli",
     version,
-    about = "Inspect, query and measure a .folio corpus",
+    about = "Terminal chat client and corpus CLI: chat, inspect, search and evaluate",
     after_help = concat!(
         "dramatis ",
         env!("CARGO_PKG_VERSION"),

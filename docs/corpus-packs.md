@@ -1,506 +1,324 @@
-# Writing a corpus pack
+# Corpus pack developer guide
 
-A corpus pack is the source material the app talks about, plus the rules, wording and
-personas that turn it into something the app can use. This document is enough to write one,
-together with the toy pack in `forge/tests/toypack/packs/toy/__init__.py`. Every command
-below was run against that toy pack.
+A **corpus pack** teaches `dramatis` how to turn a MediaWiki site into a `.folio` database for the desktop app and terminal client. The split is strict:
 
-## What a pack is
+- **The forge (`forge/`) owns mechanism**: polite MediaWiki harvesting, incremental sync watermarks, record storage, build guards, lexical indexing, `.folio` packing, structural benchmarks, reports, and persona synthesis.
+- **Your pack owns domain rules**: which pages to fetch, how to parse templates and scripts into typed records, how pages map to character identities, chunk headers, UI/in-world wording, and optional persona prompts.
 
-The app (the engine in `engine/` and the UI in `ui/`) ships no corpus. A corpus is one file,
-a `.folio`, produced by the forge (`forge/`, Python) from a **pack**: a Python module that
-declares, as data and a few small parser functions, everything specific to one source.
+The runtime (`engine/` and `ui/`) reads only the compiled `<pack>.folio` — never your Python pack.
 
-The source must be a MediaWiki site (the forge talks to its API). The split is fixed:
+The runnable reference pack in this repository is `forge/tests/toypack/packs/toy/__init__.py` (~190 lines).
 
-- The forge owns mechanism: fetching, archiving, normalising, guards, chunking, the lexical
-  index, packing the folio, reports, persona generation.
-- The pack owns rules: which pages to take, how to read them, who counts as a person, how
-  to word things, how a persona is written.
+---
 
-The result is a `<pack>.folio` that the app opens. The app never reads the pack.
+## 1. Pack layout and discovery
 
-## Parts of a pack
-
-A pack is the module `packs/<name>/__init__.py` defining a module-level `PACK = Pack(...)`
-(`forge/src/dramatis_forge/pack.py` is the contract). The forge finds it by importing
-`packs.<name>`, `dramatis_packs.<name>` or `<name>`, so the directory that contains
-`packs/` must be on `DRAMATIS_PACKS` or `PYTHONPATH`.
-
-The toy pack is a single file (`forge/tests/toypack/packs/toy/__init__.py`, about 190
-lines). A real pack may add two more things next to it:
+A pack is a Python package at `packs/<name>/` exporting `PACK = Pack(...)` (`forge/src/dramatis_forge/pack.py`):
 
 ```text
-packs/<name>/
-  __init__.py     PACK = Pack(...)               required
-  persona.py      GENERATOR = Generator(...)     optional: persona prompts and gates
-  templates/*.md  attribution/notice templates   optional: filled by the forge
+my-packs/
+  packs/
+    mywiki/
+      __init__.py       # required: PACK = Pack(...)
+      persona.py        # optional: GENERATOR = Generator(...)
+      templates/*.md    # optional: NOTICE.md / ATTRIBUTION.md templates
 ```
 
-The fields of `Pack`, with what the toy pack does with each:
-
-| Field | What it is | In the toy pack |
-| --- | --- | --- |
-| `name`, `version` | Pack name, and its own `major.minor.patch` release, stamped into the folio as `pack_version`. | `"toy"`, `"1.0.0"` |
-| `wiki` (`WikiConfig`) | API address, a contact for the User-Agent, URL patterns (`source_url`, `history_url`, `revision_url`, `avatar_url`, player and host picture URLs), request rate. `{page}` and `{revid}` are substituted. | all `https://toy.invalid/...` |
-| `seeds` (`SeedSet`) | Closed sets of page titles: enumerated from the site (`enumerate=`) or hand-listed (`fixed=`). `roster=True` marks the sets whose pages are people. | `story` (category members), `people` (fixed, roster) |
-| `routes` (`Route`) | Which parser reads which pages: by seed set, optionally narrowed by exact `title` or `title_prefix`. `min_yield` is the least share of a page's visible letters its records must keep. | `story` goes to `parse_story`, `people` to `parse_prose` |
-| `followups` | Pages whose body is found only after fetching another page. | none |
-| `inline` (`InlineRules`) | How wiki templates and macros become plain text: `drop`, `text_param`, `content`, `literal`, `macros`, `drop_sections`, and so on. Anything outside the table is reported, not guessed. | drops `cite`; turns `${player}` into `{user}` |
-| `identity` (`IdentityRules`) | Maps page identity to person identity: which pages are alternate forms of a person. Only signals the site states explicitly may be used. | `{{AltForm|Alice}}` makes "Alice (Winter)" a form of Alice |
-| `chunking` (`ChunkPolicy`) | The retrieval-unit templates, their size budgets, header lines, labels and separators. | `lore`, `dialogue`, `profile` |
-| `roster` (`RosterRules`) | Per-person fields derived from dossier material: birthday, topic terms, affiliation, a one-line reason shown on first run. | reads `born`, `home`, `role` |
-| `wording` | UI and in-world strings, keyed like the client's i18n keys. See below. | `host.name`, `user.title` |
-| `text` | Wording for the forge's own generated files (reports), keyed as in `dramatis_forge/text.py`. | two keys |
-| `figures` (`FigureSpec`) | Measured quantities with optional pass/fail targets. | thirteen, e.g. `units > 0` |
-| `finding_notes` | Reviewed explanations for expected low-severity guard findings. | one, for pages with no script |
-| `publication` | Credits shown in the app and used by notice templates. | unset |
-| `holidays` (`Holiday`) | Optional days the per-turn context line may mention. See below. | unset |
-| `scene_marker`, `year_offset`, `user_placeholder`, `stopwords`, `tokenizer` | Manifest values the runtime reads. | `("*","*")`, `100`, `"{user}"`, `("the","a")`, unset |
-| `tables`, `coverage`, `alias_pages`, `audit` | Structured-table queries, coverage annotations, alias-only pages, document-audit settings. | mostly empty |
-
-### The toy pack's source
-
-The toy source is invented. `story` pages are dialogue scripts, one line per utterance:
-
-```text
-{{Scene|category=Main|group=Chapter One}}
-> The harbour is quiet.
-Alice: Good morning, ${player}.
-[caption] Later that day
-[choice] Wait with them | Walk away
-```
-
-`people` pages are prose. `{{Info|born=03-14|home=North Cape|role=...}}` carries the
-dossier, and `{{AltForm|Alice}}` marks another form of a person. A parser is a function from
-a `PageContext` to records (`Scene`, `Line`, `Choice`, `Dossier`, `Lore`, ...):
-
-```python
-def parse_prose(ctx: PageContext) -> Iterator[Record]:
-    info = RE_INFO.search(ctx.wikitext)
-    if info:
-        fields = dict(p.split("=", 1) for p in info.group(1).split("|") if "=" in p)
-        yield Dossier(page=ctx.title, fields=fields, revid=ctx.revid)
-    for section in ctx.clean.split_sections(RE_INFO.sub("", ctx.wikitext), []):
-        yield Lore(page=ctx.title, path=section["path"], text=section["text"],
-                   revid=ctx.revid)
-```
-
-Parsers see only the page text (no store, no network), so changing a rule means re-running
-`forge build`, not re-fetching. A parser that finds nothing on purpose calls
-`ctx.empty("reason")`. One that yields nothing silently is reported by guard G3 as a failure.
-The toy has two such pages on purpose: `Interlude` (explained) and `Silent` (not).
-
-## Wording
-
-`Pack.wording` is a flat mapping of key to string. The forge copies it into the folio
-manifest, and the app reads it at run time: the UI, the terminal client, the agent harness
-and the tool descriptions all look up their text there and fall back to neutral English
-for any missing key. A pack can therefore start with an empty mapping and override only
-what its fiction needs. The toy sets two keys:
-
-```python
-wording={"host.name": "Keeper", "user.title": "Captain {name}"}
-```
-
-### Finding the full key list
-
-The list is the file `forge/src/dramatis_forge/wording_keys.txt` (one key per line,
-sorted, currently 1308 keys). It is generated, not hand-written. A test collects the keys
-from the places that read them and fails if the file differs:
-
-| Source | Keys it defines |
-| --- | --- |
-| `ui/src/i18n/en.ts` | UI text, with the English defaults |
-| `engine/crates/agent/src/text.rs` (`DEFAULTS`) | `harness.*`, `host.*`, `boilerplate.*`, `weekday.*`, `daypart.*` and similar: text the model sees |
-| `engine/bins/dramatis-cli/src/chat/text.rs` (`DEFAULTS`) | `cli.*`: the terminal client |
-| `engine/crates/api/src/tools.rs` and `engine/crates/api/tests/tools.snapshot.json` | `tool.*`: tool and parameter descriptions |
-
-To see the English default for a key, search for it in those files. To add, rename or remove
-a key in the engine or UI, update the pack, then regenerate the list from `forge/`:
+Point `DRAMATIS_PACKS` (or `PYTHONPATH`) at the parent directory containing `packs/`:
 
 ```sh
-UPDATE_SNAPSHOTS=1 python -m pytest -q tests/test_wording_keys.py
-```
-
-Without `UPDATE_SNAPSHOTS` the same test fails when `wording_keys.txt` and the sources
-disagree. A pack can also track how many keys it leaves to the defaults with a figure:
-`FigureSpec("wording.missing", "derived:wording_missing", target="== 0")` (the toy omits it).
-
-### How keys are named
-
-Keys are dotted and grouped by the first segment. The groups with the most keys:
-
-| Prefix | Used for |
-| --- | --- |
-| `cli.*` | the terminal client (usage text, prompts, help) |
-| `harness.*` | sentences the agent harness puts in a model session |
-| `endpoints.*`, `saves.*`, `storage.*`, `quota.*`, `privacy.*` | settings screens |
-| `tool.*` | descriptions of the tools a model may call |
-| `host.*`, `user.*`, `person.*`, `org.*`, `pronoun.*` | the corpus's own names: the assistant, the user, "person", the organisation, pronouns |
-| `weekday.*`, `daypart.*`, `clock.*`, `locale` | how time is said; `clock.in_world` shows the in-world date |
-| `about.*`, `credit.*`, `app.*`, `setup.*`, `roster.*`, `chatlist.*`, ... | UI screens |
-
-The in-world names (`host.name`, `org.name`, `person.noun`, `user.title`, `pronoun.*`) are
-the ones every pack should set first.
-
-### Placeholders
-
-Placeholders are `{field}`; unknown ones are left as written.
-
-- UI strings: the caller fills `{name}`, `{count}` and similar (read the English default for
-  the fields a key takes). In every UI template `{host}`, `{org}`, `{person}` and `{people}`
-  are available and resolve to `host.name`, `org.name`, `person.noun` and
-  `person.noun_plural`, so a sentence need not hard-code the corpus's nouns.
-- Harness strings (`harness.*`, `host.*`): `{user}` is the user's name (or `user.you` when
-  none is set) and `{host}` is `host.name`, in every key. Other fields vary per key, such as
-  `{name}`, `{text}`, `{when}`.
-- Several `boilerplate.*` keys hold one rule per line: phrases that mark a reply as an
-  endpoint's canned refusal or error rather than a character. A pack adds its own language.
-- `user_placeholder` (a `Pack` field, default `{user}`) is how the corpus text itself writes
-  the user's name. The app substitutes it when it builds model-visible text and never edits
-  the stored corpus. The toy rewrites `${player}` to `{user}` in `inline.macros`.
-
-### Rules for text a model sees
-
-The public checks are the persona gates (below) and the default persona generator's
-prompt, which asks for nothing outside the fiction, no behaviour imperatives and no
-numbers. The `harness.*` English defaults in `engine/crates/agent/src/text.rs` show the
-register: second-person description of the situation, no claims about what a character
-knows. Write model-facing wording the same way, saying positively what is true or what to
-do. A pack should add checks for its own language; the forge cannot know them.
-
-## Building with forge
-
-The forge is a Python 3.13 package (`forge/`). Setup and the two main commands are in the
-README. From `forge/`:
-
-```sh
-make install                          # venv + editable install
-export DRAMATIS_PACKS=/path/to/rules  # directory that contains packs/<name>/
-export DRAMATIS_PACK=toy              # or pass --pack toy to every command
+cd forge
+make install                              # Python 3.13 venv + editable install
+export DRAMATIS_PACKS=/path/to/my-packs
+export DRAMATIS_PACK=mywiki               # or pass --pack mywiki per command
 ./forge --help
 ```
 
-`./forge` is a wrapper that runs `python -m dramatis_forge` with `forge/src` and
-`DRAMATIS_PACKS` on `PYTHONPATH`. Calling `python -m dramatis_forge` directly works too, if
-the package is importable; it adds `DRAMATIS_PACKS` to `sys.path` itself.
+`forge` looks up `packs.<name>`, `dramatis_packs.<name>`, or `<name>`. Build outputs go outside the repository to `dramatis-artifacts/<pack>/` next to the repo (override with `--home <dir>` or `DRAMATIS_FORGE_HOME`).
 
-| Command | Network | What it does |
-| --- | --- | --- |
-| `forge sync [--full] [--dry-run] [--no-rescope] [--rate N]` | yes | Bring the archive level with the site, then run `build`. First run fetches everything; later runs follow the change feed. Resumable. |
-| `forge build [--no-samples]` | no | normalize, then folio, evals, samples and reports. Re-run after any rule change. |
-| `forge baseline accept` / `show` | no | Record or compare the counts the guards check against. |
-| `forge wording` | no | Stamp the current wording, credits and host picture into the existing folio without a rebuild. |
-| `forge report samples\|figures\|coverage\|attribution\|inspect\|wording` | mostly no | Regenerate one report; see below. |
-| `forge persona [...]` | yes (a model) | Generate, gate and write personas. See Personas. |
+---
 
-Common options: `--pack/-p <name>` (or `DRAMATIS_PACK`) and `--home <dir>` (or
-`DRAMATIS_FORGE_HOME`). The artifact root defaults to a `dramatis-artifacts/` directory
-beside the repository (or an existing one further up); each pack gets `<home>/<pack>/`.
+## 2. Minimal starter pack & workflow
 
-### Building the toy pack
+Start small — only nine fields on `Pack` are required to harvest and compile your first `.folio`:
 
-The toy wiki is a fake (`toy.invalid`), so `forge sync` cannot fetch it. The test fixture
-fills the archive from in-memory pages (`FakeWiki` in `forge/tests/conftest.py`); after that
-the real `build` runs. A pack of your own starts with `forge sync` against the real site
-instead. (`make contract` in `forge/` builds the toy folio for the engine's contract tests.)
+```python
+from collections.abc import Iterator
+from dramatis_forge.pack import (
+    ChunkPolicy, ChunkTemplate, IdentityRules, InlineRules,
+    Pack, PageContext, Route, SeedSet, WikiConfig,
+)
+from dramatis_forge.records import Lore, Record
 
-To run the commands on the toy, seed an archive with that fixture (a script that imports
-`conftest` and calls `sync(FakeWiki(), pack, paths)`), then:
+
+def parse_article(ctx: PageContext) -> Iterator[Record]:
+    warnings: list[str] = []
+    sections = ctx.clean.split_sections(ctx.wikitext, warnings)
+    if not sections:
+        ctx.empty("page has no prose sections")
+        return
+    for sec in sections:
+        yield Lore(page=ctx.title, path=sec["path"], text=sec["text"], revid=ctx.revid)
+    for w in warnings:
+        ctx.warn(w)
+
+
+PACK = Pack(
+    name="mywiki",
+    version="0.1.0",
+    wiki=WikiConfig(
+        api="https://wiki.example.org/api.php",
+        contact="you@example.org",                  # sent in User-Agent; use a real contact
+        source_url="https://wiki.example.org/wiki/{page}",
+        revision_url="https://wiki.example.org/wiki/{page}?oldid={revid}",
+    ),
+    seeds=(
+        SeedSet("articles", "Articles", "Category:Lore",
+                enumerate=lambda wiki, _ctx: wiki.categorymembers("Category:Lore")),
+    ),
+    routes=(Route("articles", parse_article, label="lore", min_yield=0.4),),
+    followups=(),
+    inline=InlineRules(drop=frozenset({"navbox", "stub"})),
+    identity=IdentityRules(resolve=lambda _pages, _roster: {}),
+    chunking=ChunkPolicy(
+        templates=(ChunkTemplate("lore", sources=("lore",), max_chars=900),),
+        headers={"lore": "[lore] {page}{path}"},
+    ),
+)
+```
+
+### Standard development loop
 
 ```sh
-export DRAMATIS_PACKS=$PWD/tests/toypack
-./forge build --pack toy --home /tmp/toyhome
-./forge baseline accept --pack toy --home /tmp/toyhome
+./forge sync --dry-run                # 1. preview seed enumeration without fetching bodies
+./forge sync                          # 2. fetch pages into .rawcache and run first build
+./forge report inspect "Some Page"    # 3. inspect raw wikitext -> records -> units for one page
+./forge build --no-samples            # 4. iterate quickly offline after editing parser rules
+./forge build                         # 5. full offline build with samples/INDEX.md
+./forge baseline accept               # 6. lock reviewed counts after reading samples/INDEX.md
+./forge persona --probe               # 7. (if roster exists) generate & inspect 5 sample personas
+./forge persona                       # 8. generate & gate all personas
 ```
 
-`build` prints the record counts, the folio summary (`units 15 · dialogue 8 · lore 5 ·
-profile 2`), the structural eval suite, the guard table and the figures, then writes:
-
-```text
-<home>/toy/toy.archive            normalised records (the forge's source of truth)
-<home>/toy/toy.rawcache           fetched wikitext; local only, never distribute
-<home>/toy/toy.folio              the corpus the app opens
-<home>/toy/evals/structural.queries.jsonl, structural.manifest.json
-<home>/toy/samples/INDEX.md       review sample (plus one folder per route)
-<home>/toy/reports/COVERAGE.md, FIGURES.md
-<home>/toy/BASELINES.json         after `baseline accept`
-```
-
-`build` exits with status 1 when a guard finding is high severity or a figure misses its
-target. On the toy this happens by design: the page `Silent` yields nothing and gives no
-reason, so G3 reports it and `guards.high == 0` fails.
-
-## Checking and reports
-
-Every build checks itself. The checks are guards, each with a name; a high-severity finding
-means content may have been lost and fails the build (exit status 1).
-
-| Guard | Checks |
-| --- | --- |
-| G1 | Seed-set sizes against the accepted baseline; produced against stored counts. |
-| G2 | Markup or templates the inline rules did not predict. |
-| G3 | An in-scope page that produced no records, or fewer than `min_yield` of its letters. |
-| G4 | Page-to-person resolution invariants (the person count against the baseline). |
-| G5 | Chunking coverage, size and redundancy. |
-
-Sizes are never declared in code. Review a build's `samples/INDEX.md`, then run
-`forge baseline accept`; from then on a shrinking seed set or person count is high severity
-and growth is low. A low-severity finding that no `FindingNote` explains is counted by the
-figure `guards.unattributed`.
-
-Reports are written under `<home>/<pack>/`. All are generated; do not edit them.
-
-| Command | Writes | Read it for |
-| --- | --- | --- |
-| `forge report samples` | `samples/INDEX.md` and one folder per route | Sync status, guard tally, markup left in record text, every page the last sync changed, and boundary cases (first, largest, smallest, first that produced nothing). Each page appears as fetched (`.1-source.wikitext`), as records (`.2-records.json`) and as archived text (`.3-archived.md`). |
-| `forge report inspect "<title>"` | `samples/inspect/` | The same three views for one page. |
-| `forge report figures [--show]` | `reports/FIGURES.md` | Each `FigureSpec` value with pass or fail against its target. Exits 1 on a failed target. |
-| `forge report figures --check <dir>` | nothing | Audits a Markdown tree for dangling links, undefined ids and unknown backticked figure keys. |
-| `forge report coverage` | `reports/COVERAGE.md` | Record counts by kind, and the pack's `coverage` rows: what was taken, what was excluded, why. |
-| `forge report attribution [--editors]` | `reports/ATTRIBUTION.md`, `NOTICE.md` | Per-page provenance. Written only when the pack has `templates/*.md`, and refused if any unit lacks a source revision. |
-| `forge report wording <file.json>` | the JSON file | The pack's wording as JSON, for the UI's browser preview (development only). |
-
-The `build` also writes `evals/structural.queries.jsonl`: a query suite derived from the
-folio itself (for example, a person's form name should reach that person). The engine
-scores it with `dramatis-cli evaluate --suite ... --markdown ...` (see the README).
-
-Attribution templates are plain Markdown with `{KEY}` placeholders (`SITE`, `PAGE_ROWS`,
-`LICENCE`, `PACK_VERSION` and others); `values()` in
-`forge/src/dramatis_forge/report/attribution.py` lists them all.
-
-## The folio format
-
-A `.folio` is one SQLite file. It is built by `forge/src/dramatis_forge/folio.py` (schema)
-and read, read-only, by `engine/crates/folio`. A folio is never patched in place; `build`
-recreates it (which empties the persona rows).
-
-| Table | Holds |
-| --- | --- |
-| `chunks` | The retrieval units: `id`, `ord`, `template`, `page`, `revid`, `title`, `header`, `text`, `chars`, and a span (`span_of`, `span_from`, `span_to`) used to widen a hit with its neighbours. |
-| `chunks_fts` | The lexical index: pre-segmented tokens in a plain FTS5 column. |
-| `persons` | Roster: `person_id`, `primary_page`, `display`, `forms`, `facets`, `material` (characters), `persona_confidence`, `birthday` (`MM-DD` or null). |
-| `unit_persons`, `cooccur`, `knowledge_scope`, `topic_terms` | Which persons a unit belongs to, scenes shared by pairs, what a person knows first-hand, topical terms. |
-| `aliases` | Alias to target, with a kind (the toy has `Alice (Winter)` to `Alice`, kind `form`). |
-| `prompts` | `(subject, slot, body, generator_version)`: persona text and the host's layers. |
-| `template_stats` | Per-template size statistics used to calibrate scores. |
-| `manifest` | Key to JSON value. |
-
-The manifest keys the app acts on: `format_version` (currently 2; the app refuses any other),
-`requires` (capabilities the reader must implement, today `neighbor_expand`; an unknown
-requirement is refused), `pack`, `pack_version`, `segmenter`, `stopwords`, `wording`,
-`scene_marker`, `user_placeholder`, `clock.year_offset`, `template_shapes`,
-`source_url_pattern`, `chunks_by_template`, `build_fingerprint`, and the optional `credits` and `holidays`.
-Others (`build`, `built_at`, `size_stats`, `checks`, `redundancy`) are provenance.
-
-### Holidays (optional)
-
-`Pack.holidays` is a tuple of `Holiday(date, name, note="", major=False)`, written to the
-manifest key `holidays` (a JSON list of `{date, name, note, major}`) only when it is
-non-empty; a folio without the key has no holidays and nothing else changes. `date` is the real
-local calendar date (`YYYY-MM-DD`). The pack lists every date for the years it covers, so the
-engine never computes a lunar or movable date; after the last listed year the line simply
-says nothing until the pack is extended. `note` is at most a clause. On such a day the
-per-turn context line gains one more parenthetical built from the wording keys
-`harness.context.holiday` (`{name}`), `harness.context.holiday.note` (`{name}`, `{note}`; used
-when the note is not empty) and `harness.context.holiday.eve` (`{name}`). A `major` holiday is
-also mentioned on the day before, unless that day has a holiday of its own. The line states
-a fact; the wording must not ask anything of the reader. Nothing else reacts to a holiday:
-no opening, no digest item. The chat list footer shows today's holiday name next to the
-date. `forge wording` refreshes the key without a rebuild, and the key is not part of the
-build fingerprint, so extending the table does not invalidate stored conversations.
-
-Query-side segmentation must match the build side: the folio records the segmenter
-(`jieba/<version>` or `char-bigram/1`); `forge build` uses jieba when the `zh` extra is
-installed and the bigram fallback otherwise. A toy unit has the header
-`[scene] Chapter One · Chapter 1 · Alice, Bob` and the dialogue lines as its text.
-
-The app opens the folio with `Folio::open`, which refuses an unknown `format_version`, an
-unmet requirement or a missing required part (see "Required and optional") with a message
-naming it. A pack does not write any of this by
-hand; it is the output of `build`.
-
-## Required and optional
-
-A corpus need not use every table, column or key the reference pack writes. The app opens
-a folio that has only what its core features need, and every optional part that is absent
-switches off the feature it feeds, quietly. A pack for other material can start small and
-add parts as it needs them. Only the parts in the first table are required; without one the
-app refuses the file and names what is missing (the status screen, `dramatis-cli inspect`,
-and the "Open your corpus" prompt all say which).
-
-**Required**
-
-| Part | Why |
-| --- | --- |
-| `manifest` table with `format_version` = 2 | The app refuses any other version. |
-| `requires` entries, if any are written | Each must be a capability this build implements (today `neighbor_expand`). The key itself is optional. |
-| `chunks` table with `id`, `ord`, `template`, `page`, `text` | The retrieval units. `ord` is the unit's ordinal and the key into the index. |
-| `chunks_fts` table | The lexical (BM25) index; its rowid is the unit's `ord`. Tokens must come from the segmenter the manifest names. |
-
-**Optional, with what the app does without it**
-
-| Part | Without it |
-| --- | --- |
-| `chunks.revid`, `title`, `header`, `chars`, `span_of`, `span_from`, `span_to` | No revision in a citation, no unit title or header line, size taken as the text length, no widening of a hit with its neighbours. |
-| `persons` table (only `person_id` is needed) | An empty roster: no people to list, wait for or suggest. Search, the library and the host still work. |
-| `persons.display`, `primary_page`, `forms`, `facets`, `material`, `persona_confidence`, `birthday` | The id is the name and the page. No alternate forms, no pronoun or roster attributes, no ordering by persona confidence, no birthdays (the birthday tool and the waiting-panel birthday entry find nobody). |
-| `unit_persons` | Units belong to nobody: a search cannot be narrowed to a person, `find_people` finds nobody, no profile summary. |
-| `prompts`: persona `system` slot | A person is listed but cannot be spoken to (library only). Slots `tone`, `capability` and `lines` refine a persona and are each optional. |
-| `prompts`: host `in_world` and `meta` | The host is the app's built-in neutral host, using the harness wording. |
-| `prompts`: host `coldstart` | No first-run suggestions. |
-| `aliases` | A name typed in a query is not resolved to a person or page. |
-| `cooccur` | No "often seen with" list on a person page. |
-| `knowledge_scope`, `topic_terms` | A person's search is not weighted toward their own first-hand material. |
-| `template_stats` | `inspect` counts units by template itself. |
-| `pack`, `pack_version` | The file name stands for the pack name; no pack version is shown. |
-| `segmenter`, `stopwords`, `parser_version` | `char-bigram`, no stopwords, version 0. A corpus whose index used another tokenizer must name it, or lexical matching degrades. |
-| `chunk_count`, `chunks_by_template`, `build_fingerprint`, `source_revid_max` | The count is taken from the table; the others read as empty. |
-| `template_shapes` | A template is its own shape: no profile-based person summary. |
-| `wording` | The English defaults in the app (UI, terminal, harness, tool descriptions). The host is named `Host`, the user `you`. Set `host.name` and the other in-world names first. |
-| `scene_marker`, `user_placeholder`, `clock.year_offset` | `*` and `*` around an action line, no placeholder in stored text, in-world year equals the real year. |
-| `credits` | Nothing on the About page. |
-| `source_url_pattern`, `revision_url_pattern` | A citation carries no link. |
-| `avatar_url_pattern`, `player_avatar_url`, `host_avatar_url` | Initials instead of pictures. |
-| `voice` and read-aloud settings | These come from the user's endpoints, not the corpus. |
-
-A key present with a value of the wrong shape (a string where a list is expected) reads as
-absent rather than refusing the file. `format_version` and `requires` stay strict.
-
-`forge build` prints the optional parts the folio it just wrote does not carry, so a pack
-author sees what is switched off. The app has no dense (vector) index; every search is
-lexical.
-
-## Personas
-
-A person can be spoken to only if the corpus holds a `system` persona slot for them
-(`engine/crates/agent/src/persona.rs`, `PERSONA_SLOTS` in `engine/crates/api/src/corpus.rs`).
-The `tone`, `capability` and `lines` slots refine it and may be absent; the forge writes all
-three. A roster person without a `system` slot is treated like a disabled person. The host
-has a built-in neutral persona; an `in_world` layer gives it the corpus's own voice, and a
-`meta` layer covers talk about the simulation itself. The optional `lines` slot holds a person's own lines, one per line, as
-tone references; `forge persona` picks them from the material.
-
-| Slot | Content | Limit (defaults, `persona.*` in `params.toml`) |
-| --- | --- | --- |
-| `system` | Continuous second-person prose: how they speak, what they care about, who they are | 400 tokens |
-| `tone` | Short habits of speech, one rule per line | 3 to 4 rules |
-| `capability` | Identity and field for a roster line, no praise | 40 characters |
-| `lines` | Their own lines, picked not generated | up to 8, 400 tokens in all |
-
-### Generating
+Test the resulting `.folio` in the CLI or desktop app:
 
 ```sh
-./forge persona --probe          # a small probe set; one readable file per subject
-./forge persona                  # all persons; resumable
-./forge persona --stale          # offline: list personas whose material changed
-./forge persona --only <name> --force
+export DRAMATIS_FOLIO=/path/to/dramatis-artifacts/mywiki/mywiki.folio
+cd ../engine
+cargo run --release -p dramatis-cli -- inspect
+cargo run --release -p dramatis-cli -- search "query terms" --top-k 6
+cargo run --release -p dramatis-cli -- chat
 ```
 
-This calls a model through the `persona` role of `$DRAMATIS_HOME/endpoints.toml` (see the
-README; there is no fallback to `chat`). One call per person, with their material from
-every form. A person with fewer than `persona.min_own_units` (default 1) voice or dialogue
-units is skipped, because with no words of their own a generator can only invent a voice.
-A reply is written only if it passes three gates:
+---
 
-1. Meta leak: none of the generator's `meta_terms` or `meta_patterns` in any slot a
-   person's session carries (only the host's `meta` slot may use them).
-2. Structure and budget: complete schema, within the limits above, and the user named only
-   by the corpus placeholder.
-3. Prescriptive phrasing: no capability claims ("you know everything") and no lists of
-   what the person does not know, outside quoted examples of their own words. What a
-   person knows comes from retrieval, so a claim in the prompt that disagrees with what
-   retrieval returns makes the model invent.
+## 3. `Pack` fields overview
 
-Replies are cached under `<home>/<pack>/persona/raw/`, so rebuilding the folio and running
-`forge persona` again restores the personas without model calls. Reports (`REPORT.md`,
-`report.json`, `STALE.md`) are in `<home>/<pack>/persona/`.
+| Field | Type | Purpose | Toy pack (`packs/toy`) |
+| --- | --- | --- | --- |
+| `name`, `version` | `str`, `str` | Pack identifier and `major.minor.patch` version (`pack_version` in manifest). Bump `version` on user-visible corpus changes. | `"toy"`, `"1.0.0"` |
+| `wiki` | `WikiConfig` | MediaWiki API endpoint, `contact` for `User-Agent`, rate limit, and URL templates. | `https://toy.invalid/...` |
+| `seeds` | `tuple[SeedSet, ...]` | Closed sets of page titles to enumerate or hand-list (`roster=True` marks character pages). | `story`, `people` |
+| `routes` | `tuple[Route, ...]` | Dispatches pages (by `seed`, plus optional `title` / `title_prefix`) to parser callables. | `parse_story`, `parse_prose` |
+| `followups` | `tuple[Followup, ...]` | Discovers transcluded subpages whose titles are only known after reading a parent page. | `()` |
+| `inline` | `InlineRules` | Deterministic template/macro flattening rules; unknown templates raise Guard G2 warnings. | `drop`, `text_param`, `content`, `literal`, `macros` |
+| `identity` | `IdentityRules` | Maps alternate-form pages to canonical characters using explicit site signals. | `{{AltForm\|Alice}}` |
+| `chunking` | `ChunkPolicy` | Retrieval unit templates, character budgets, context headers, labels, and separators. | `lore`, `dialogue`, `profile` |
+| `roster` | `RosterRules` | Derives `birthday`, `topic_terms`, `faction`, and `reason` from merged dossier records. | `born`, `home`, `role` |
+| `wording` | `Mapping[str, str]` | Overrides UI, CLI, harness, and tool strings (`wording_keys.txt`). | `host.name`, `user.title` |
+| `holidays` | `tuple[Holiday, ...]` | Real-calendar dates (`YYYY-MM-DD`) mentioned in the per-turn context line and chat footer. | `New Day`, `Mid Day` |
+| `scene_marker`, `year_offset`, `user_placeholder`, `stopwords` | runtime settings | Action-line delimiters (default `("*","*")`), `local_year - year_offset`, user name token (default `"{user}"`), query-side BM25 stopwords. | `("*","*")`, `100`, `"{user}"`, `("the","a")` |
+| `tables`, `alias_pages`, `coverage` | harvest & report | Cargo table specs (`table -> fields`), dictionary-only pages (`title -> alias_kind`), `COVERAGE.md` rows. | unset |
+| `figures`, `finding_notes`, `audit`, `tokenizer` | quality gates | `FIGURES.md` specs/targets, reviewed G1–G5 low-severity explanations, `figures --check` settings, token-count tokenizer. | 13 figures, 1 note |
+| `publication`, `text` | provenance & l10n | App `credits` + notice metadata (`Publication`); localized headings for generated reports (`dramatis_forge/text.py`). | 2 `text` keys |
 
-### The pack's generator
+---
 
-Without `packs/<name>/persona.py` the forge uses a neutral English default. A pack defines
-`GENERATOR = Generator(...)` there (`dramatis_forge.persona.Generator`): the system and
-user prompts (placeholders `{name}`, `{forms}`, `{material}`, `{prompt_chars}`,
-`{capability_chars}`, `{tone_min}`, `{tone_max}`, `{user_rule}`, `{user_placeholder}`), the
-host's prompts and `HostSource`, the gate lexicons (`meta_terms`, `meta_patterns`,
-`prescriptive_patterns`, `user_name_patterns`), section labels for the material,
-`title_kinds` and `line_drops` to reclassify or drop units, and `corrections`. The
-generator version is a digest of everything that changes what the model is asked, so
-editing a prompt invalidates old replies on its own.
+## 4. Harvesting: `WikiConfig`, `SeedSet`, `Followup`, and `tables`
 
-A `Correction` replaces chosen fields of one subject's reply with hand-written text, with
-the reason recorded; the corrected text still goes through the gates.
+### URL placeholders (`WikiConfig`)
 
-### Hand-written personas
+- `source_url`, `history_url`: `{page}` is replaced with the page title.
+- `revision_url`: `{page}` and `{revid}` are replaced.
+- `avatar_url`: `{page}` (spaces replaced by `_`), plus `{md5_1}` and `{md5_2}` for MediaWiki hashed upload directories (first 1 and 2 hex digits of the MD5 of the final filename segment, e.g. `https://media.example.org/{md5_1}/{md5_2}/Avatar_{page}.png`). `player_avatar_url` and `host_avatar_url` support `{md5_1}`/`{md5_2}` without `{page}`.
 
-The app also reads `$DRAMATIS_HOME/prompts/<subject>.yaml`, a map of slot to body, and
-counts those slots as present (`system`, and optionally `tone`, `capability`, one rule per
-line in `tone`). This is a local override that wins over the folio; it is not part of a
-distributed corpus. This path was read from the code, not run. To ship hand-written
-personas in a folio, use `Correction` fields (applied over a generated reply); there is no
-separate import command.
+### Enumerating pages (`SeedSet` and `Wiki`)
 
-## Running the result in the app
+A `SeedSet` either lists `fixed=("Page A", ...)` (evaluated offline) or provides `enumerate=lambda wiki, ctx: ...`. Built-in `Wiki` helpers handle batching, `continue` cursors, `maxlag`, retries, and rate limiting:
 
-The app opens the first of these that exists (`Home::resolve_folio`,
-`engine/crates/api/src/home.rs`):
+- `wiki.categorymembers("Category:...")` -> `Iterator[str]`
+- `wiki.embeddedin("Template:...", ns=0)` -> `Iterator[str]` (fast lookup of pages transcluding a template)
+- `wiki.allpages(ns=0, redirects="only" | "nonredirects" | None)` -> `Iterator[str]`
+- `wiki.cargo(table, fields)` -> `list[dict]` (or declare `Pack.tables={"story": "_pageName=page,arc"}` once so `forge` populates `ctx.rows("story")` for both enumerators and parsers)
+- `wiki.paged(**params)` / `wiki.get(**params)` for custom MediaWiki API queries.
 
-1. `DRAMATIS_FOLIO`, a path to a `.folio`.
-2. The corpus chosen in the app, remembered in `<home>/corpus_path` (set from the file
-   dialog or by typing the path on the setup screen).
-3. The newest `*.folio` directly inside the home folder.
+Key `SeedSet` flags:
 
-The home folder is `$DRAMATIS_HOME`, else a folder chosen in the app, else `~/.dramatis`.
-With none found, the app shows "Open your corpus" and asks for the file. The terminal
-client takes `--folio <path>` first (README, "Terminal").
+- `roster=True`: pages represent character entries passed to `IdentityRules`.
+- `fetch=False, corpus=False, alias_kind="redirect"` (or `"disambig"`): resolves redirects or disambiguation links during `scope` into `Alias` records without fetching page bodies.
+- `discovered=True`: populated dynamically during fetch by a `Followup(of_seed="parent", seed="subpages", discover=fn)` when parent pages transclude content from uncategorized subpages.
+
+---
+
+## 5. Parsing pages: `Record` vocabulary, `PageContext`, and `InlineRules`
+
+Parsers are pure functions `Callable[[PageContext], Iterable[Record]]` — no network or database access — so editing a parser only requires an offline `forge build`.
+
+### The 10 record kinds (`dramatis_forge.records`)
+
+Every wiki decomposes into these fixed dataclasses:
+
+| Record (`KIND`) | Key fields | Consumed by |
+| --- | --- | --- |
+| `Scene` (`"scene"`) | `page`, `category=""`, `group=""`, `source_ref=""`, `revid=None`, `source_page=""`, `title=""` | Metadata header for `dialogue` units (`scene == page`) |
+| `Line` (`"line"`) | `scene`, `seq`, `text`, `kind="speech"`, `speaker=None`, `portrait=None`, `branch=None`, `brk=False` | `dialogue` chunk builder |
+| `Choice` (`"choice"`) | `scene`, `seq`, `options=()`, `values=()`, `branch=None` | `dialogue` chunk builder (player replies / branch markers) |
+| `Dossier` (`"dossier"`) | `page`, `fields={}`, `sections=()`, `items={}`, `revid=None` | `profile` chunk builder + `RosterRules` (`sections` = `({"title": ..., "text": ...},)`) |
+| `Voice` (`"voice"`) | `page`, `subject`, `idx`, `text`, `title=""`, `trigger=""`, `condition=""`, `variant=""` | `voice` chunk builder + persona synthesis |
+| `Lore` (`"lore"`) | `page`, `path` (`tuple[str, ...]`), `text`, `revid=None` | `lore` chunk builder |
+| `Letter` (`"letter"`) | `page`, `body`, `sender=""`, `date=""`, `title=""` | `letter` chunk builder |
+| `CharRef` (`"char_ref"`) | `page`, `name`, `description`, `group=""`, `source=""` | Coverage & character reference archive |
+| `Term` (`"term"`) | `page`, `term`, `translations={}`, `category=""` | Glossary archive & query normalization |
+| `Alias` (`"alias"`) | `alias`, `target`, `kind` | Folio `aliases` table + structural eval suite |
+
+### `PageContext` and `Cleaner` helpers
+
+Inside `def parse_xyz(ctx: PageContext)`:
+
+- **Page data**: `ctx.title`, `ctx.wikitext`, `ctx.revid`, `ctx.seed`.
+- **Empty pages**: call `ctx.empty("reason")` when a page legitimately produces zero records (e.g. a hub or no-script stub). Yielding nothing *without* calling `ctx.empty(...)` triggers a Guard G3 failure. Also list pure alias/glossary pages in `Pack.alias_pages={"Glossary": "term"}` and set `Route(..., names=True)`.
+- **Warnings & Cargo rows**: `ctx.warn(detail, high=False)` logs Guard G2 findings; `ctx.rows(table)` / `ctx.row(table)` reads structured Cargo rows captured for `ctx.title`.
+- **Wikitext cleaning (`ctx.clean`)**:
+  - `ctx.clean.text(raw, warnings, lists=True)` — strips comments, tables, `<gallery>`, `<ref>`, parser functions (`{{#if:...}}`), resolves links and `InlineRules` templates, and appends any unknown template names to `warnings`. Pass `lists=False` on script lines where leading `*`/`#`/`:`/`;` are literal punctuation.
+  - `ctx.clean.split_sections(wikitext, warnings, min_chars=1)` — splits wikitext by headings into `[{"path": ("Heading", "Subheading"), "text": "...", "at": offset}, ...]`, skipping subtrees in `InlineRules.drop_sections`.
+  - `ctx.clean.tabs(wikitext)` — extracts `<div id="TabName" class="...">` panes when `InlineRules.tab_class` is set.
+  - `ctx.clean.heading(raw, warnings)` and `ctx.clean.headings_at(body, offset)`.
+
+### `InlineRules`
+
+`InlineRules` is a closed template table:
+
+- `drop`: `frozenset` of lowercase template names removed completely (`cite`, `navbox`).
+- `text_param`: `{lowercase_name: index}` keeping one positional parameter (`{"ruby": 0, "color": -1}`).
+- `content`: `{ExactOrCaseName: ContentSpec(positional=(1,), named=("body",), prefix=(0,))}` for templates that carry body prose with an optional qualifier prefix.
+- `literal`: `{lowercase_name: "replacement" | callable(named_params_dict)}` for fixed expansions.
+- `macros`: `((compiled_regex, replacement), ...)` run after template expansion (e.g. turning `${player}` into `"{user}"`), paired with `macro_shape` regex to catch leftover unexpanded macros.
+- `letters`: character-class regex (e.g. `r"[一-鿿]"` or `r"[A-Za-z]"`) so Guard G3's `min_yield` measures prose letters in the target language rather than markup or filenames.
+
+---
+
+## 6. Identity, roster, and chunking
+
+### `IdentityRules` and `RosterRules`
+
+- `IdentityRules.resolve(pages, roster_titles)` returns `{alt_page_title: (canonical_title, form_kind)}`. Use **only explicit site signals** (templates, infobox links), never fuzzy string similarity.
+- Optional `IdentityRules` hooks: `form_order={"alt": 1}`, `display_facet` (dossier field holding display name), `excluded(pages, roster, evidence)` (removes non-character pages unless they speak lines), and `portrait_key` / `portrait_loose` (links script sprite IDs to roster pages).
+- `RosterRules` derives per-person metadata from `PersonSource` (merged `Dossier` fields/sections across forms): `birthday` (`"MM-DD"` or `None`), `topic_terms`, `faction`, and `reason` (a one-line quote from their material).
+
+### `ChunkPolicy` and `ChunkTemplate`
+
+Each `ChunkTemplate(name, sources, max_chars=900, target=0, max_span=0, shape="")` invokes one of five built-in builders (`shape`, defaulting to `name`): `"lore"`, `"dialogue"`, `"profile"`, `"voice"`, or `"letter"`.
+
+- **`headers`**: per-template context line prepended to every unit for BM25 indexing and citations (e.g. `"[scene] {group} · {scene}{speakers}"`, `"[lore] {page}{path}"`, `"[file] {person}{section}"`).
+- **`labels` and `separators`**: localized words (`subtitle`, `options`, `reply`, `card`, `branch`, `merge`, ...) and punctuation (`label`, `list`, `mark`, `form`, `quote`), falling back to `LABELS` and `SEPARATORS` in `pack.py`.
+- **`kinds` trap**: `ChunkPolicy.kinds` maps `"speech"`, `"subtitle"`, and `"memoir"` to the exact strings your parsers write into `Line.kind` / `Dossier.items`. If your parser writes `kind="caption"` instead of `"subtitle"`, set `kinds={"subtitle": "caption"}` or caption formatting will never trigger.
+
+---
+
+## 7. Wording, holidays, and credits
+
+### `Pack.wording`
+
+`Pack.wording` overrides UI, CLI, agent harness, and tool-schema text; missing keys fall back to neutral English. Start with the core in-world nouns:
+
+- `host.name`, `org.name`, `person.noun`, `person.noun_plural`
+- `user.title`, `user.you`, `pronoun.*`, `clock.in_world`
+
+All valid keys live in `forge/src/dramatis_forge/wording_keys.txt` (generated from `ui/src/i18n/en.ts`, `engine/crates/agent/src/text.rs`, `engine/bins/dramatis-cli/src/chat/text.rs`, and `engine/crates/api/src/tools.rs`). Search those four files to see each key's English default and `{placeholder}` variables:
+
+- Every UI template automatically resolves `{host}`, `{org}`, `{person}`, and `{people}`.
+- Every `harness.*` and `host.*` template resolves `{user}` and `{host}`.
+- Keep `user_placeholder` (default `"{user}"`) unexpanded inside corpus text and personas; the engine substitutes the player's current name at assembly/render time.
+- Write model-facing strings (`harness.*`, `tool.*`) as calm, positive descriptions of the situation — avoid numeric rules or negative imperatives ("do not", "never", "must").
+
+### Fast wording refresh (`forge wording`)
+
+Editing `wording`, `holidays`, `publication` (`credits`), or `wiki.host_avatar_url` does **not** require `forge build` (which clears personas). Stamp them into an existing `.folio` in place:
 
 ```sh
-export DRAMATIS_FOLIO=/path/to/dramatis-artifacts/<pack>/<pack>.folio
-cd engine && cargo run -p dramatis-cli --release -- inspect      # corpus summary
-cargo run -p dramatis-cli --release -- search "<query>" --top-k 6
-cargo run -p dramatis-cli --release -- chat                       # then /list, /talk <person>
+./forge wording
 ```
 
-The About page of the app shows the corpus credits and pack version. To
-try changed wording on an existing folio, copy it to a scratch directory and run
-`forge wording --home <scratch>` against the copy, then point `DRAMATIS_FOLIO` at the copy.
-`forge wording` rewrites only `wording`, `credits`, `host_avatar_url` and the fingerprint.
-Changes to other manifest values (`scene_marker`, `year_offset`, `user_placeholder`,
-`stopwords`) need `forge build`, which empties the persona table until `forge persona`
-restores it from the cache.
+To preview pack wording in the browser dev server (`cd ui && pnpm dev`), export `ui/wording.local.json` (git-ignored):
 
-A save records the pack name and version it was last opened with. Raise
-`Pack.version` when a release changes behaviour, since the app uses it to tell the user the
-corpus changed.
+```sh
+./forge report wording ../ui/wording.local.json
+```
 
-## Licence and distribution
+---
 
-- The app and the forge are Apache-2.0. That licence does not cover a corpus. A corpus
-  carries the terms of its source material, and the pack author is responsible for having
-  the right to redistribute it. Wiki text is commonly under a share-alike licence; a
-  game, book or film's own text usually is not free to copy. Read the terms first.
-- Do not bundle copyrighted text without permission. When in doubt, distribute the pack
-  (rules only, no text) and let each user run `forge sync` themselves.
-- `forge report attribution` writes the per-page provenance (page, revision, editor,
-  history link) needed to honour attribution terms. Give it templates in
-  `packs/<name>/templates/`.
-- Keep generated artifacts (`.archive`, `.rawcache`, `.folio`, reports) out of the engine
-  repository. The forge writes them outside the source tree by default. The `.rawcache` is
-  fetched source text and is never meant to be distributed.
-- Credits: set `Pack.publication` and the forge writes `credits` into the folio manifest.
+## 8. Guards, reports, and unit testing
 
-  | `Publication` field | Manifest `credits` key | Shown in the app |
-  | --- | --- | --- |
-  | `credit_by` | `by` | "Corpus built by {by}" |
-  | `credit_url` | `url` | links that line; `https://` only |
-  | `project_url` | `project` | "Corpus project" link; `https://` only, hidden if it is this repository |
-  | `licence` | `licence` | "Corpus licence: {licence}", or joined with `by` |
+Every `forge build` runs five automated guards; any **high-severity** finding or missed `FigureSpec.target` exits with status `1`:
 
-  The credits line (Settings, About) appears when `by` or `licence` is set. The pack
-  version is shown separately as "Corpus pack {version}". `issue_url` and
-  `contact_email` are only for notice templates. The text around these values comes from
-  the wording keys `about.corpus`, `about.corpus.by`, `about.corpus.licence`,
-  `about.corpus.project` and `about.corpus.version`.
-- `wiki.contact` goes into the User-Agent of every request `forge sync` makes. Use a real
-  contact, keep `rate` modest, and follow the site's rules for bots.
+| Guard | Catches |
+| --- | --- |
+| **G1** | Seed-set shrinkage against `BASELINES.json`, or stored vs produced record mismatches |
+| **G2** | Unhandled templates, unexpanded macros, or parser `ctx.warn(...)` calls |
+| **G3** | Silent zero-record pages (no `ctx.empty(...)`) or pages below `Route.min_yield` |
+| **G4** | Identity resolution violations or roster shrinkage against `BASELINES.json` |
+| **G5** | Unconsumed record kinds, empty/oversized chunks, or duplicate chunk spans |
+
+Explain expected low-severity findings once with `FindingNote(guard, pattern, reason, page="")` so `guards.unattributed` stays at `0`.
+
+### Testing parsers offline
+
+Write fast `pytest` suites against representative wikitext snippets by constructing a `PageContext` directly (or seeding `FakeWiki` as in `forge/tests/conftest.py`):
+
+```python
+from dramatis_forge.pack import PageContext
+from dramatis_forge.wikitext import Cleaner
+from packs.mywiki import PACK, parse_article
+
+def test_parse_article():
+    ctx = PageContext(
+        title="Harbour", wikitext="Lead text.\n== History ==\nFounded early.",
+        revid=42, seed="articles", clean=Cleaner(PACK.inline), tables={},
+    )
+    records = list(parse_article(ctx))
+    assert len(records) == 2
+    assert ctx.drain_warnings() == []
+```
+
+---
+
+## 9. Personas (`persona.py`)
+
+A roster character becomes interactive once the `.folio` `prompts` table holds a `system` slot for them (plus optional `tone`, `capability`, and picked `lines` slots). Characters with fewer than `persona.min_own_units` (default `1`) voice/dialogue units are skipped so the generator never invents a voice from third-person prose alone.
+
+`./forge persona` calls the `persona` role in `$DRAMATIS_HOME/endpoints.toml` (never falling back to `chat`), checks each reply against three gates (**meta leak**, **schema/token budget & user placeholder**, and **prescriptive capability/ignorance claims**), and caches raw replies in `<home>/<pack>/persona/raw/`. After a `forge build` wipes the `.folio` prompt table, re-running `./forge persona` restores cached personas offline with zero model calls.
+
+To customize prompts, section labels, gate lexicons (`meta_terms`, `meta_patterns`, `prescriptive_patterns`, `user_name_patterns`), unit filters (`title_kinds`, `line_drops`), or per-character `Correction` overrides, define `GENERATOR = Generator(...)` in `packs/<name>/persona.py` (`dramatis_forge.persona.Generator`; prompt placeholders: `{name}`, `{forms}`, `{material}`, `{prompt_tokens}`, `{prompt_chars}`, `{capability_chars}`, `{tone_min}`, `{tone_max}`, `{user_rule}`, `{user_placeholder}`).
+
+For quick local experiments without rebuilding a `.folio`, the runtime also loads `$DRAMATIS_HOME/prompts/<subject>.yaml` (`system`, `tone`, `capability`), overriding the `.folio` slots locally.
+
+---
+
+## 10. Reference: `.folio` format & optionality
+
+`forge build` writes a read-only SQLite `.folio` (`format_version = 2`; `Folio::open` in `engine/crates/folio`). All retrieval is lexical (FTS5 BM25 with pre-segmented `jieba` or `char-bigram/1` tokens matching `manifest.segmenter`). If you build a minimal pack — or generate a `.folio` with another tool — only four items are required; everything else degrades gracefully:
+
+| Requirement | Tables / keys | Without optional parts |
+| --- | --- | --- |
+| **Required** | `manifest` (`format_version = 2`), any listed `requires` (`neighbor_expand`), `chunks` (`id`, `ord`, `template`, `page`, `text`), `chunks_fts` (rowid = `ord`) | File is refused with an explicit error naming the missing part. |
+| **Roster & personas** | `persons`, `unit_persons`, `prompts` (`system`, `tone`, `capability`, `lines`, host `in_world`/`meta`/`coldstart`) | Empty roster or read-only library entries; search and neutral host still work. |
+| **Retrieval enrichment** | `aliases`, `cooccur`, `knowledge_scope`, `topic_terms`, `template_stats`, `chunks.span_*` | Plain global BM25 without alias expansion, first-hand boosts, or neighbor widening. |
+| **Presentation** | `wording`, `holidays`, `credits`, `*_url_pattern`, `scene_marker`, `user_placeholder`, `clock.year_offset` | Neutral English defaults, initials instead of avatars, citations without links. |
+
+---
+
+## 11. Licence and distribution
+
+- **Framework vs corpus**: `dramatis` is Apache-2.0, which covers code only. Compiled `.folio` files inherit the copyright and licence obligations of their source material.
+- **When in doubt, ship rules only**: if a source's text may not be redistributed, publish your Python pack (`packs/<name>/`) without `.folio`, `.archive`, or `.rawcache` so users run `forge sync` themselves. Never distribute `*.rawcache`.
+- **Attribution & credits**: supply `packs/<name>/templates/{ATTRIBUTION,NOTICE}.md` (`dramatis_forge/report/attribution.py` lists `{SITE}`, `{PAGE_ROWS}`, `{BUILD_FINGERPRINT}`, etc.) and run `./forge report attribution`. Populate `Pack.publication` (`credit_by`, `credit_url`, `project_url`, `licence`) to display corpus credits on the app's About screen.

@@ -1,5 +1,6 @@
 {
   "name": "dramatis-ui",
+  "description": "Desktop UI for dramatis: React front end over the engine API",
   "private": true,
   "version": "1.2.0",
   "license": "Apache-2.0",

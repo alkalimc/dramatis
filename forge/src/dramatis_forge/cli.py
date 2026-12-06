@@ -2,6 +2,7 @@
 
     sync       network: bring the archive level with the site, then `build`
     build      offline: normalize, samples, folio, evals, reports
+    wording    offline: stamp wording, credits, holidays and host avatar into an existing folio
     baseline   accept or show the counts the guards compare against
     report     regenerate one report, or inspect a page
     persona    network: generate, gate and write personas (maintainer only)

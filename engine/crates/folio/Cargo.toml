@@ -1,6 +1,6 @@
 [package]
 name = "folio"
-description = "Read a .folio knowledge base: units, vectors, roster, aliases, prompts"
+description = "Read a .folio knowledge base: units, lexical index, roster, aliases, prompts"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
