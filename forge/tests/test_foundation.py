@@ -194,16 +194,16 @@ def test_speakers_resolve_by_page_then_portrait_then_alias(tmp_path, pack):
 
 def test_slot_names_are_reworded_and_interface_words_are_caught(pack):
     policy = replace(
-        pack.chunking, voice_words=((r"^Touch$", "when touched"), (r"^Squad(\d*)$", r"in a team \1")),
-        header_taboo=("Touch|Squad",), labels={"voice": "voice"},
+        pack.chunking, voice_words=((r"^TapSlot$", "when tapped"), (r"^Squad(\d*)$", r"in a team \1")),
+        header_taboo=("TapSlot|Squad",), labels={"voice": "voice"},
         section_words=((r"^Elite(\d)$", r"outfit \1"),))
-    assert policy.voice_name("Touch") == "when touched"
+    assert policy.voice_name("TapSlot") == "when tapped"
     assert policy.voice_name("Squad2") == "in a team 2"
     assert policy.voice_name("") == "voice"
     assert policy.voice_name("Other") == "Other"
     assert policy.section_name("Elite0") == "outfit 0"
     test = chunk.engine_meta_test(policy, [])
-    assert test("voice", "p", "[voice] A · Touch") and not test("voice", "p", "[voice] A · when touched")
+    assert test("voice", "p", "[voice] A · TapSlot") and not test("voice", "p", "[voice] A · when tapped")
 
 
 def test_a_skipped_slot_makes_no_unit_and_is_counted(tmp_path, pack):
@@ -374,17 +374,17 @@ def test_term_aliases_land_on_the_canonical_name_and_conflicts_are_reported():
     from dramatis_forge.guards import Ledger
     from dramatis_forge.normalize import check_aliases, term_aliases
     from dramatis_forge.records import Alias, Term
-    redirects = {"Edge": "Sharp", "Isles": "Isles (region)"}
-    terms = [Term(page="g", term="Edge", translations={"en": "Sharp/Blade"}),
+    redirects = {"Edge": "EdgeTool", "Isles": "Isles (region)"}
+    terms = [Term(page="g", term="Edge", translations={"en": "EdgeTool/Blade"}),
              Term(page="g", term="Isles", translations={"en": "Isle", "note": "A place. Long."}),
              Term(page="g", term="Mis", translations={"en": "Mish"})]
     got = term_aliases(terms, {}, redirects)
     # the rendering that equals the canonical name says nothing; the target is never an alias
     assert sorted((a.alias, a.target) for a in got) == [
-        ("A place. Long.", "Isles (region)"), ("Blade", "Sharp"),
+        ("A place. Long.", "Isles (region)"), ("Blade", "EdgeTool"),
         ("Isle", "Isles (region)"), ("Mish", "Mis")]
     assert all(a.target not in redirects for a in got)
-    assert ("Sharp", "Sharp") not in {(a.alias, a.target) for a in got}
+    assert ("EdgeTool", "EdgeTool") not in {(a.alias, a.target) for a in got}
     rep = type("R", (), {"ledger": Ledger()})()
     check_aliases([*got, Alias(alias="Mish", target="Other", kind="realname"),
                    Alias(alias="x", target="Edge", kind="redirect")], redirects, set(), rep)
