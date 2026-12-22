@@ -1,5 +1,7 @@
 # Corpus pack developer guide
 
+[Client setup](../README.md) · [Development](development.md) · [Plugins](plugins.md)
+
 A **corpus pack** teaches `dramatis` how to turn a MediaWiki site into a `.folio` database for the desktop app and terminal client. The split is strict:
 
 - **The forge (`forge/`) owns mechanism**: polite MediaWiki harvesting, incremental sync watermarks, record storage, build guards, lexical indexing, `.folio` packing, structural benchmarks, reports, and persona synthesis.
@@ -8,8 +10,6 @@ A **corpus pack** teaches `dramatis` how to turn a MediaWiki site into a `.folio
 The runtime (`engine/` and `ui/`) reads only the compiled `<pack>.folio` — never your Python pack.
 
 The runnable reference pack in this repository is `forge/tests/toypack/packs/toy/__init__.py` (~190 lines).
-
----
 
 ## 1. Pack layout and discovery
 
@@ -35,8 +35,6 @@ export DRAMATIS_PACK=mywiki               # or pass --pack mywiki per command
 ```
 
 `forge` looks up `packs.<name>`, `dramatis_packs.<name>`, or `<name>`. Build outputs go outside the repository to `dramatis-artifacts/<pack>/` next to the repo (override with `--home <dir>` or `DRAMATIS_FORGE_HOME`).
-
----
 
 ## 2. Minimal starter pack & workflow
 
@@ -110,8 +108,6 @@ cargo run --release -p dramatis-cli -- search "query terms" --top-k 6
 cargo run --release -p dramatis-cli -- chat
 ```
 
----
-
 ## 3. `Pack` fields overview
 
 | Field | Type | Purpose | Toy pack (`packs/toy`) |
@@ -131,8 +127,6 @@ cargo run --release -p dramatis-cli -- chat
 | `tables`, `alias_pages`, `coverage` | harvest & report | Cargo table specs (`table -> fields`), dictionary-only pages (`title -> alias_kind`), `COVERAGE.md` rows. | unset |
 | `figures`, `finding_notes`, `audit`, `tokenizer` | quality gates | `FIGURES.md` specs/targets, reviewed G1–G5 low-severity explanations, `figures --check` settings, token-count tokenizer. | 13 figures, 1 note |
 | `publication`, `text` | provenance & l10n | App `credits` + notice metadata (`Publication`); localized headings for generated reports (`dramatis_forge/text.py`). | 2 `text` keys |
-
----
 
 ## 4. Harvesting: `WikiConfig`, `SeedSet`, `Followup`, and `tables`
 
@@ -157,8 +151,6 @@ Key `SeedSet` flags:
 - `roster=True`: pages represent character entries passed to `IdentityRules`.
 - `fetch=False, corpus=False, alias_kind="redirect"` (or `"disambig"`): resolves redirects or disambiguation links during `scope` into `Alias` records without fetching page bodies.
 - `discovered=True`: populated dynamically during fetch by a `Followup(of_seed="parent", seed="subpages", discover=fn)` when parent pages transclude content from uncategorized subpages.
-
----
 
 ## 5. Parsing pages: `Record` vocabulary, `PageContext`, and `InlineRules`
 
@@ -205,8 +197,6 @@ Inside `def parse_xyz(ctx: PageContext)`:
 - `macros`: `((compiled_regex, replacement), ...)` run after template expansion (e.g. turning `${player}` into `"{user}"`), paired with `macro_shape` regex to catch leftover unexpanded macros.
 - `letters`: character-class regex (e.g. `r"[一-鿿]"` or `r"[A-Za-z]"`) so Guard G3's `min_yield` measures prose letters in the target language rather than markup or filenames.
 
----
-
 ## 6. Identity, roster, and chunking
 
 ### `IdentityRules` and `RosterRules`
@@ -222,8 +212,6 @@ Each `ChunkTemplate(name, sources, max_chars=900, target=0, max_span=0, shape=""
 - **`headers`**: per-template context line prepended to every unit for BM25 indexing and citations (e.g. `"[scene] {group} · {scene}{speakers}"`, `"[lore] {page}{path}"`, `"[file] {person}{section}"`).
 - **`labels` and `separators`**: localized words (`subtitle`, `options`, `reply`, `card`, `branch`, `merge`, ...) and punctuation (`label`, `list`, `mark`, `form`, `quote`), falling back to `LABELS` and `SEPARATORS` in `pack.py`.
 - **`kinds` trap**: `ChunkPolicy.kinds` maps `"speech"`, `"subtitle"`, and `"memoir"` to the exact strings your parsers write into `Line.kind` / `Dossier.items`. If your parser writes `kind="caption"` instead of `"subtitle"`, set `kinds={"subtitle": "caption"}` or caption formatting will never trigger.
-
----
 
 ## 7. Wording, holidays, and credits
 
@@ -254,8 +242,6 @@ To preview pack wording in the browser dev server (`cd ui && pnpm dev`), export 
 ```sh
 ./forge report wording ../ui/wording.local.json
 ```
-
----
 
 ## 8. Guards, reports, and unit testing
 
@@ -290,8 +276,6 @@ def test_parse_article():
     assert ctx.drain_warnings() == []
 ```
 
----
-
 ## 9. Personas (`persona.py`)
 
 A roster character becomes interactive once the `.folio` `prompts` table holds a `system` slot for them (plus optional `tone`, `capability`, and picked `lines` slots). Characters with fewer than `persona.min_own_units` (default `1`) voice/dialogue units are skipped so the generator never invents a voice from third-person prose alone.
@@ -301,8 +285,6 @@ A roster character becomes interactive once the `.folio` `prompts` table holds a
 To customize prompts, section labels, gate lexicons (`meta_terms`, `meta_patterns`, `prescriptive_patterns`, `user_name_patterns`), unit filters (`title_kinds`, `line_drops`), or per-character `Correction` overrides, define `GENERATOR = Generator(...)` in `packs/<name>/persona.py` (`dramatis_forge.persona.Generator`; prompt placeholders: `{name}`, `{forms}`, `{material}`, `{prompt_tokens}`, `{prompt_chars}`, `{capability_chars}`, `{tone_min}`, `{tone_max}`, `{user_rule}`, `{user_placeholder}`).
 
 For quick local experiments without rebuilding a `.folio`, the runtime also loads `$DRAMATIS_HOME/prompts/<subject>.yaml` (`system`, `tone`, `capability`), overriding the `.folio` slots locally.
-
----
 
 ## 10. Reference: `.folio` format & optionality
 
@@ -314,8 +296,6 @@ For quick local experiments without rebuilding a `.folio`, the runtime also load
 | **Roster & personas** | `persons`, `unit_persons`, `prompts` (`system`, `tone`, `capability`, `lines`, host `in_world`/`meta`/`coldstart`) | Empty roster or read-only library entries; search and neutral host still work. |
 | **Retrieval enrichment** | `aliases`, `cooccur`, `knowledge_scope`, `topic_terms`, `template_stats`, `chunks.span_*` | Plain global BM25 without alias expansion, first-hand boosts, or neighbor widening. |
 | **Presentation** | `wording`, `holidays`, `credits`, `*_url_pattern`, `scene_marker`, `user_placeholder`, `clock.year_offset` | Neutral English defaults, initials instead of avatars, citations without links. |
-
----
 
 ## 11. Licence and distribution
 

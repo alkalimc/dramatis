@@ -1,5 +1,7 @@
 # Plugin developer guide
 
+[Client setup](../README.md) · [Development](development.md) · [Corpus packs](corpus-packs.md)
+
 A plugin is an external program that `dramatis` starts on demand and talks to over UTF-8 JSON lines (`stdin` / `stdout`). A plugin can:
 
 - append context lines to a user-started turn (`prompt`),
@@ -8,8 +10,6 @@ A plugin is an external program that `dramatis` starts on demand and talks to ov
 - observe every posted message asynchronously (`message`).
 
 Plugins never receive API keys, run off the UI thread under strict timeouts, and never break a turn when they fail.
-
----
 
 ## Quickstart
 
@@ -38,8 +38,6 @@ Any language that can read lines from `stdin` and flush lines to `stdout` works:
 3. Otherwise dispatch on `method` (`initialize`, `prompt`, `tool`, `tool_result`), write `{"id": <id>, "result": ...}\n` (or `{"id": <id>, "error": {"message": "..."}}\n`), and **flush `stdout` immediately**.
 4. Send all diagnostics to `stderr` (`$DRAMATIS_HOME/logs/plugin-<name>.log`), never `stdout`.
 
----
-
 ## Protocol overview
 
 | Method | Kind | When called | Request `params` | Expected `result` | Limits |
@@ -51,8 +49,6 @@ Any language that can read lines from `stdin` and flush lines to `stdout` works:
 | `message` | Notification | Any message posted | `{id, channel, author, text, service, at}` | *(no reply)* | 256-event shared queue; drops newest when full |
 
 Maximum line sizes: outgoing requests over **48 KiB** are not sent (counted as a failure); incoming replies over **64 KiB** fail the call.
-
----
 
 ## Directory layout and manifest (`plugin.toml`)
 
@@ -95,8 +91,6 @@ Manifest rules:
 - **Static tool declaration**: tools live in `plugin.toml` rather than in `initialize` so Settings can display a plugin's capabilities before starting it and conversation tool lists never depend on a live child process.
 - **Validation**: unknown top-level keys are ignored; an unknown hook name, bad tool name, or `protocol != 1` marks the manifest invalid (shown with the reason in Settings).
 
----
-
 ## Process lifecycle, wire format, and environment
 
 The engine spawns an enabled plugin on the first hook or tool call that needs it and keeps the process alive while it stays enabled. Calls to a single plugin are serialized one at a time.
@@ -134,8 +128,6 @@ The child process starts with a cleared environment containing only:
 - Plugin metadata: `DRAMATIS_PLUGIN_DIR` (absolute path to the plugin folder) and `DRAMATIS_PLUGIN_NAME`
 
 User variables (`HOME`, `USERPROFILE`, `PYTHONPATH`, `VIRTUAL_ENV`, `APPDATA`, etc.) are **not** inherited.
-
----
 
 ## Hook reference
 
@@ -186,16 +178,12 @@ Queued for every message written to any channel (user, character, host, and `ser
 - **Params**: `id` (message ID), `channel` (channel ID), `author` (`{"kind": "user"}`, `{"kind": "host"}`, or `{"kind": "person", "id": "..."}`), `text` (clipped to 8,000 characters), `service` (boolean), `at` (ISO-8601 timestamp).
 - Fire-and-forget: queued on a bounded 256-item buffer so a slow plugin never stalls chat delivery.
 
----
-
 ## Failure handling and security
 
 - **Process recovery & circuit breaker**: if a plugin fails to start, times out, exits unexpectedly, closes its pipe, or emits invalid/oversized JSON, that call contributes nothing and the child process is killed. It restarts cleanly on the next call. After **3 consecutive process failures**, the plugin enters a **stopped** state until toggled off and back on in Settings. Application-level `{"error": {"message": "..."}}` replies do **not** count as process failures.
 - **Trust boundary**: plugins are **not OS-sandboxed** — they run with your user account's filesystem and network permissions. Enable only plugins you trust.
 - **Key isolation**: API keys live exclusively in the OS keychain and are never exposed via environment variables, files, or plugin IPC.
 - **Data exposure**: `prompt` and `message` see chat text; `tool_result` sees tool arguments and outputs (including retrieved passages and memories). A plugin with `hooks = []` and no `[[tools]]` is never started.
-
----
 
 ## Practical tips and debugging
 

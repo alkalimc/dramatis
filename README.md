@@ -1,17 +1,14 @@
 # dramatis
 
-Turn a collaborative MediaWiki site into a retrieval-grounded character chat application: an offline **forge** (Python) harvests and compiles the wiki into a single `.folio` SQLite corpus, and a local **engine** (Rust) powers both the desktop app (Tauri + React) and the terminal client.
+Build a character chat app from a MediaWiki site. The Python forge syncs revisions and compiles a portable SQLite `.folio`. The desktop and terminal clients share the Rust engine, saves and settings. Domain rules and character prompts come from an external corpus pack.
 
-Domain-specific rules — which pages to harvest, how to parse templates and dialogue scripts, character identity resolution, UI/in-world wording, and persona prompts — live in an external **corpus pack**. This repository ships the framework only.
-
-```text
-forge/    Python 3.13   sync · build · wording · baseline · report · persona
-engine/   Rust 2024     crates: folio · index · eval · world · llm · plugin · agent · api · runtime
-                        bins:   dramatis (desktop app, Tauri 2) · dramatis-cli · dramatis-migrate
-ui/       TypeScript    React 19 + Vite front end over the engine's `api` commands
-```
-
----
+| Start here | What you need |
+| --- | --- |
+| [Inspect a corpus](#corpus-inspection--evaluation-dramatis-cli) | A `.folio` and the terminal binary. Lexical search runs locally. |
+| [Chat on desktop or in a terminal](#running-the-clients) | A corpus and a [configured endpoint](#endpoints-and-api-keys) |
+| [Compile a corpus](#building-corpora-forge) | A [corpus pack](docs/corpus-packs.md) and the forge |
+| [Write a plugin](docs/plugins.md) | An executable that speaks JSON Lines |
+| [Develop and test](docs/development.md) | Toolchains for the components you change |
 
 ## Requirements
 
@@ -19,9 +16,7 @@ ui/       TypeScript    React 19 + Vite front end over the engine's `api` comman
 - **Node 24.15+** and **pnpm 12.3.4** (`ui/`, required only to build or develop the desktop UI).
 - **Python 3.13** with [uv](https://docs.astral.sh/uv/) (`forge/`, required only to build or update corpora).
 - **Platforms**: the desktop app runs on **macOS 13+** (Apple Silicon) and **Windows 10/11** (x64, WebView2). `forge`, `dramatis-cli`, and `dramatis-migrate` are cross-platform.
-- **A `.folio` corpus** (built from a [corpus pack](docs/corpus-packs.md)) and an LLM API endpoint.
-
----
+- **Chat** requires a `.folio` and an LLM API endpoint. Search and inspection need only the corpus.
 
 ## Endpoints and API keys
 
@@ -55,8 +50,6 @@ persona = { profile = "example", model = "model-a" }    # required for `forge pe
 - **Local model servers**: requests to `localhost`, `127.0.0.1`, and `::1` always connect directly, bypassing system and custom proxies. Remote traffic follows **Settings → Network** (`network.toml`: direct, system proxy, or custom proxy).
 - **Usage quota**: calls are metered over a rolling one-hour window according to the active intensity tier (`/tier` or the app's system drawer; `ultra` disables the window). User-initiated turns wait when the window is full rather than failing.
 
----
-
 ## Running the clients
 
 Both clients run on the same Rust runtime (`engine/crates/runtime`), share `$DRAMATIS_HOME` (`saves/`, `endpoints.toml`, `network.toml`, `plugins/`), and can even stay open side by side against the same save.
@@ -71,7 +64,7 @@ pnpm dev                             # terminal 1: Vite dev server on 127.0.0.1:
 cd engine && cargo run -p dramatis   # terminal 2: debug desktop app
 ```
 
-Production bundles require building `ui/dist` first (`cd ui && pnpm build`), then running `pnpm tauri build` (on Windows, `pnpm tauri build --bundles nsis` builds the installer).
+Build `ui/dist` with `pnpm build` in `ui/`. Run the Tauri CLI from `engine/bins/dramatis/`, where the app configuration lives. See [development and signing](docs/development.md).
 
 Key capabilities:
 - Direct chats, multi-character groups, and a host channel, with side-panel dossiers, source passage inspection, image attachments, optional read-aloud (`tts`), and save management/password encryption.
@@ -116,8 +109,6 @@ cd engine && cargo build --release -p dramatis-cli
 ./target/release/dramatis-cli --folio <pack>.folio bench
 ```
 
----
-
 ## Saves and version upgrades
 
 Each save is a single SQLite file at `$DRAMATIS_HOME/saves/<name>.sqlite` (optionally encrypted via SQLCipher; forgotten passwords cannot be recovered). Saves store generated world state only — messages, memories, events, relationships, attachments, and settings — while prompts are reconstructed from current code and the `.folio` at runtime.
@@ -131,8 +122,6 @@ cargo run --release -p dramatis-migrate -- <save>.sqlite --in-place     # upgrad
 ```
 
 Omitting `--in-place` writes `<save>.v2.sqlite` next to the original (or `--out <path>`). Pass `--folio <pack>.folio` to stamp the current pack name and version; encrypted saves prompt for their password and remain encrypted.
-
----
 
 ## Building corpora (`forge`)
 
@@ -159,46 +148,10 @@ Artifacts are written outside this repository to `dramatis-artifacts/<pack>/` (o
    Raw model replies are cached under `persona/raw/`; after `forge build` recreates `<pack>.folio`, re-running `./forge persona` restores unchanged personas offline without API calls.
 3. **Individual reports**: `./forge report samples | figures [--show | --check <dir>] | coverage | attribution [--editors] | inspect <title> | wording <out.json>`.
 
----
-
 ## Extending dramatis
 
 - **Write a corpus pack**: see [docs/corpus-packs.md](docs/corpus-packs.md) and the self-contained reference pack in `forge/tests/toypack/packs/toy/__init__.py`.
 - **Write a plugin**: see [docs/plugins.md](docs/plugins.md) and copy `examples/plugins/dice/` to add custom tools, prompt lines, tool-output filters, or message observers in any language.
-
----
-
-## macOS code signing (avoid repeated keychain prompts)
-
-Ad-hoc debug builds change code identity on every recompile, causing macOS Keychain to re-prompt for profile keys. Create a local self-signed **Code Signing** certificate once in **Keychain Access → Certificate Assistant → Create a Certificate** (for example named `dramatis`), verify it with `security find-identity -p codesigning`, and sign builds with a stable identifier:
-
-```sh
-# Terminal client
-cd engine && cargo build --release -p dramatis-cli
-codesign --force --sign dramatis --identifier dramatis.cli target/release/dramatis-cli
-
-# Desktop bundle
-cd ui && pnpm build
-cd ../engine/bins/dramatis && npx --prefix ../../../ui tauri build --bundles app
-cd ../.. && xattr -cr target/release/bundle/macos/dramatis.app
-codesign --force --deep --sign dramatis target/release/bundle/macos/dramatis.app
-```
-
-To build with custom app icons, generate an icon set via `tauri icon <image> -o <dir>` and pass `--config '{"bundle":{"icon":[...]}}'` to `tauri build`.
-
----
-
-## Development and checks
-
-- **Forge**: `cd forge && make test lint && make contract`
-- **Engine**: `cd engine && cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace`
-- **UI**: `cd ui && pnpm exec tsc --noEmit && pnpm exec vitest run`
-- **Generated contracts** (never edit by hand):
-  - `ui/src/api/gen.ts`: regenerate with `cd engine && cargo test -p dramatis --test bindings`
-  - `engine/crates/api/tests/tools.snapshot.json`: update with `UPDATE_SNAPSHOTS=1 cargo test -p api --test tools`
-  - `forge/src/dramatis_forge/wording_keys.txt`: update with `cd forge && UPDATE_SNAPSHOTS=1 .venv/bin/python -m pytest -q tests/test_wording_keys.py`
-
----
 
 ## Licence
 
