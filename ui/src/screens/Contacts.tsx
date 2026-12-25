@@ -1,9 +1,9 @@
+import { CardBar, Card } from "../ui/ayu";
 import { useState } from "react";
 import { useT } from "../i18n";
 import { activityText } from "../lib/format";
 import { hasPersona } from "../lib/persona";
 import { useActions, useDispatch, useStore } from "../store";
-import { Dialog } from "../ui/Dialog";
 import { PeopleSearch, personEntry } from "./PeopleList";
 
 /** Everyone on the roster in one searchable list; a click opens the conversation with them. */
@@ -18,10 +18,8 @@ export function ContactsCard() {
   const rows = (roster?.groups ?? []).flatMap((g) => g.rows).filter((r) => r.mode !== "disabled" && (!term || r.person.name.toLowerCase().includes(term)));
 
   return (
-    <Dialog title={t("menu.contacts")} onClose={close} className="contacts-card" hideTitle>
-      <h3 className="card-title" aria-hidden="true">
-        {t("menu.contacts")}
-      </h3>
+    <Card layout="panel" title={t("menu.contacts")} onClose={close} className="contacts-card">
+      <CardBar title={t("menu.contacts")} onClose={close} />
       <PeopleSearch
         value={q}
         onChange={setQ}
@@ -33,11 +31,6 @@ export function ContactsCard() {
         autoFocus
         onPick={(e) => void actions.openDirect(e.key)}
       />
-      <p className="text-actions contacts-foot">
-        <button type="button" className="text-btn" onClick={close}>
-          {t("drawer.close")}
-        </button>
-      </p>
-    </Dialog>
+    </Card>
   );
 }

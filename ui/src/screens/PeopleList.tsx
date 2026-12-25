@@ -1,7 +1,7 @@
-import { useId, type KeyboardEvent, type ReactNode } from "react";
+import { Icon, SearchField } from "../ui/ayu";
+import { type KeyboardEvent, type ReactNode } from "react";
 import type { PersonRef } from "../api";
 import { Avatar } from "../ui/Avatar";
-import { Icon } from "../ui/Icon";
 
 /**
  * Everywhere the user chooses or browses people uses this family: the contacts card, the
@@ -118,18 +118,12 @@ export function PeopleSearch({
   autoFocus?: boolean;
   onPick: (e: Entry) => void;
 }) {
-  const id = useId();
   const first = entries.find((e) => !e.disabled);
   return (
     <div className="people-search">
       <div className="people-search-bar">
-        <Icon name="search" size={20} />
-        <label htmlFor={id} className="sr-only">
-          {label ?? placeholder}
-        </label>
-        <input
-          id={id}
-          type="search"
+        <SearchField
+          label={label ?? placeholder}
           autoFocus={autoFocus}
           value={value}
           placeholder={placeholder}
@@ -161,7 +155,7 @@ export function PickedChips({ people, remove, onRemove }: { people: PersonRef[];
       {people.map((p) => (
         <li key={p.id}>
           <button type="button" className="chip on" aria-label={remove(p)} onClick={() => onRemove(p)}>
-            {p.name} ×
+            {p.name} <Icon name="close" size={16} />
           </button>
         </li>
       ))}

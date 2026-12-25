@@ -25,7 +25,7 @@ test("the picker lists the favorites, the host and every person, the one in the 
   renderApp();
   await list();
   const dialog = await forwardPicker(user);
-  const names = within(dialog).getAllByRole("button").map((b) => b.querySelector("span:last-child")!.textContent);
+  const names = within(within(dialog).getByRole("list")).getAllByRole("button").map((b) => b.querySelector(".person-name")!.textContent);
   expect(names.slice(0, 2)).toEqual(["Favorites", "Host"]);
   expect(names).toContain("Mira Vale");
   expect(names).toContain("Oren Lark");

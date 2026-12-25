@@ -1,6 +1,7 @@
 // The page never scrolls: the window is the app, and every pane scrolls inside itself.
 // jsdom does no layout, so this reads the rules that make it so.
 import { expect, test } from "vitest";
+import ayu from "./ayu.css?raw";
 import base from "./base.css?raw";
 import chat from "./chat.css?raw";
 import layout from "./layout.css?raw";
@@ -96,7 +97,7 @@ test("the list a select opens has the theme's surface and ink, not the browser's
 });
 
 test("the settings card is one size for every page: a fixed height, with only the body scrolling", () => {
-  const card = rule(layout, ".dialog.settings-card");
+  const card = rule(layout, ".dialog.ayu-panel");
   expect(card).toMatch(/height:\s*min\(var\(--settings-h\),\s*90vh\)/);
   expect(card).toMatch(/overflow:\s*hidden/);
   expect(rule(layout, ".settings-scroll")).toMatch(/overflow-y:\s*auto/);
@@ -104,8 +105,17 @@ test("the settings card is one size for every page: a fixed height, with only th
   for (const css of [layout, panels]) {
     const flat = css.replace(/\/\*[\s\S]*?\*\//g, "");
     for (const m of flat.matchAll(/([^{}]*settings-(?:page|card|scroll)[^{}]*)\{([^{}]*)\}/g)) {
-      if (m[1].includes(".dialog.settings-card") && !m[1].includes(",")) continue;
       expect(m[2], m[1]).not.toMatch(/(^|[\s;])(?:max-)?height\s*:|min-height\s*:\s*[1-9]/);
     }
   }
+});
+
+test("rows, fields and paired inputs share one inset and choices reach both card edges", () => {
+  for (const selector of [".sx-title", ".sx-row", ".sx-body", ".sx-note", ".sx-field", ".sx-pair"]) {
+    expect(rule(ayu, selector), selector).toContain("var(--gutter)");
+  }
+  expect(rule(ayu, ".sx-pair .sx-field")).toMatch(/padding:\s*0;/);
+  expect(rule(ayu, ".sx-body .sx-choices")).toContain("calc(var(--gutter) * -1)");
+  expect(rule(ayu, ".ayu-bar")).toContain("var(--head-h)");
+  expect(rule(ayu, ".sx-row")).toContain("var(--row-s)");
 });

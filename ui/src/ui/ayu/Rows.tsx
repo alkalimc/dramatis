@@ -1,5 +1,6 @@
 import { useId, type ReactNode } from "react";
-import { Icon, type IconName } from "./Icon";
+import { Icon, type IconName } from "../Icon";
+import { Switch } from "./Switch";
 
 /**
  * The parts every settings page is built from, so that all of them look and behave alike:
@@ -17,11 +18,11 @@ export function SettingsPage({ label, children }: { label: string; children: Rea
 }
 
 /** A titled group of rows. The title is optional for a page that is one group. */
-export function Section({ title, children, className = "" }: { title?: string; children: ReactNode; className?: string }) {
-  // Not a landmark: the page is the region, a section is only a visual group under its heading.
+export function Section({ title, children, className = "", hiddenTitle = false, labelled = false }: { title?: string; children: ReactNode; className?: string; hiddenTitle?: boolean; labelled?: boolean }) {
+  const titleId = useId();
   return (
-    <section className={`sx ${className}`.trim()}>
-      {title && <h3 className="sx-title">{title}</h3>}
+    <section className={`sx ${className}`.trim()} aria-labelledby={labelled && title ? titleId : undefined}>
+      {title && <h3 id={titleId} className={hiddenTitle ? "sr-only" : "sx-title"}>{title}</h3>}
       {children}
     </section>
   );
@@ -49,6 +50,7 @@ export type RowProps = Common &
     | { kind: "toggle"; checked: boolean; onChange: (on: boolean) => void; disabled?: boolean; name?: string }
     | { kind: "check"; checked: boolean; onChange: (on: boolean) => void; disabled?: boolean }
     | { kind: "choice"; group: string; checked: boolean; onChange: () => void }
+    | { kind: "edit"; value: string; open?: boolean; onClick: () => void }
     | { kind: "info"; value?: ReactNode }
   );
 
@@ -83,7 +85,7 @@ export function Row(props: RowProps) {
         {text}
         {p.value && <span className="sx-value">{p.value}</span>}
         <span className="sx-go">
-          <Icon name="chevron" size={18} />
+          <Icon name="chevronRight" size={18} />
         </span>
       </button>
     );
@@ -94,6 +96,15 @@ export function Row(props: RowProps) {
       <button type="button" className={`sx-row sx-act${p.tone === "danger" ? " sx-danger" : ""}`} disabled={p.disabled} aria-busy={p.busy || undefined} onClick={p.onClick}>
         {lead}
         {text}
+      </button>
+    );
+  }
+  if (props.kind === "edit") {
+    return (
+      <button type="button" className="sx-row" aria-expanded={props.open} onClick={props.onClick}>
+        {lead}
+        {text}
+        <span className="sx-value" title={props.value}>{props.value}</span>
       </button>
     );
   }
@@ -110,7 +121,7 @@ export function Row(props: RowProps) {
   const p = props as Extract<RowProps, { kind: "toggle" | "check" | "choice" }>;
   const input =
     p.kind === "toggle" ? (
-      <input type="checkbox" role="switch" name={p.name} checked={p.checked} disabled={p.disabled} aria-labelledby={labelId} aria-describedby={hint ? hintId : undefined} onChange={(e) => p.onChange(e.target.checked)} />
+      <Switch name={p.name} checked={p.checked} disabled={p.disabled} aria-labelledby={labelId} aria-describedby={hint ? hintId : undefined} onChange={p.onChange} />
     ) : p.kind === "check" ? (
       <input type="checkbox" checked={p.checked} disabled={p.disabled} aria-labelledby={labelId} aria-describedby={hint ? hintId : undefined} onChange={(e) => p.onChange(e.target.checked)} />
     ) : (
@@ -147,4 +158,13 @@ export function Field({ label, htmlFor, children, hint, hintId }: { label: React
       )}
     </div>
   );
+}
+
+/** Side-by-side labelled inputs use the same outer inset as a single Field. */
+export function FieldPair({ children }: { children: ReactNode }) {
+  return <div className="sx-pair">{children}</div>;
+}
+
+export function InlineField({ label, children }: { label: string; children: ReactNode }) {
+  return <label className="sx-field"><span>{label}</span>{children}</label>;
 }

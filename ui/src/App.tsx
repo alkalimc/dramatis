@@ -8,7 +8,7 @@ import { DOCK_MIN_REM, LIST_FOLDS } from "./lib/breakpoints";
 import { inLibrary } from "./lib/library";
 import { readFresh } from "./lib/fresh";
 import { isDark } from "./lib/prefs";
-import { Icon, type IconName } from "./ui/Icon";
+import { Icon, IconButton, type IconName } from "./ui/ayu";
 import { BackToTop } from "./ui/BackToTop";
 import { ErrorBoundary } from "./ui/ErrorBoundary";
 import { ChatList } from "./screens/ChatList";
@@ -361,9 +361,7 @@ function DrawerPane({ drawer }: { drawer: Drawer }) {
       aria-label={drawer.kind === "channel" ? t("channel.group_info") : drawer.kind === "host" ? t("host.name") : t("nav.roster")}
       onKeyDown={(e) => e.key === "Escape" && dispatch({ type: "drawer", drawer: null })}
     >
-      <button type="button" className="icon close" aria-label={t("drawer.close")} title={t("drawer.close")} onClick={() => dispatch({ type: "drawer", drawer: null })}>
-        <Icon name="close" size={20} />
-      </button>
+      <IconButton className="close" icon="close" label={t("drawer.close")} onClick={() => dispatch({ type: "drawer", drawer: null })} />
       <div ref={scroll} className="drawer-scroll">
         {drawer.kind === "person" && <PersonDrawer id={drawer.id} />}
         {drawer.kind === "host" && <HostDrawer />}

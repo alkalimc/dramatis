@@ -1,0 +1,246 @@
+/* Shared geometry for cards, tools, search and rows. */
+.ayu-bar {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--s-1);
+  min-height: var(--head-h);
+  padding-inline: var(--gutter) var(--s-3);
+  background: var(--panel);
+}
+.ayu-bar:has(.ayu-tool:first-child) { padding-left: var(--s-3); }
+.ayu-title {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--fs-lg);
+  font-weight: var(--fw-strong);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+button.ayu-tool {
+  flex: none;
+  width: var(--tool-size);
+  height: var(--tool-size);
+}
+.ayu-search { padding: 0 var(--gutter) var(--s-3); }
+.search-field {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  min-width: 0;
+  padding: 0 var(--s-3);
+  border-radius: var(--r-pill);
+  background: var(--field);
+  border: 1px solid transparent;
+  color: var(--muted);
+  height: var(--search-h);
+  min-height: var(--search-h);
+}
+.search-field:focus-within {
+  border-color: var(--accent);
+}
+.search-field input {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  border: none;
+  background: none;
+  width: 100%;
+  padding: 0;
+  box-shadow: none;
+}
+.icon-svg { display: block; flex: none; }
+.ayu-bar + .pc-head { padding-top: var(--s-2); }
+button.settings-head {
+  padding: var(--s-2) var(--gutter) var(--s-4);
+  gap: var(--s-4);
+}
+.settings-head .left-name { font-size: var(--fs-lg); }
+/* ---- the parts of a settings page (ui/ayu/Rows.tsx) ---- */
+/* Sections are told apart by a band, as in a desktop messenger's settings: no boxes. */
+.sx {
+  display: flex;
+  flex-direction: column;
+  padding: var(--s-1) 0 var(--s-2);
+}
+.sx + .sx,
+.settings-head + .sx {
+  border-top: var(--section-gap) solid var(--band);
+}
+.sx-title {
+  margin: 0;
+  padding: var(--s-3) var(--gutter) var(--s-1);
+  color: var(--accent);
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-strong);
+}
+.sx-row {
+  display: flex;
+  align-items: center;
+  gap: var(--s-4);
+  white-space: normal;
+  overflow-wrap: anywhere;
+  width: 100%;
+  min-height: var(--row-s);
+  padding: var(--s-1) var(--gutter);
+  background: none;
+  border: none;
+  border-radius: 0;
+  color: var(--ink);
+  font-weight: var(--fw);
+  text-align: left;
+  justify-content: flex-start;
+  cursor: pointer;
+}
+.sx-plain {
+  cursor: default;
+}
+button.sx-row:hover:not(:disabled),
+label.sx-row:hover {
+  background: var(--hover);
+}
+button.sx-row:focus-visible,
+label.sx-row:has(input:focus-visible) {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+.sx-lead {
+  flex: none;
+  display: inline-flex;
+  width: var(--s-5);
+  justify-content: center;
+  color: var(--stamp);
+}
+.sx-lead:empty {
+  display: none;
+}
+.sx-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.sx-hint {
+  color: var(--muted);
+  font-size: var(--fs-sm);
+}
+.sx-value {
+  flex: none;
+  max-width: 45%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--accent);
+}
+.sx-go {
+  flex: none;
+  display: inline-flex;
+  color: var(--muted);
+}
+.sx-act .sx-label {
+  color: var(--accent);
+}
+.sx-danger .sx-label,
+.sx-danger .sx-lead {
+  color: var(--danger);
+}
+.sx-row:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.sx-note {
+  margin: 0;
+  padding: var(--s-2) var(--gutter) 0;
+  color: var(--muted);
+  font-size: var(--fs-sm);
+}
+.sx-note.sx-flush {
+  padding-inline: 0;
+}
+.sx-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-3);
+  padding: var(--s-2) var(--gutter);
+}
+.sx-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-1);
+  padding: var(--s-1) var(--gutter);
+  color: var(--muted);
+  font-size: var(--fs-sm);
+}
+.sx-field input,
+.sx-field select {
+  color: var(--ink);
+  font-size: var(--fs-md);
+  min-width: 0;
+}
+.sx-pair {
+  display: flex;
+  gap: var(--s-4);
+  padding: var(--s-1) var(--gutter);
+}
+.sx-pair .sx-field {
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+}
+/* A form placed in a section's body keeps its own gutter; choice rows inside it reach the card's edges. */
+.sx-body .sx-choices {
+  margin-inline: calc(var(--gutter) * -1);
+}
+.sx > .field-group {
+  padding: var(--s-1) var(--gutter);
+}
+/* On the first-run and picker cards the same sections reach the card's edges, as in the settings card. */
+.card { --gutter: var(--s-4); }
+.card .sx,
+.card > .sx-choices {
+  margin-inline: calc(var(--gutter) * -1);
+}
+
+.sx-body .sx-field, .sx-body .sx-note { padding-inline: 0; }
+.sx-row input:is([type="radio"], [type="checkbox"]) { flex: none; margin: 0; }
+.sx-row input:is([type="radio"], [type="checkbox"]):not([role="switch"]) {
+  width: var(--ic-sm);
+  height: var(--ic-sm);
+}
+.pc-rows { background: var(--panel); border-top: var(--section-gap) solid var(--band); }
+.person-page button.back { display: inline-flex; text-decoration: none; }
+.dialog:not(.lightbox) { border-radius: var(--r-sm); }
+.dialog > h2:not(.sr-only) { font-size: var(--fs-lg); margin: 0 0 var(--s-4); }
+.dialog .people-search-bar { padding: 0 0 var(--s-3); border-bottom: none; }
+.dialog > .people-search .people-search-bar { padding-inline: var(--gutter); }
+.dialog > .people-search button.person-row { padding-inline: var(--gutter); }
+.dialog .row.end { flex-wrap: wrap; }
+button.ayu-button {
+  font-weight: var(--fw-strong);
+  border-radius: var(--r-pill);
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.field-row > .search-field { flex: 1 1 12rem; height: var(--ctl); min-height: var(--ctl); }
+.field-row > select { max-width: 100%; min-width: 0; }
+.page-body .drawer-head {
+  min-height: var(--head-h);
+  align-items: center;
+  gap: var(--s-2);
+}
+.page-body .drawer-head p { margin: 0; color: var(--secondary); font-size: var(--fs-sm); }
+.page-body .drawer-head h2 { font-size: var(--fs-lg); }
+@media (max-width: 520px) {
+  .app { --gutter: var(--s-4); }
+  .overlay { padding: var(--s-2); grid-template-columns: minmax(0, 1fr); }
+  .dialog { max-height: calc(100dvh - var(--s-4)); }
+  .dialog.ayu-panel {
+    height: min(var(--settings-h), 100dvh - var(--s-4));
+  }
+}

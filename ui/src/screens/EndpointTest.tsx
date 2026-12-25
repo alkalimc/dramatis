@@ -1,3 +1,4 @@
+import { Button } from "../ui/ayu";
 import { useEffect, useState } from "react";
 import { settle, type EndpointTest, type Failure } from "../api";
 import { useT } from "../i18n";
@@ -49,9 +50,9 @@ export function EndpointTester({
   const route = result && !result.ok && (result.failure === "address" || result.failure === "timeout");
   return (
     <div className="endpoint-test">
-      <button type="button" className="ghost" disabled={busy || !model.trim()} aria-busy={busy} aria-label={label} title={t("endpoints.test.hint")} onClick={() => void run()}>
+      <Button variant="secondary" disabled={busy || !model.trim()} aria-busy={busy} aria-label={label} title={t("endpoints.test.hint")} onClick={() => void run()}>
         {busy ? t("endpoints.test.busy") : t("endpoints.test")}
-      </button>
+      </Button>
       <div role="status" aria-live="polite">
         {result?.ok && <p className="small">{result.reply ? t("endpoints.test.ok", { ms: result.latency_ms, reply: result.reply }) : t("endpoints.test.ok.empty", { ms: result.latency_ms })}</p>}
         {result && !result.ok && result.failure && (

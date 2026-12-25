@@ -1,3 +1,4 @@
+import { Button } from "../ui/ayu";
 import { useId, useState } from "react";
 import type { PersonRef } from "../api";
 import { useT, useUserName } from "../i18n";
@@ -72,7 +73,7 @@ export function GroupInfo({ id }: { id: string }) {
               {t("group.rename")}
             </label>
             <input id={nameId} value={draft} autoFocus placeholder={groupTitle({ ...group, name: null } as typeof group, t, me)} onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => e.key === "Escape" && setEditing(false)} />
-            <button type="submit">{t("you.save")}</button>
+            <Button type="submit">{t("you.save")}</Button>
           </form>
         ) : (
           <h2 className="info-name">
@@ -148,10 +149,10 @@ export function GroupInfo({ id }: { id: string }) {
               }}
             />
             <p className="row end">
-              <button type="button" className="ghost" onClick={() => setDescribing(false)}>
+              <Button variant="secondary" onClick={() => setDescribing(false)}>
                 {t("group.cancel")}
-              </button>
-              <button type="submit">{t("you.save")}</button>
+              </Button>
+              <Button type="submit">{t("you.save")}</Button>
             </p>
           </form>
         ) : group.topic?.trim() ? (
@@ -187,9 +188,9 @@ export function GroupInfo({ id }: { id: string }) {
             else dispatch({ type: "drawer", drawer: e.key === HOST_ID ? { kind: "host" } : { kind: "person", id: e.key } });
           }}
         />
-        <button type="button" className="ghost" onClick={() => setAdding(true)}>
+        <Button variant="secondary" onClick={() => setAdding(true)}>
           {t("group.members.add")}
-        </button>
+        </Button>
         {adding && (
           <Dialog title={t("group.members.add.title")} onClose={() => setAdding(false)}>
             <PersonPicker

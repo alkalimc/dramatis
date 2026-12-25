@@ -636,28 +636,6 @@ details.more > .field + .field,
 }
 
 /* ---- the user's own card (modal) ---- */
-.dialog.profile-card {
-  width: min(var(--card-w), 100%);
-  padding: 0;
-  background: var(--panel);
-}
-.pc-bar {
-  display: flex;
-  justify-content: flex-end;
-  gap: var(--s-2);
-  padding: var(--s-3) var(--s-3) 0;
-}
-.pc-bar-edit {
-  gap: var(--s-3);
-  align-items: center;
-  justify-content: space-between;
-  padding-bottom: var(--s-2);
-}
-.pc-title {
-  flex: 1;
-  font-size: var(--fs-lg);
-  font-weight: var(--fw-strong);
-}
 .pc-head {
   display: flex;
   flex-direction: column;
@@ -665,12 +643,6 @@ details.more > .field + .field,
   gap: var(--s-1);
   padding: 0 var(--s-4) var(--s-4);
   background: var(--panel);
-}
-.profile-card .pc-bar:not(.pc-bar-edit) + .pc-head {
-  margin-top: calc(var(--s-3) * -1);
-}
-.pc-head .avatar-xl {
-  --size: 7.5rem;
 }
 .pc-name {
   margin: var(--s-2) 0 0;
@@ -703,44 +675,6 @@ button.camera-btn:hover:not(:disabled) {
 .pc-failed {
   margin: 0;
   color: var(--danger);
-}
-.pc-rows {
-  background: var(--raised);
-  padding: var(--s-1) 0;
-}
-.info-row {
-  display: flex;
-  align-items: center;
-  justify-content: flex-start;
-  gap: var(--s-4);
-  width: 100%;
-  min-height: var(--row-s);
-  padding: var(--s-2) var(--s-4);
-  background: none;
-  border: none;
-  border-radius: 0;
-  color: var(--ink);
-  font-weight: var(--fw);
-  text-align: left;
-}
-button.info-row:hover {
-  background: var(--hover);
-}
-.info-row .icon-svg {
-  flex: none;
-  color: var(--muted);
-}
-.info-label {
-  flex: none;
-}
-.info-value {
-  flex: 1;
-  min-width: 0;
-  text-align: right;
-  color: var(--accent);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 .pc-field {
   display: flex;

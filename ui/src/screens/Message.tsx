@@ -1,3 +1,4 @@
+import { Button } from "../ui/ayu";
 import { memo, useCallback, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { Author, Message, Quote, ToolAction } from "../api";
@@ -53,26 +54,24 @@ function Choices({ actions, message, lead }: { actions: ToolAction[]; message: M
       {lead && <p className="service-line">{lead}</p>}
       {choices.map((c) =>
         c.kind === "invite" ? (
-          <button
+          <Button
             key={`i:${c.channel}:${c.id}`}
-            type="button"
-            className="ghost"
+            variant="secondary"
             onClick={async () => {
               if ((await acts.attempt(api.commands.openInvite(message.id, c.action, c.id))) === undefined) return;
               await acts.refreshChannels();
             }}
           >
             {t("choice.invite", { name: c.name })}
-          </button>
+          </Button>
         ) : c.kind === "person" ? (
-          <button key={`p:${c.id}`} type="button" className="ghost" onClick={() => (c.found === undefined ? acts.openDirect(c.id) : acts.openFound(message.id, c.found, c.id, c.name))}>
+          <Button key={`p:${c.id}`} variant="secondary" onClick={() => (c.found === undefined ? acts.openDirect(c.id) : acts.openFound(message.id, c.found, c.id, c.name))}>
             {t("choice.person", { name: c.name })}
-          </button>
+          </Button>
         ) : c.kind === "new_group" ? (
-          <button
+          <Button
             key={`n:${c.members.join(",")}`}
-            type="button"
-            className="ghost"
+            variant="secondary"
             onClick={async () => {
               // One group per suggestion: the engine records it on the line, so a second
               // click gets the same group.
@@ -83,11 +82,11 @@ function Choices({ actions, message, lead }: { actions: ToolAction[]; message: M
             }}
           >
             {t("choice.new_group", { names: nameList(c.names, t) })}
-          </button>
+          </Button>
         ) : (
-          <button key={`g:${c.channel}`} type="button" className="ghost" onClick={() => acts.open(c.channel, c.members)}>
+          <Button key={`g:${c.channel}`} variant="secondary" onClick={() => acts.open(c.channel, c.members)}>
             {t("choice.group", { names: nameList(c.names, t) })}
-          </button>
+          </Button>
         ),
       )}
     </div>
@@ -413,7 +412,7 @@ const BubbleMessage = memo(function BubbleMessage({
       <span className="hover-actions">
         {showPlay && message.author.kind === "person" && speech && (
           <button type="button" className="icon" aria-label={playing ? t("message.playing") : t("message.play")} disabled={playing} onClick={play}>
-            ▷
+            <Icon name="play" size={16} />
           </button>
         )}
         {(speech || (mine && !writing)) && (

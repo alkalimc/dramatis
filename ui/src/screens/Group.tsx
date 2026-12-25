@@ -1,10 +1,10 @@
+import { Button, CardBar, Card } from "../ui/ayu";
 import { useId, useRef, useState } from "react";
 import type { Candidate, ImagePart, PersonRef } from "../api";
 import { useT } from "../i18n";
 import { readAvatar } from "../lib/image";
 import { Icon } from "../ui/Icon";
 import { useActions, useApi, useDispatch, useStore } from "../store";
-import { Dialog } from "../ui/Dialog";
 import { modeHintKey } from "../ui/ModeSwitch";
 import { PeopleSearch, PickedChips, personEntry } from "./PeopleList";
 
@@ -60,7 +60,8 @@ export function GroupDialog() {
 
   if (step === "name") {
     return (
-      <Dialog title={t("group.new")} onClose={close} className="group-card" hideTitle>
+      <Card title={t("group.new")} onClose={close} className="group-card">
+        <CardBar title={t("group.new")} onClose={close} />
         <form
           className="group-name-form"
           onSubmit={(e) => {
@@ -91,20 +92,21 @@ export function GroupDialog() {
             </div>
           </div>
           <p className="text-actions">
-            <button type="button" className="text-btn" onClick={close}>
+            <Button variant="text" onClick={close}>
               {t("group.cancel")}
-            </button>
-            <button type="submit" className="text-btn">
+            </Button>
+            <Button type="submit" variant="text">
               {t("group.next")}
-            </button>
+            </Button>
           </p>
         </form>
-      </Dialog>
+      </Card>
     );
   }
 
   return (
-    <Dialog title={t("group.title")} onClose={close}>
+    <Card title={t("group.title")} onClose={close} className="group-card">
+      <CardBar title={t("group.title")} onBack={() => setStep("name")} onClose={close} />
       <form
         className="group-form"
         onSubmit={(e) => {
@@ -127,9 +129,9 @@ export function GroupDialog() {
           empty={t("group.who.none")}
           enter={() => void searchTopic()}
           action={
-            <button type="button" className="ghost" onClick={searchTopic}>
+            <Button variant="secondary" onClick={searchTopic}>
               {t("roster.find.submit")}
-            </button>
+            </Button>
           }
           size="s"
           onPick={(e) => add(e.value as PersonRef)}
@@ -143,14 +145,11 @@ export function GroupDialog() {
         <p className="muted small">{t(modeHintKey("frozen", "group"))}</p>
 
         <p className="row end">
-          <button type="button" className="ghost" onClick={() => setStep("name")}>
-            {t("chatlist.back")}
-          </button>
-          <button type="submit" disabled={busy || members.length === 0}>
+          <Button type="submit" disabled={busy || members.length === 0}>
             {t("group.start")}
-          </button>
+          </Button>
         </p>
       </form>
-    </Dialog>
+    </Card>
   );
 }

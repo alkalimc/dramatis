@@ -1,9 +1,9 @@
+import { Body, Button, Field, Note, Row, Section } from "../ui/ayu";
 import { useId, useState } from "react";
 import { type EndpointsView, type ProfileView, type Role, type RoleKind } from "../api";
 import { useT } from "../i18n";
 import { useActions, useApi, useDispatch, useStore } from "../store";
 import { InlineError } from "../ui/ErrorBar";
-import { Body, Field, Note, Row, Section } from "../ui/SettingsKit";
 import { EndpointEditor, isLocal } from "./EndpointEditor";
 import { EndpointTester } from "./EndpointTest";
 
@@ -117,25 +117,25 @@ function ProfileCard({ view, all, onNetwork }: { view: ProfileView; all: Endpoin
             <div role="group" aria-label={t("endpoints.remove.label", { name: p.name })}>
               <p>{t("endpoints.remove.ask", { name: p.name })}</p>
               <p className="row end">
-                <button type="button" className="ghost" autoFocus onClick={() => setAsking(false)}>
+                <Button variant="secondary" autoFocus onClick={() => setAsking(false)}>
                   {t("endpoints.cancel")}
-                </button>
-                <button type="button" className="danger" onClick={remove}>
+                </Button>
+                <Button variant="danger" onClick={remove}>
                   {t("endpoints.remove")}
-                </button>
+                </Button>
               </p>
             </div>
           ) : (
             <p className="row end">
               {used && <span className="muted small spacer">{t("endpoints.remove.used")}</span>}
               {!used && (
-                <button type="button" className="ghost danger" aria-label={t("endpoints.remove.label", { name: p.name })} onClick={() => setAsking(true)}>
+                <Button variant="danger" aria-label={t("endpoints.remove.label", { name: p.name })} onClick={() => setAsking(true)}>
                   {t("endpoints.remove")}
-                </button>
+                </Button>
               )}
-              <button type="button" className="ghost" aria-label={t("endpoints.edit.label", { name: p.name })} onClick={() => setEditing(true)}>
+              <Button variant="secondary" aria-label={t("endpoints.edit.label", { name: p.name })} onClick={() => setEditing(true)}>
                 {t("endpoints.edit")}
-              </button>
+              </Button>
             </p>
           )}
         </>

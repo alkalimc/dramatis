@@ -1,3 +1,4 @@
+import { Button, SearchField } from "../ui/ayu";
 import { useEffect, useId, useRef, useState } from "react";
 import { settle, type Failure, type Passage, type SearchResults } from "../api";
 import { useT } from "../i18n";
@@ -32,12 +33,12 @@ export function Library() {
             <strong>{t("host.name")}</strong> {t("library.not_connected")}
           </p>
           <p className="row">
-            <button type="button" onClick={() => dispatch({ type: "drawer", drawer: { kind: "system", tab: "endpoints" } })}>
+            <Button onClick={() => dispatch({ type: "drawer", drawer: { kind: "system", tab: "endpoints" } })}>
               {t("library.configure")}
-            </button>
-            <button type="button" className="ghost" onClick={() => dispatch({ type: "dismissLibraryNotice" })}>
+            </Button>
+            <Button variant="secondary" onClick={() => dispatch({ type: "dismissLibraryNotice" })}>
               {t("library.later")}
-            </button>
+            </Button>
           </p>
         </section>
       )}
@@ -95,10 +96,7 @@ function CorpusSearch() {
           void run();
         }}
       >
-        <label htmlFor={id} className="sr-only">
-          {t("library.search")}
-        </label>
-        <input id={id} type="search" value={q} placeholder={t("library.search.placeholder")} onChange={(e) => setQ(e.target.value)} />
+        <SearchField id={id} label={t("library.search")} value={q} placeholder={t("library.search.placeholder")} onChange={(e) => setQ(e.target.value)} />
         <label className="sr-only" htmlFor={`${id}-person`}>
           {t("library.filter.person")}
         </label>
@@ -125,9 +123,9 @@ function CorpusSearch() {
             </select>
           </>
         )}
-        <button type="submit" disabled={busy} aria-busy={busy}>
+        <Button type="submit" disabled={busy} aria-busy={busy}>
           {t("library.search.submit")}
-        </button>
+        </Button>
       </form>
       {busy && (
         <p className="muted" role="status">
@@ -161,9 +159,9 @@ function CorpusSearch() {
                           <Highlight text={snippet(h.text, terms, 120)} terms={terms} />
                         </p>
                         <footer className="hit-foot">
-                          <button type="button" className="ghost" onClick={() => setReading(h.citation.chunk_id)}>
+                          <Button variant="secondary" onClick={() => setReading(h.citation.chunk_id)}>
                             {t("library.read")}
-                          </button>
+                          </Button>
                           {h.source_url && <ExternalLink href={h.source_url}>{t("citation.open")}</ExternalLink>}
                         </footer>
                       </article>
@@ -172,9 +170,9 @@ function CorpusSearch() {
                 </ol>
                 {results.hits.length > shown && (
                   <p className="row end">
-                    <button type="button" className="ghost" onClick={() => setShown(shown + PAGE)}>
+                    <Button variant="secondary" onClick={() => setShown(shown + PAGE)}>
                       {t("library.more", { count: Math.min(PAGE, results.hits.length - shown) })}
-                    </button>
+                    </Button>
                   </p>
                 )}
               </>

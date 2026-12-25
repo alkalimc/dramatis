@@ -1,3 +1,4 @@
+import { Icon, SearchField } from "../ui/ayu";
 import { useEffect, useId, useMemo, useState, type KeyboardEvent } from "react";
 import type { ChannelSummary, Message } from "../api";
 import { useT, useUserName } from "../i18n";
@@ -10,7 +11,6 @@ import { useActions, useApi, useDispatch, useStore } from "../store";
 import { AuthorAvatar, ChannelAvatar } from "../ui/Avatar";
 import { Highlight } from "../ui/Highlight";
 import { Badge } from "../ui/Badge";
-import { Icon } from "../ui/Icon";
 import { useChatMenu } from "./chatMenu";
 
 /** Arrow keys move between rows; each row is an ordinary button, so Tab works as well. */
@@ -57,7 +57,6 @@ function ClockLine() {
 function SearchPanel({ query }: { query: string }) {
   const t = useT();
   const dispatch = useDispatch();
-  const id = useId();
   const channel = useStore((s) => s.channel ?? s.hostChannel);
   const messages = useStore((s) => (channel ? (s.messages[channel] ?? []) : []));
   const summary = useStore((s) => s.channels.find((c) => c.id === channel));
@@ -90,13 +89,8 @@ function SearchPanel({ query }: { query: string }) {
   return (
     <nav className="chat-list search-panel" aria-label={t("channel.find")}>
       <header className="list-head">
-        <div className="search-field">
-          <Icon name="search" size={18} />
-          <label htmlFor={id} className="sr-only">
-            {t("channel.find")}
-          </label>
-          <input id={id} type="search" autoFocus value={query} placeholder={t("chatlist.search")} onChange={(e) => dispatch({ type: "find", query: e.target.value })} onKeyDown={(e) => e.key === "Escape" && close()} />
-        </div>
+        <SearchField label={t("channel.find")} autoFocus value={query} placeholder={t("chatlist.search")}
+          onChange={(e) => dispatch({ type: "find", query: e.target.value })} onKeyDown={(e) => e.key === "Escape" && close()} />
       </header>
       <p className="scope-title">{t("search.scope")}</p>
       <div className="scope-row">
@@ -285,14 +279,9 @@ export function ChatList() {
             <Icon name="search" />
           </button>
         ))}
-        <div className="search-field">
-          <Icon name="search" size={18} />
-          <label htmlFor={searchId} className="sr-only">
-            {t("chatlist.search")}
-          </label>
-          <input
+        <SearchField
+            label={t("chatlist.search")}
             id={searchId}
-            type="search"
             value={query}
             placeholder={t("chatlist.search")}
             onChange={(e) => setQuery(e.target.value)}
@@ -304,7 +293,6 @@ export function ChatList() {
               }
             }}
           />
-        </div>
       </header>
       {archivedView && (
         <div className="list-sub">

@@ -1,10 +1,10 @@
-import { useId, useRef, useState } from "react";
+import { Button, Page } from "../ui/ayu";
+import { useId, useState } from "react";
 import type { FactScope, FactView, PlanMark } from "../api";
 import { useT } from "../i18n";
 import { audienceText, when } from "../lib/format";
 import { useQuery } from "../lib/useQuery";
 import { byClass, isOpenPlan, planState } from "../lib/world";
-import { BackToTop } from "../ui/BackToTop";
 import { InlineError } from "../ui/ErrorBar";
 import { useActions, useApi, useStore } from "../store";
 
@@ -16,49 +16,39 @@ export function WorldPage() {
   const api = useApi();
   const version = useStore((s) => s.worldVersion);
   const [scope, setScope] = useState<FactScope>("all");
-  const scroll = useRef<HTMLDivElement>(null);
   const { data: list, error, loading, reload } = useQuery(() => api.commands.facts({ scope, person: null }), [api, scope, version]);
   // Cards by class: facts, plans (the open ones first), events, relationship. Each is deletable.
   const groups = byClass(list?.items ?? []);
 
   return (
-    <div className="main page">
-      <div ref={scroll} className="page-scroll">
-        <div className="drawer-body page-body world">
-          <header className="drawer-head">
-            <h2>{t("world.title")}</h2>
-            {list && <p className="muted">{t("world.counts", { total: list.total, deleted: list.deleted })}</p>}
-          </header>
-          <div className="chips" role="group" aria-label={t("world.filter")}>
-            {SCOPES.map((s) => (
-              <button key={s} type="button" className={`chip${scope === s ? " on" : ""}`} aria-pressed={scope === s} onClick={() => setScope(s)}>
-                {t(`world.scope.${s}`)}
-              </button>
-            ))}
-          </div>
-          {error && <InlineError error={error} onRetry={reload} />}
-          {loading && !list && (
-            <p className="muted" role="status">
-              {t("app.loading")}
-            </p>
-          )}
-          {list && groups.length === 0 && <p className="muted">{t("world.empty")}</p>}
-          {groups.map((g) => (
-            <section key={g.kind} className="memory-class" aria-label={t(`world.class.${g.kind}`)}>
-              <h3>
-                {t(`world.class.${g.kind}`)} <span className="muted small">{g.items.length}</span>
-              </h3>
-              <ul className="facts">
-                {g.items.map((f) => (
-                  <FactRow key={f.id} fact={f} onChange={reload} />
-                ))}
-              </ul>
-            </section>
-          ))}
-        </div>
+    <Page className="world" title={t("world.title")} summary={list ? t("world.counts", { total: list.total, deleted: list.deleted }) : undefined}>
+      <div className="chips" role="group" aria-label={t("world.filter")}>
+        {SCOPES.map((s) => (
+          <button key={s} type="button" className={`chip${scope === s ? " on" : ""}`} aria-pressed={scope === s} onClick={() => setScope(s)}>
+            {t(`world.scope.${s}`)}
+          </button>
+        ))}
       </div>
-      <BackToTop scroller={scroll} />
-    </div>
+      {error && <InlineError error={error} onRetry={reload} />}
+      {loading && !list && (
+        <p className="muted" role="status">
+          {t("app.loading")}
+        </p>
+      )}
+      {list && groups.length === 0 && <p className="muted">{t("world.empty")}</p>}
+      {groups.map((g) => (
+        <section key={g.kind} className="memory-class" aria-label={t(`world.class.${g.kind}`)}>
+          <h3>
+            {t(`world.class.${g.kind}`)} <span className="muted small">{g.items.length}</span>
+          </h3>
+          <ul className="facts">
+            {g.items.map((f) => (
+              <FactRow key={f.id} fact={f} onChange={reload} />
+            ))}
+          </ul>
+        </section>
+      ))}
+    </Page>
   );
 }
 
@@ -105,10 +95,10 @@ function FactRow({ fact, onChange }: { fact: FactView; onChange: () => void }) {
           </label>
           <textarea id={id} rows={2} value={text} onChange={(e) => setText(e.target.value)} autoFocus />
           <p className="row end">
-            <button type="button" className="ghost" onClick={() => setEditing(false)}>
+            <Button variant="secondary" onClick={() => setEditing(false)}>
               {t("world.edit.cancel")}
-            </button>
-            <button type="submit">{t("world.edit.save")}</button>
+            </Button>
+            <Button type="submit">{t("world.edit.save")}</Button>
           </p>
         </form>
       ) : (
@@ -143,29 +133,29 @@ function FactRow({ fact, onChange }: { fact: FactView; onChange: () => void }) {
       {!editing && (
         <p className="row fact-actions">
           {fact.retracted ? (
-            <button type="button" className="ghost" onClick={() => run(api.commands.restoreFact(fact.id))}>
+            <Button variant="secondary" onClick={() => run(api.commands.restoreFact(fact.id))}>
               {t("world.restore")}
-            </button>
+            </Button>
           ) : (
             <>
               {isOpenPlan(fact) && (
                 <>
-                  <button type="button" className="ghost" onClick={() => settle("done")}>
+                  <Button variant="secondary" onClick={() => settle("done")}>
                     {t("world.plan.done")}
-                  </button>
-                  <button type="button" className="ghost" onClick={() => settle("dropped")}>
+                  </Button>
+                  <Button variant="secondary" onClick={() => settle("dropped")}>
                     {t("world.plan.drop")}
-                  </button>
+                  </Button>
                 </>
               )}
               {editable && (
-                <button type="button" className="ghost" onClick={() => setEditing(true)}>
+                <Button variant="secondary" onClick={() => setEditing(true)}>
                   {t("world.edit")}
-                </button>
+                </Button>
               )}
-              <button type="button" className="ghost" onClick={() => run(api.commands.deleteFact(fact.id))}>
+              <Button variant="secondary" onClick={() => run(api.commands.deleteFact(fact.id))}>
                 {t("world.delete")}
-              </button>
+              </Button>
             </>
           )}
         </p>

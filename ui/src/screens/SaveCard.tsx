@@ -1,3 +1,4 @@
+import { Button } from "../ui/ayu";
 import type { ReactNode } from "react";
 import type { SaveInfo } from "../api";
 import { useT } from "../i18n";
@@ -72,19 +73,19 @@ export function SaveCard({ save, picker, onOpen, onAsk, onDelete }: { save: Save
       <SaveFacts save={save} />
       <div className="row wrap" role="group" aria-label={t("saves.actions", { name: save.name })}>
         {!save.current && (
-          <button type="button" aria-label={picker ? `${t("saves.switch")} ${save.name}` : undefined} onClick={onOpen}>
+          <Button aria-label={picker ? `${t("saves.switch")} ${save.name}` : undefined} onClick={onOpen}>
             {t("saves.switch")}
-          </button>
+          </Button>
         )}
         {(["copy", "rename", "export"] as const).map((kind) => (
-          <button key={kind} type="button" className="ghost" onClick={() => onAsk(kind)}>
+          <Button key={kind} variant="secondary" onClick={() => onAsk(kind)}>
             {t(`saves.${kind}`)}
-          </button>
+          </Button>
         ))}
         {!save.current && (
-          <button type="button" className="ghost" onClick={onDelete}>
+          <Button variant="secondary" onClick={onDelete}>
             {t("saves.delete")}
-          </button>
+          </Button>
         )}
       </div>
     </li>

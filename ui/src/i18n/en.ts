@@ -344,6 +344,8 @@ export const en = {
   // ---- system drawer ----
   "settings.page.quota": "Quota and intensity",
   "settings.page.quiet": "Quiet hours and notifications",
+  "settings.search": "Search settings",
+  "settings.search.empty": "No matching settings.",
   "settings.page.account": "Account and profile",
   "settings.page.chats": "Chat settings",
   "settings.page.night": "Night mode",

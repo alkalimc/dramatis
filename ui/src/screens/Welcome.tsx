@@ -1,3 +1,4 @@
+import { Button } from "../ui/ayu";
 import { useEffect, useId, useState } from "react";
 import { settle, type CorpusState, type Failure } from "../api";
 import { useT } from "../i18n";
@@ -95,9 +96,9 @@ export function CorpusSetup({ corpus }: { corpus: CorpusState }) {
         <Credit />
         {problem ? <p role="alert">{problem}</p> : <p>{t("setup.corpus.intro")}</p>}
         <p className="row">
-          <button type="button" className="ghost" onClick={() => void choose()}>
+          <Button variant="secondary" onClick={() => void choose()}>
             {t("setup.corpus.choose")}
-          </button>
+          </Button>
         </p>
         <div className="underline-field">
           <label htmlFor={id}>{t("setup.corpus.path")}</label>
@@ -106,9 +107,9 @@ export function CorpusSetup({ corpus }: { corpus: CorpusState }) {
         {note && <p className="muted small" role="status">{note}</p>}
         {error && (error.code === "not_found" ? <p className="inline-error" role="status">{t("setup.corpus.notfound")}</p> : <InlineError error={error} />)}
         <p className="row end">
-          <button type="submit" disabled={busy || !path.trim()}>
+          <Button type="submit" disabled={busy || !path.trim()}>
             {t("setup.corpus.use")}
-          </button>
+          </Button>
         </p>
         {status && <FolderNote text={t("setup.folder")} path={status.home_dir} />}
       </form>
@@ -160,12 +161,12 @@ export function UpdateStep({ onBack }: { onBack?: () => void }) {
         <Credit />
         <p>{t("update.ask.hint")}</p>
         <p className="row end">
-          <button type="button" className="ghost" disabled={busy} onClick={() => void answer(false)}>
+          <Button variant="secondary" disabled={busy} onClick={() => void answer(false)}>
             {t("update.ask.no")}
-          </button>
-          <button type="button" disabled={busy} onClick={() => void answer(true)}>
+          </Button>
+          <Button disabled={busy} onClick={() => void answer(true)}>
             {t("update.ask.yes")}
-          </button>
+          </Button>
         </p>
       </div>
     </main>
@@ -201,9 +202,9 @@ export function AvatarStep({ onDone, onBack }: { onDone: () => void; onBack?: ()
           }}
         />
         <p className="row end">
-          <button type="button" disabled={busy} onClick={onDone}>
+          <Button disabled={busy} onClick={onDone}>
             {t(avatar && !busy ? "first.avatar.next" : "first.avatar.skip")}
-          </button>
+          </Button>
         </p>
       </div>
     </main>

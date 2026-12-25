@@ -1,3 +1,4 @@
+import { Button } from "../ui/ayu";
 import { useState } from "react";
 import { settle, type Failure } from "../api";
 import { useT } from "../i18n";
@@ -25,9 +26,8 @@ export function ChangedScreen() {
         {save && <p className="muted">{t("unlock.save", { name: save })}</p>}
         <p>{t("changed.body")}</p>
         {error && <InlineError error={error} />}
-        <button
-          type="button"
-          className="wide"
+        <Button
+          wide
           disabled={busy || !save}
           onClick={async () => {
             if (!save) return;
@@ -39,7 +39,7 @@ export function ChangedScreen() {
           }}
         >
           {t("changed.reopen")}
-        </button>
+        </Button>
         <p className="center">
           <button type="button" className="link" onClick={() => void actions.logOut()}>
             {t("changed.pick")}

@@ -1,11 +1,9 @@
-import { useEffect, useRef, type KeyboardEvent } from "react";
+import { CardBar, Card, IconButton, Note, Row, SearchField, Section, SettingsPage, type IconName } from "../ui/ayu";
+import { useEffect, useState, useRef, type KeyboardEvent } from "react";
 import { useT, type T } from "../i18n";
 import { isDark } from "../lib/prefs";
 import { useDispatch, useStore, type SystemPage } from "../store";
-import { Dialog } from "../ui/Dialog";
-import { Icon, type IconName } from "../ui/Icon";
 import { UserAvatar } from "../ui/Avatar";
-import { Row, Section, SettingsPage } from "../ui/SettingsKit";
 import { AboutPage } from "./About";
 import { EndpointsPage } from "./Endpoints";
 import { InputPage, NightPage, comboText } from "./ChatSettings";
@@ -21,7 +19,7 @@ import { statusLine, useCurrentSave } from "./Profile";
 export type Sub = Exclude<SystemPage, "root">;
 
 const ICON: Record<Sub, IconName> = {
-  chats: "chats",
+  chats: "chat",
   night: "moon",
   input: "keyboard",
   quiet: "bell",
@@ -79,12 +77,21 @@ export function SettingsCard({ page }: { page: SystemPage }) {
   const go = (p: SystemPage) => dispatch({ type: "drawer", drawer: { kind: "system", tab: p } });
   const name = settings?.user_name?.trim() || t("user.you");
   const status = statusLine(t, settings?.user_name ?? null);
+  const subtitle = status && status !== name ? status : save;
+  const [search, setSearch] = useState<string | null>(null);
+  const query = search?.trim().toLowerCase() ?? "";
+  const matches = (Object.keys(ICON) as Sub[]).filter((key) => label(t, key).toLowerCase().includes(query));
+  const accountMatch = t("settings.page.account").toLowerCase().includes(query);
   const up = page === "root" ? null : parentOf(page);
   // Moving to another page removes the button that was pressed; focus goes to the page so Escape and Backspace keep working.
   const body = useRef<HTMLDivElement>(null);
   const shown = useRef(page);
   useEffect(() => {
-    if (shown.current !== page) body.current?.focus({ preventScroll: true });
+    if (shown.current !== page && body.current) {
+      body.current.scrollTop = 0;
+      body.current.focus({ preventScroll: true });
+      setSearch(null);
+    }
     shown.current = page;
   }, [page]);
 
@@ -109,6 +116,12 @@ export function SettingsCard({ page }: { page: SystemPage }) {
   const nav = (p: Sub) => <Row key={p} icon={ICON[p]} label={label(t, p)} value={valueOf(p)} onClick={() => go(p)} />;
 
   const onKeyDown = (e: KeyboardEvent) => {
+    if (e.key === "Escape" && search !== null) {
+      e.stopPropagation();
+      setSearch(null);
+      body.current?.focus();
+      return;
+    }
     if (e.key === "Backspace" && up !== null && !editing(e.target)) {
       e.preventDefault();
       go(up);
@@ -116,44 +129,45 @@ export function SettingsCard({ page }: { page: SystemPage }) {
   };
 
   return (
-    <Dialog title={t("menu.settings")} onClose={close} className="settings-card" hideTitle>
+    <Card layout="panel" title={t("menu.settings")} onClose={close} className="settings-card">
       <div className="settings-shell" onKeyDown={onKeyDown}>
-      <div className="pc-bar pc-bar-edit settings-bar">
-        {up !== null && (
-          <button type="button" className="icon" aria-label={t("chatlist.back")} title={t("chatlist.back")} onClick={() => go(up)}>
-            <Icon name="back" size={22} />
-          </button>
+        <CardBar title={page === "root" ? t("menu.settings") : label(t, page)} onBack={up === null ? undefined : () => go(up)} onClose={close}>
+          {page === "root" && <IconButton icon="search" label={t("settings.search")} aria-pressed={search !== null} onClick={() => setSearch(search === null ? "" : null)} />}
+        </CardBar>
+        {search !== null && (
+          <div className="ayu-search">
+            <SearchField label={t("settings.search")} autoFocus value={search} onChange={(e) => setSearch(e.target.value)} />
+          </div>
         )}
-        <span className="pc-title" aria-hidden="true">
-          {page === "root" ? t("menu.settings") : label(t, page)}
-        </span>
-        <button type="button" className="icon" aria-label={t("drawer.close")} title={t("drawer.close")} onClick={close}>
-          <Icon name="close" size={20} />
-        </button>
+        <div className="settings-scroll" ref={body} tabIndex={-1}>
+          {page === "root" && query ? (
+            <Section>
+              {accountMatch && <Row icon="profile" label={t("settings.page.account")} onClick={() => dispatch({ type: "profile", mode: "view" })} />}
+              {matches.map(nav)}
+              {!accountMatch && !matches.length && <Note role="status">{t("settings.search.empty")}</Note>}
+            </Section>
+          ) : page === "root" ? (
+            <>
+              <button type="button" className="settings-head" aria-label={t("menu.profile")} onClick={() => dispatch({ type: "profile", mode: "view" })}>
+                <UserAvatar size="l" />
+                <span className="left-who">
+                  <span className="left-name">{name}</span>
+                  {subtitle && <span className="left-sub">{subtitle}</span>}
+                </span>
+              </button>
+              {ROOT.map((group, i) => (
+                <Section key={i}>
+                  {i === 0 && <Row icon="profile" label={t("settings.page.account")} onClick={() => dispatch({ type: "profile", mode: "view" })} />}
+                  {group.map(nav)}
+                </Section>
+              ))}
+            </>
+          ) : (
+            <SettingsPage label={label(t, page)}>{CHILDREN[page] ? <Section>{CHILDREN[page]!.map(nav)}</Section> : <PageBody page={page} />}</SettingsPage>
+          )}
+        </div>
       </div>
-      <div className="settings-scroll" ref={body} tabIndex={-1}>
-        {page === "root" ? (
-          <>
-            <button type="button" className="settings-head" aria-label={t("menu.profile")} onClick={() => dispatch({ type: "profile", mode: "view" })}>
-              <UserAvatar size="l" />
-              <span className="left-who">
-                <span className="left-name">{name}</span>
-                {status && <span className="left-sub">{status}</span>}
-              </span>
-            </button>
-            {ROOT.map((group, i) => (
-              <Section key={i}>
-                {i === 0 && <Row icon="profile" label={t("settings.page.account")} onClick={() => dispatch({ type: "profile", mode: "view" })} />}
-                {group.map(nav)}
-              </Section>
-            ))}
-          </>
-        ) : (
-          <SettingsPage label={label(t, page)}>{CHILDREN[page] ? <Section>{CHILDREN[page]!.map(nav)}</Section> : <PageBody page={page} />}</SettingsPage>
-        )}
-      </div>
-      </div>
-    </Dialog>
+    </Card>
   );
 }
 

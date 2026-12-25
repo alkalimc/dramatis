@@ -1,9 +1,9 @@
+import { Body, Note, Row, Section } from "../ui/ayu";
 import { useState } from "react";
 import type { CorpusCredits } from "../api";
 import { useT, type T } from "../i18n";
 import { useActions, useStore } from "../store";
 import { ExternalLink } from "../ui/ExternalLink";
-import { Body, Note, Row, Section } from "../ui/SettingsKit";
 
 /** "Corpus built by X · licence", from whichever parts the corpus gives; a link when it gives a page. */
 function CorpusLine({ t, credits }: { t: T; credits: CorpusCredits }) {

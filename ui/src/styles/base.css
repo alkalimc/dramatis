@@ -343,10 +343,10 @@ input[role="switch"] {
 input[role="switch"]::after {
   content: "";
   position: absolute;
-  top: 0.15rem;
-  left: 0.15rem;
-  width: calc(var(--switch-h) - 0.3rem);
-  height: calc(var(--switch-h) - 0.3rem);
+  top: calc(var(--unit) / 2);
+  left: calc(var(--unit) / 2);
+  width: calc(var(--switch-h) - var(--unit));
+  height: calc(var(--switch-h) - var(--unit));
   border-radius: 50%;
   background: var(--switch-thumb);
   transition: transform 0.15s;

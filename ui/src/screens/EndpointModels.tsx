@@ -1,3 +1,4 @@
+import { Button } from "../ui/ayu";
 import { useId, useState } from "react";
 import type { Model, WireApi } from "../api";
 import { useT } from "../i18n";
@@ -36,14 +37,13 @@ export function ModelList({ models, wire, duplicate, onChange }: { models: Model
                 {t("endpoints.model.id")}
               </label>
               <input id={`${id}-m${i}`} value={m.id} placeholder={t("endpoints.model.untitled")} onChange={(e) => patch(i, { id: e.target.value })} />
-              <button
-                type="button"
-                className="ghost danger"
+              <Button
+                variant="danger"
                 aria-label={t("endpoints.model.remove", { id: m.id || t("endpoints.model.untitled") })}
                 onClick={() => onChange(models.filter((_, j) => j !== i))}
               >
                 {t("endpoints.remove")}
-              </button>
+              </Button>
             </div>
             <details className="more">
               <summary>{t("endpoints.model.details")}</summary>
@@ -68,9 +68,9 @@ export function ModelList({ models, wire, duplicate, onChange }: { models: Model
         ))}
       </ul>
       <p className="row">
-        <button type="button" className="ghost" onClick={() => onChange([...models, { id: "" }])}>
+        <Button variant="secondary" onClick={() => onChange([...models, { id: "" }])}>
           + {t("endpoints.model.add")}
-        </button>
+        </Button>
       </p>
     </div>
   );

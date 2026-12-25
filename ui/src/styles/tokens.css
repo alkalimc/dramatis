@@ -70,21 +70,22 @@
   --k-corpus: #b9def5;
 
   /* shape */
-  --r-xs: 6px;
-  --r-sm: 10px;
-  --r-md: 14px;
+  --r-xs: calc(1.5 * var(--unit));
+  --r-sm: calc(2.5 * var(--unit));
+  --r-md: calc(3.5 * var(--unit));
   --r-pill: 999px;
-  --bubble-r: 12px;
+  --bubble-r: var(--s-3);
   --shadow: 0 8px 28px rgb(0 0 0 / 0.4);
   --shadow-menu: 0 4px 16px rgb(0 0 0 / 0.4);
 
-  /* space: 4px steps on a 15px root */
-  --s-1: 0.25rem;
-  --s-2: 0.5rem;
-  --s-3: 0.75rem;
-  --s-4: 1rem;
-  --s-5: 1.5rem;
-  --s-6: 2rem;
+  /* One 4px unit at the default root. Density changes propagate to controls and panes. */
+  --unit: 0.2666667rem;
+  --s-1: var(--unit);
+  --s-2: calc(2 * var(--unit));
+  --s-3: calc(3 * var(--unit));
+  --s-4: calc(4 * var(--unit));
+  --s-5: calc(6 * var(--unit));
+  --s-6: calc(8 * var(--unit));
 
   /* type: four sizes, two weights */
   --fs-xs: 0.75rem;
@@ -97,11 +98,11 @@
   --lh-tight: 1.25;
 
   /* control heights: every button, field, switch and list row uses one of these (rem is 15px) */
-  --ctl-sm: 2.2rem;
-  --ctl: 2.4rem;
-  --ctl-lg: 2.9rem;
-  --row-h: 4.533rem;
-  --row-s: 3rem;
+  --ctl-sm: var(--s-6);
+  --ctl: calc(9 * var(--unit));
+  --ctl-lg: calc(11 * var(--unit));
+  --row-h: calc(17 * var(--unit));
+  --row-s: var(--ctl-lg);
   --head-h: 3.933rem;
 
   /* icons: size and pen */
@@ -115,21 +116,25 @@
   --list-w: clamp(15rem, 100vw - 33.3rem, 19.067rem);
   --info-w: 22rem;
   --avatar-s: 1.75rem;
-  --avatar-m: 2.4rem;
+  --avatar-m: var(--ctl);
   --avatar-l: 3.4rem;
-  --avatar-xl: 7rem;
+  --avatar-xl: calc(26 * var(--unit));
   --badge: 1.25rem;
   /* the foot row of a bubble: time, ticks and the small buttons share this height */
   --foot-h: 1.35rem;
   /* both lines of a chat row share one height, so the badge can sit on the second */
   --chat-line: 1.733rem;
   /* the widths shared by the centred cards, and the picture of a profile row */
-  --card-w: 32.5rem;
+  --card-w: calc(108 * var(--unit));
+  --gutter: var(--s-5);
+  --section-gap: var(--s-2);
+  --tool-size: calc(10 * var(--unit));
+  --search-h: calc(var(--ctl) + 2px);
   /* the settings card's height: the main page and every sub-page share it */
   --settings-h: 44rem;
   --avatar-row: 4.4rem;
-  --switch-w: 2.4rem;
-  --switch-h: 1.4rem;
+  --switch-w: var(--ctl);
+  --switch-h: calc(5 * var(--unit));
 
   color-scheme: dark;
   font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
@@ -141,8 +146,8 @@
 
 :root[data-theme="light"] {
   --rail: #f1f4f6;
-  --secondary: var(--muted);
-  --service: var(--raised);
+  --secondary: #566570;
+  --service: #eef2f5;
   --bg: #e5ebef;
   --panel: #ffffff;
   --raised: #eef2f5;

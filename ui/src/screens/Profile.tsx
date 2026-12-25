@@ -1,9 +1,9 @@
+import { Button, CardBar, Card, IconButton, Row as SettingRow, Switch } from "../ui/ayu";
 import { useEffect, useId, useRef, useState } from "react";
 import { useT, userTitle } from "../i18n";
 import { readAvatar } from "../lib/image";
 import { isDark } from "../lib/prefs";
 import { useActions, useApi, useDispatch, useStore } from "../store";
-import { Dialog } from "../ui/Dialog";
 import { Icon, type IconName } from "../ui/Icon";
 import { Menu } from "../ui/Menu";
 import { UserAvatar } from "../ui/Avatar";
@@ -31,9 +31,9 @@ export function PictureButtons({ onPick, onClear, clearable }: { onPick: (f: Fil
           e.target.value = "";
         }}
       />
-      <button type="button" className="ghost" onClick={() => file.current?.click()}>
+      <Button variant="secondary" onClick={() => file.current?.click()}>
         <Icon name="camera" size={16} /> {t("picture.change")}
-      </button>
+      </Button>
       {clearable && (
         <button type="button" className="link" onClick={onClear}>
           {t("picture.remove")}
@@ -69,20 +69,9 @@ export function statusLine(t: ReturnType<typeof useT>, name: string | null): str
 
 /** One info row: the icon, the label, and the value at the right edge. */
 function InfoRow({ icon, value, label, onClick, open }: { icon: IconName; value: string; label: string; onClick?: () => void; open?: boolean }) {
-  const body = (
-    <>
-      <Icon name={icon} size={24} />
-      <span className="info-label">{label}</span>
-      <span className="info-value" title={value}>{value}</span>
-    </>
-  );
-  return onClick ? (
-    <button type="button" className="info-row" aria-expanded={open} onClick={onClick}>
-      {body}
-    </button>
-  ) : (
-    <div className="info-row">{body}</div>
-  );
+  return onClick
+    ? <SettingRow kind="edit" icon={icon} label={label} value={value} onClick={onClick} open={open} />
+    : <SettingRow kind="info" icon={icon} label={label} value={value} />;
 }
 
 /** The user's own card, a centred modal: read it, or change the picture, name and birthday. */
@@ -96,17 +85,12 @@ export function ProfileCard({ mode }: { mode: "view" | "edit" }) {
   const status = statusLine(t, settings.user_name ?? null);
   const avatarId = "profile-avatar";
   return (
-    <Dialog title={t("profile.title")} onClose={close} className="profile-card" hideTitle>
+    <Card title={t("profile.title")} onClose={close} className="profile-card">
       {mode === "view" ? (
         <>
-          <div className="pc-bar">
-            <button type="button" className="icon" aria-label={t("profile.edit")} title={t("profile.edit")} onClick={() => dispatch({ type: "profile", mode: "edit" })}>
-              <Icon name="pencil" size={20} />
-            </button>
-            <button type="button" className="icon" aria-label={t("drawer.close")} title={t("drawer.close")} onClick={close}>
-              <Icon name="close" size={20} />
-            </button>
-          </div>
+          <CardBar title={t("profile.title")} onClose={close}>
+            <IconButton icon="pencil" label={t("profile.edit")} onClick={() => dispatch({ type: "profile", mode: "edit" })} />
+          </CardBar>
           <div className="pc-head">
             <UserAvatar size="xl" />
             <p className="pc-name">{settings.user_name?.trim() || t("user.you")}</p>
@@ -122,7 +106,7 @@ export function ProfileCard({ mode }: { mode: "view" | "edit" }) {
       ) : (
         <ProfileEdit avatarId={avatarId} onBack={() => dispatch({ type: "profile", mode: "view" })} onClose={close} />
       )}
-    </Dialog>
+    </Card>
   );
 }
 
@@ -162,17 +146,7 @@ function ProfileEdit({ avatarId, onBack, onClose }: { avatarId: string; onBack: 
         if (await actions.saveSettings({ ...settings, user_name: name.trim(), birthday: when, bio: bio.trim() || null })) onBack();
       }}
     >
-      <div className="pc-bar pc-bar-edit">
-        <button type="button" className="icon" aria-label={t("chatlist.back")} title={t("chatlist.back")} onClick={onBack}>
-          <Icon name="back" size={22} />
-        </button>
-        <span className="pc-title" aria-hidden="true">
-          {t("profile.edit_title")}
-        </span>
-        <button type="button" className="icon" aria-label={t("drawer.close")} title={t("drawer.close")} onClick={onClose}>
-          <Icon name="close" size={20} />
-        </button>
-      </div>
+      <CardBar title={t("profile.edit_title")} onBack={onBack} onClose={onClose} />
       <div className="pc-head">
         <div className="pc-avatar">
           <UserAvatar size="xl" />
@@ -255,12 +229,12 @@ function ProfileEdit({ avatarId, onBack, onClose }: { avatarId: string; onBack: 
       </p>
       <p className="muted small pc-note">{t("you.preview", { title: userTitle(t, name) })}</p>
       <p className="row end pc-actions">
-        <button type="button" className="ghost" onClick={onBack}>
+        <Button variant="secondary" onClick={onBack}>
           {t("group.cancel")}
-        </button>
-        <button type="submit" disabled={!name.trim() || left < 0}>
+        </Button>
+        <Button type="submit" disabled={!name.trim() || left < 0}>
           {t("you.save")}
-        </button>
+        </Button>
       </p>
     </form>
   );
@@ -325,14 +299,14 @@ export function LeftDrawer() {
             <label className="drawer-item switch-row" title={t("menu.away.hint")}>
               <Icon name="mute" size={24} />
               <span>{t("menu.away")}</span>
-              <input type="checkbox" role="switch" checked={away} onChange={(e) => void actions.setAway(e.target.checked)} />
+              <Switch checked={away} onChange={(on) => void actions.setAway(on)} />
             </label>
           </li>
           <li>
             <label className="drawer-item switch-row">
               <Icon name="moon" size={24} />
               <span>{t("menu.night")}</span>
-              <input type="checkbox" role="switch" checked={dark} onChange={(e) => actions.setTheme(e.target.checked ? "dark" : "light")} />
+              <Switch checked={dark} onChange={(on) => actions.setTheme(on ? "dark" : "light")} />
             </label>
           </li>
         </ul>

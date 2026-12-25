@@ -1,8 +1,8 @@
+import { Choices, Note, Row, Section } from "../ui/ayu";
 import { useId } from "react";
 import type { InterfaceLanguage } from "../api";
 import { useT } from "../i18n";
 import { useActions, useStore } from "../store";
-import { Choices, Note, Row, Section } from "../ui/SettingsKit";
 
 const CHOICES: { value: InterfaceLanguage; label: "lang.corpus" | "lang.english" }[] = [
   { value: "corpus", label: "lang.corpus" },

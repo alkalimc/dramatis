@@ -1,3 +1,4 @@
+import { Button, IconButton } from "../ui/ayu";
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { ChannelId, ChannelSummary, ImagePart, Message, PersonRef } from "../api";
 import { useT, useUserName } from "../i18n";
@@ -384,8 +385,7 @@ export function Composer({ channel }: { channel: ChannelId }) {
           {tray && (
             <div className="attach-tray">
               <div className="menu-pop" role="menu" aria-label={t("composer.attach")}>
-                <button
-                  type="button"
+                <Button
                   role="menuitem"
                   onClick={() => {
                     setTray(false);
@@ -394,7 +394,7 @@ export function Composer({ channel }: { channel: ChannelId }) {
                 >
                   <Icon name="image" size={20} />
                   <span>{t("composer.image")}</span>
-                </button>
+                </Button>
               </div>
             </div>
           )}
@@ -520,46 +520,32 @@ export function ChannelHeader({ channel, finding = false, onFind }: { channel: C
 
   return (
     <header className="channel-header">
-      <button type="button" className="round list-back" aria-label={t("chatlist.back")} onClick={() => dispatch({ type: "listView", view })}>
-        <Icon name="back" />
-      </button>
+      <IconButton icon="back" className="list-back" label={t("chatlist.back")} onClick={() => dispatch({ type: "listView", view })} />
       <div className="titles">
         <h2 title={channelTitle(summary, t, me)}>{channelTitle(summary, t, me)}</h2>
         <p className={`subtitle${typing ? " typing" : ""}`} role="status">
           {typing ?? fallback}
         </p>
       </div>
-      {onFind && (
-        <button type="button" className="round" aria-label={t("channel.find")} title={t("channel.find")} aria-pressed={finding} onClick={onFind}>
-          <Icon name="search" />
-        </button>
-      )}
+      {onFind && <IconButton icon="search" label={t("channel.find")} aria-pressed={finding} onClick={onFind} />}
       {info && (
-        <button
-          type="button"
-          className="round"
-          aria-label={t(summary.kind === "group" ? "channel.group_info" : "channel.person_page")}
-          title={t(summary.kind === "group" ? "channel.group_info" : "channel.person_page")}
+        <IconButton
+          icon="panel"
+          label={t(summary.kind === "group" ? "channel.group_info" : "channel.person_page")}
           aria-pressed={infoOpen}
           onClick={() => dispatch({ type: "drawer", drawer: infoOpen ? null : info })}
-        >
-          <Icon name="panel" />
-        </button>
+        />
       )}
       {summary.kind !== "favorites" && (
-        <button
-          type="button"
-          className="round"
-          aria-label={t("channel.more")}
-          title={t("channel.more")}
+        <IconButton
+          icon="more"
+          label={t("channel.more")}
           aria-haspopup="menu"
           onClick={(e) => {
             const r = e.currentTarget.getBoundingClientRect();
             menu.show(summary, r.right - 200, r.bottom + 4);
           }}
-        >
-          <Icon name="more" />
-        </button>
+        />
       )}
       {menu.menu}
     </header>

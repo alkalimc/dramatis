@@ -1,3 +1,4 @@
+import { Button, Card, IconButton } from "../ui/ayu";
 import { useEffect, useId, useState } from "react";
 import type { PersonId } from "../api";
 import { pronounOf, useT } from "../i18n";
@@ -7,7 +8,6 @@ import { hasPersona } from "../lib/persona";
 import { useQuery } from "../lib/useQuery";
 import { useActions, useApi, useDispatch, useStore } from "../store";
 import { Avatar, HOST_ID } from "../ui/Avatar";
-import { Dialog } from "../ui/Dialog";
 import { InlineError } from "../ui/ErrorBar";
 import { Icon } from "../ui/Icon";
 import { ModeSwitch } from "../ui/ModeSwitch";
@@ -19,12 +19,10 @@ export function PersonCard({ id }: { id: PersonId }) {
   const name = useStore((s) => s.names[id] ?? t("person.unknown"));
   const close = () => dispatch({ type: "personCard", person: null });
   return (
-    <Dialog title={name} onClose={close} className="person-card" hideTitle>
-      <button type="button" className="icon close" aria-label={t("drawer.close")} title={t("drawer.close")} onClick={close}>
-        <Icon name="close" size={20} />
-      </button>
+    <Card title={name} onClose={close} className="person-card">
+      <IconButton className="close" icon="close" label={t("drawer.close")} onClick={close} />
       <PersonDrawer id={id} card />
-    </Dialog>
+    </Card>
   );
 }
 
@@ -34,12 +32,10 @@ export function HostCard() {
   const dispatch = useDispatch();
   const close = () => dispatch({ type: "hostCard", open: false });
   return (
-    <Dialog title={t("host.name")} onClose={close} className="person-card" hideTitle>
-      <button type="button" className="icon close" aria-label={t("drawer.close")} title={t("drawer.close")} onClick={close}>
-        <Icon name="close" size={20} />
-      </button>
+    <Card title={t("host.name")} onClose={close} className="person-card">
+      <IconButton className="close" icon="close" label={t("drawer.close")} onClick={close} />
       <HostDrawer card />
-    </Dialog>
+    </Card>
   );
 }
 
@@ -67,15 +63,14 @@ export function HostDrawer({ card = false }: { card?: boolean }) {
       </header>
       {hosted && (
         <p className="row info-buttons">
-          <button
-            type="button"
+          <Button
             onClick={() => {
               leave();
               void actions.open(null);
             }}
           >
             {t("person.talk")}
-          </button>
+          </Button>
         </p>
       )}
       <section className="info-section">
@@ -121,7 +116,7 @@ export function PersonDrawer({ id, card = false }: { id: PersonId; card?: boolea
     <div className={`drawer-body info-panel person-page${card ? " in-card" : ""}`}>
       {!card && (
         <button type="button" className="link back" onClick={() => dispatch(onRoster ? { type: "drawer", drawer: null } : { type: "page", page: "roster" })}>
-          ← {t("person.back")}
+          <Icon name="back" size={18} /> {t("person.back")}
         </button>
       )}
       <header className="info-head">
@@ -133,9 +128,9 @@ export function PersonDrawer({ id, card = false }: { id: PersonId; card?: boolea
       </header>
       {!off && talkable && (
         <p className="row info-buttons">
-          <button type="button" disabled={!ready} aria-describedby={ready ? undefined : "unavailable-note"} onClick={() => actions.openDirect(id)}>
+          <Button disabled={!ready} aria-describedby={ready ? undefined : "unavailable-note"} onClick={() => actions.openDirect(id)}>
             {t("person.talk")}
-          </button>
+          </Button>
         </p>
       )}
       <section className="info-section">
@@ -207,9 +202,9 @@ function VoicePicker({ person, voice }: { person: PersonId; voice: string | null
       >
         <label htmlFor={id}>{t("person.voice.custom")}</label>
         <input id={id} value={custom} onChange={(e) => setCustom(e.target.value)} />
-        <button type="submit" className="ghost">
+        <Button type="submit" variant="secondary">
           {t("person.voice.save")}
-        </button>
+        </Button>
       </form>
     </fieldset>
   );

@@ -1,9 +1,9 @@
+import { Body, Button, Choices, Note, Row, Section } from "../ui/ayu";
 import { useEffect, useId, useState } from "react";
 import { settle, type Failure, type NetworkMode, type NetworkSetting } from "../api";
 import { useT } from "../i18n";
 import { useApi } from "../store";
 import { InlineError } from "../ui/ErrorBar";
-import { Body, Choices, Note, Row, Section } from "../ui/SettingsKit";
 
 const MODES: NetworkMode[] = ["system", "direct", "manual"];
 
@@ -106,18 +106,18 @@ export function NetworkForm({ onSaved }: { onSaved?: () => void }) {
               )}
               {!showPassword && !removing && (
                 <>
-                  <button type="button" className="ghost" onClick={() => setReplacing(true)}>
+                  <Button variant="secondary" onClick={() => setReplacing(true)}>
                     {t("network.password.replace")}
-                  </button>
-                  <button type="button" className="ghost" onClick={() => setRemoving(true)}>
+                  </Button>
+                  <Button variant="secondary" onClick={() => setRemoving(true)}>
                     {t("network.password.remove")}
-                  </button>
+                  </Button>
                 </>
               )}
               {!showPassword && removing && (
-                <button type="button" className="ghost" onClick={() => setRemoving(false)}>
+                <Button variant="secondary" onClick={() => setRemoving(false)}>
                   {t("endpoints.cancel")}
-                </button>
+                </Button>
               )}
             </div>
           </div>
@@ -137,9 +137,9 @@ export function NetworkForm({ onSaved }: { onSaved?: () => void }) {
             {t("network.saved")}
           </span>
         )}
-        <button type="submit" disabled={busy} aria-busy={busy}>
+        <Button type="submit" disabled={busy} aria-busy={busy}>
           {t("network.save")}
-        </button>
+        </Button>
       </p>
     </form>
   );

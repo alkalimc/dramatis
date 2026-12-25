@@ -1,9 +1,9 @@
+import { Choices, Note, Row, Section } from "../ui/ayu";
 import { useId } from "react";
 import { useT, type T } from "../i18n";
 import { isMac, type SendKey } from "../lib/keys";
 import type { Theme } from "../store";
 import { useActions, useStore } from "../store";
-import { Choices, Note, Row, Section } from "../ui/SettingsKit";
 
 const CHOICES: SendKey[] = ["mod", "enter"];
 const THEMES: Theme[] = ["system", "light", "dark"];

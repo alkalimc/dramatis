@@ -1193,6 +1193,8 @@ settings.page.quiet
 settings.page.quota
 settings.page.saves
 settings.page.storage
+settings.search
+settings.search.empty
 setup.corpus.choose
 setup.corpus.intro
 setup.corpus.invalid

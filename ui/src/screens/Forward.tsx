@@ -1,9 +1,9 @@
+import { CardBar, Card } from "../ui/ayu";
 import { useMemo, useState } from "react";
 import type { ForwardTo, Message } from "../api";
 import { useT } from "../i18n";
 import { useActions, useDispatch, useStore } from "../store";
 import { HOST_ID } from "../ui/Avatar";
-import { Dialog } from "../ui/Dialog";
 import { Icon } from "../ui/Icon";
 import { PeopleSearch, type Entry as Row } from "./PeopleList";
 
@@ -63,7 +63,8 @@ export function ForwardDialog({ message }: { message: Message }) {
   }));
 
   return (
-    <Dialog title={t("forward.title")} onClose={close} className="forward-card">
+    <Card layout="panel" title={t("forward.title")} onClose={close} className="forward-card">
+      <CardBar title={t("forward.title")} onClose={close} />
       <PeopleSearch
         value={q}
         onChange={setQ}
@@ -78,6 +79,6 @@ export function ForwardDialog({ message }: { message: Message }) {
           if (e) void go(e);
         }}
       />
-    </Dialog>
+    </Card>
   );
 }

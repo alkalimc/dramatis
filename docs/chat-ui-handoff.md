@@ -31,3 +31,19 @@
 ## 联调验收
 
 在窄窗口打开私聊，输入草稿后返回列表。由测试端注入一条对方消息，检查未读增加，重新进入时草稿仍在且已读游标前进。切换归档、群组与全局搜索，再放宽窗口，检查当前选中项和分组。使用超过 50 条历史的会话单独检查跨页定位。桌面端还需检查 420 × 480 下的原生文件选择、输入法和资料面板。
+
+## Ayu 控件与页面维护
+
+设置、个人资料、联系人、建群、转发、角色和世界页面从同一套基础控件组合。设置搜索按当前界面语言匹配页面名称，包含二级入口，Esc 先退出搜索。语料包可补充 `settings.search` 和 `settings.search.empty`，建议使用“搜索设置”和“没有匹配的设置”。搜索不调用模型或后端。
+
+| 层次 | 入口 | 修改位置和用途 |
+| --- | --- | --- |
+| 设计变量 | [tokens.css](../ui/src/styles/tokens.css) | 基准单位默认为 4 px。普通按钮 36，图标按钮 40，设置行至少 44，会话行 68。标准卡宽 432，左右留白 24，窄屏留白 16。日夜主题共享尺寸 |
+| 基础控件 | [ui/ayu](../ui/src/ui/ayu/index.tsx) | Button、IconButton、Switch、SearchField。Button 默认不提交表单，提交动作显式传入 type。图标按钮使用本地化 label 生成提示和可访问名称 |
+| 组合控件 | [Rows.tsx](../ui/src/ui/ayu/Rows.tsx) | Section、Row、Choices、Field、FieldPair。设置行和个人资料行共享图标列、文字列与右侧控件。双列输入仅在外层加一次留白，选择行的点击区域可延伸到卡片边缘 |
+| 页面容器 | [Page.tsx](../ui/src/ui/ayu/Page.tsx) 和 Card、CardBar | 长列表和多级设置用 panel，由内部内容滚动。短表单用 content，按内容增长。Page 负责整页滚动和回到顶部 |
+| 图形 | [Icon.tsx](../ui/src/ui/Icon.tsx) | 在语义名称表选择 Lucide 图标，统一 24 × 24 画布。动态存储图表保留数据绘制。[图标许可](lucide-LICENSE.txt) |
+
+控件布局见 [ayu.css](../ui/src/styles/ayu.css)。新增设置页时优先组合现有 Row 和 Field；需要新的交互类型时，在控件层处理键盘、焦点和禁用态，再供页面使用。修改设计变量后运行 `cd ui && pnpm exec tsc --noEmit && pnpm exec vitest run`。重点检查 [控件行为](../ui/src/ui/ayu/controls.test.tsx)、[布局约束](../ui/src/styles/shell.test.ts) 和 [颜色对比](../ui/src/styles/contrast.test.ts)。
+
+可分别打开 [设置](http://127.0.0.1:5173/?view=system&theme=dark)、[免打扰](http://127.0.0.1:5173/?view=settings-quiet&theme=dark)、[浅色联系人](http://127.0.0.1:5173/?view=contacts&theme=light)、[个人资料编辑](http://127.0.0.1:5173/?view=profile-edit&theme=dark) 和 [群资料](http://127.0.0.1:5173/?view=group&theme=dark)。这些入口仅在开发模式模拟数据下生效。

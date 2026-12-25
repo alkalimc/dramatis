@@ -1,3 +1,4 @@
+import { Button } from "../ui/ayu";
 import { useEffect, useId, useRef, useState } from "react";
 import { settle, type EndpointsView, type Failure, type Model, type Profile, type ProfileView, type WireApi } from "../api";
 import { useT } from "../i18n";
@@ -391,21 +392,20 @@ export function EndpointEditor({
             <span className="key-stored">{t("endpoints.key.stored")}</span>
           )}
           {!showKey && (
-            <button type="button" className="ghost" onClick={() => setReplacing(true)}>
+            <Button variant="secondary" onClick={() => setReplacing(true)}>
               {t("endpoints.key.replace")}
-            </button>
+            </Button>
           )}
           {showKey && replacing && (
-            <button
-              type="button"
-              className="ghost"
+            <Button
+              variant="secondary"
               onClick={() => {
                 setReplacing(false);
                 setKey("");
               }}
             >
               {t("endpoints.cancel")}
-            </button>
+            </Button>
           )}
         </div>
         <p id={`${id}-key-h`} className="muted small">
@@ -454,9 +454,9 @@ export function EndpointEditor({
                 onChange={(e) => setPick(e.target.value)}
               />
             )}
-            <button type="button" className="ghost" disabled={busy} aria-busy={busy} onClick={() => void check()}>
+            <Button variant="secondary" disabled={busy} aria-busy={busy} onClick={() => void check()}>
               {busy ? t("endpoints.fetching") : t("endpoints.fetch")}
-            </button>
+            </Button>
           </div>
           {keep && !picker && (
             <p id={`${id}-model-h`} className="muted small">
@@ -495,13 +495,13 @@ export function EndpointEditor({
       {failure && <InlineError error={failure} />}
       <p className="row end">
         {onCancel && (
-          <button type="button" className="ghost" onClick={onCancel}>
+          <Button variant="secondary" onClick={onCancel}>
             {cancelLabel}
-          </button>
+          </Button>
         )}
-        <button type="submit" disabled={busy} aria-busy={busy}>
+        <Button type="submit" disabled={busy} aria-busy={busy}>
           {busy ? t("endpoints.checking") : checked ? t(guided ? "endpoints.save.continue" : "endpoints.save") : t("endpoints.check")}
-        </button>
+        </Button>
       </p>
     </form>
   );

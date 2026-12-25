@@ -1,10 +1,10 @@
+import { Body, Choices, FieldPair, InlineField, Note, Row, Section } from "../ui/ayu";
 import { useEffect, useId, useState, type ReactNode } from "react";
 import type { QuietHours, QuotaStatus, Settings, Tier } from "../api";
 import { useT } from "../i18n";
 import { when } from "../lib/format";
 import { quotaExhaustedLine } from "../lib/quota";
 import { useActions, useApi, useStore } from "../store";
-import { Body, Choices, Note, Row, Section } from "../ui/SettingsKit";
 
 export const TIERS: Tier[] = ["low", "middle", "high", "extra_high", "max", "ultra"];
 
@@ -120,16 +120,14 @@ function QuietPanel({ settings, save }: { settings: Settings; save: (s: Settings
           }}
         />
         {on && (
-          <div className="sx-pair">
-            <label className="sx-field">
-              <span>{t("quiet.from")}</span>
+          <FieldPair>
+            <InlineField label={t("quiet.from")}>
               <TimeInput value={hours.from} onChange={(from) => update({ ...hours, from })} />
-            </label>
-            <label className="sx-field">
-              <span>{t("quiet.to")}</span>
+            </InlineField>
+            <InlineField label={t("quiet.to")}>
               <TimeInput value={hours.to} onChange={(to) => update({ ...hours, to })} />
-            </label>
-          </div>
+            </InlineField>
+          </FieldPair>
         )}
       </Section>
       <Section>

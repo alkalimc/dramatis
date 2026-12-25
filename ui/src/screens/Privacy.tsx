@@ -1,8 +1,8 @@
+import { Body, Button, Note, Row, Section } from "../ui/ayu";
 import { useCallback, useEffect, useState } from "react";
 import { settle, type Failure, type SaveInfo } from "../api";
 import { useT } from "../i18n";
 import { useActions, useApi } from "../store";
-import { Body, Note, Row, Section } from "../ui/SettingsKit";
 import { PasswordError, UnderlineField } from "./Unlock";
 
 type View = "root" | "manage" | "on" | "change" | "off";
@@ -109,9 +109,9 @@ function PasswordForm({ mode, back, onDone }: { mode: "on" | "change" | "off"; b
         </p>
       )}
       <PasswordError error={error} />
-      <button type="submit" className="wide" disabled={busy || !ready}>
+      <Button type="submit" wide disabled={busy || !ready}>
         {t("privacy.submit")}
-      </button>
+      </Button>
     </form>
     </Body>
     </Section>

@@ -1,9 +1,9 @@
+import { Body, Note, Row, Section } from "../ui/ayu";
 import { useCallback, useEffect, useState } from "react";
 import { settle, type Failure, type PluginInfo } from "../api";
 import { useT } from "../i18n";
 import { useApi, useStore } from "../store";
 import { InlineError } from "../ui/ErrorBar";
-import { Note, Row, Section } from "../ui/SettingsKit";
 
 /** The plugins in the home's plugins folder, each with an on/off switch. Off until turned on. */
 export function PluginsPage() {
@@ -59,9 +59,9 @@ export function PluginsPage() {
           </div>
         ))}
         {error && (
-          <div className="sx-body">
+          <Body>
             <InlineError error={error} />
-          </div>
+          </Body>
         )}
         <Note>{t("plugins.hint")}</Note>
       </Section>

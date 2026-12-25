@@ -1,4 +1,5 @@
-import { useId, useRef, useState } from "react";
+import { Button, Page, SearchField } from "../ui/ayu";
+import { useId, useState } from "react";
 import type { Candidate, RosterGroup } from "../api";
 import { useT, useUserName } from "../i18n";
 import { activityText } from "../lib/format";
@@ -8,7 +9,6 @@ import { hasPersona } from "../lib/persona";
 import { filtering, named, passes, type RosterFilter } from "../lib/roster";
 import { useActions, useApi, useDispatch, useStore } from "../store";
 import { Avatar, ChannelAvatar } from "../ui/Avatar";
-import { BackToTop } from "../ui/BackToTop";
 import { ModeSwitch, modeHintKey } from "../ui/ModeSwitch";
 
 /** A small "typing" marker for a channel that is generating. */
@@ -24,21 +24,11 @@ export function TypingMark() {
 export function RosterPage() {
   const t = useT();
   const roster = useStore((s) => s.roster);
-  const scroll = useRef<HTMLDivElement>(null);
   return (
-    <div className="main page">
-      <div ref={scroll} className="page-scroll">
-        <div className="drawer-body page-body">
-          <header className="drawer-head">
-            <h2>{t("roster.title")}</h2>
-            {roster && <p className="muted">{t("roster.counts", { total: roster.total, enabled: roster.enabled })}</p>}
-          </header>
-          <GroupList />
-          <RosterList />
-        </div>
-      </div>
-      <BackToTop scroller={scroll} />
-    </div>
+    <Page title={t("roster.title")} summary={roster ? t("roster.counts", { total: roster.total, enabled: roster.enabled }) : undefined}>
+      <GroupList />
+      <RosterList />
+    </Page>
   );
 }
 
@@ -176,9 +166,9 @@ function Row({ row }: { row: RosterGroup["rows"][number] }) {
         )}
       </div>
       {!off && !library && (
-        <button type="button" className="ghost" disabled={!ready} aria-describedby={ready ? undefined : note} onClick={() => actions.openDirect(row.person.id)}>
+        <Button variant="secondary" disabled={!ready} aria-describedby={ready ? undefined : note} onClick={() => actions.openDirect(row.person.id)}>
           {t("person.talk")}
-        </button>
+        </Button>
       )}
       <ModeSwitch
         mode={row.mode}
@@ -259,15 +249,12 @@ function FindByTopic({ query: topic, onQuery: setTopic }: { query: string; onQue
           void run();
         }}
       >
-        <label htmlFor={id} className="sr-only">
-          {t("roster.find")}
-        </label>
-        <input id={id} type="search" value={topic} placeholder={t("roster.find.placeholder")} onChange={(e) => {
+        <SearchField id={id} label={t("roster.find")} value={topic} placeholder={t("roster.find.placeholder")} onChange={(e) => {
             setTopic(e.target.value);
             setFound(null);
           }}
         />
-        <button type="submit">{t("roster.find.submit")}</button>
+        <Button type="submit">{t("roster.find.submit")}</Button>
       </form>
       {shown &&
         (shown.length === 0 ? (

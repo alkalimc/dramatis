@@ -190,3 +190,20 @@ test("night mode is a page of Chat settings: follow the system, light or dark", 
   await user.click(within(page).getByRole("radio", { name: "Light" }));
   expect(store.getState().theme).toBe("light");
 });
+
+test("settings search opens a nested page and Escape dismisses just the search", async () => {
+  const user = userEvent.setup();
+  renderApp();
+  const card = await openSettings(user);
+  const ui = within(card);
+  const search = () => user.click(ui.getByRole("button", { name: "Search settings" }));
+  await search();
+  await user.type(ui.getByRole("searchbox"), "zzzz");
+  expect(ui.getByText("No matching settings.")).toBeDefined();
+  await user.keyboard("{Escape}");
+  expect(ui.queryByRole("searchbox")).toBeNull();
+  await search();
+  await user.type(ui.getByRole("searchbox"), "typing");
+  await user.click(ui.getByRole("button", { name: /Typing and sending/ }));
+  expect(ui.getByRole("region", { name: "Typing and sending" })).toBeDefined();
+});

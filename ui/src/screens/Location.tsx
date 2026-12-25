@@ -1,9 +1,9 @@
+import { Body, Button, Choices, Note, Row, Section } from "../ui/ayu";
 import { useEffect, useId, useState } from "react";
 import { settle, type Failure, type HomeData, type HomeLocation } from "../api";
 import { useT } from "../i18n";
 import { useApi } from "../store";
 import { InlineError } from "../ui/ErrorBar";
-import { Body, Choices, Row } from "../ui/SettingsKit";
 
 /**
  * Where the app keeps its files: the folder in use, and a way to move to another (or back
@@ -53,19 +53,8 @@ export function LocationForm({ compact = false }: { compact?: boolean }) {
   };
 
   return (
-    <section className="sx location" aria-labelledby={`${id}-h`}>
-      {compact ? (
-        <h3 id={`${id}-h`} className="sr-only">
-          {t("location.title")}
-        </h3>
-      ) : (
-        <>
-          <h3 id={`${id}-h`} className="sx-title">
-            {t("location.title")}
-          </h3>
-          <p className="sx-note">{t("location.intro")}</p>
-        </>
-      )}
+    <Section className="location" title={t("location.title")} hiddenTitle={compact} labelled>
+      {!compact && <Note>{t("location.intro")}</Note>}
       <Body>
       <p className="small">
         {t("location.now")}: <code className="raw">{where.path}</code>
@@ -88,9 +77,9 @@ export function LocationForm({ compact = false }: { compact?: boolean }) {
             }}
           >
             <p className="row">
-              <button type="button" className="ghost" onClick={() => void choose()}>
+              <Button variant="secondary" onClick={() => void choose()}>
                 {t("location.choose")}
-              </button>
+              </Button>
             </p>
             <div className="field">
               <label htmlFor={`${id}-path`}>{t("location.path")}</label>
@@ -110,18 +99,18 @@ export function LocationForm({ compact = false }: { compact?: boolean }) {
             {error && (error.code === "exists" ? <p className="inline-error" role="status">{t("location.exists")}</p> : <InlineError error={error} />)}
             <p className="row end">
               {where.source !== "default" && (
-                <button type="button" className="ghost" disabled={busy} onClick={() => void move(null)}>
+                <Button variant="secondary" disabled={busy} onClick={() => void move(null)}>
                   {t("location.default")}
-                </button>
+                </Button>
               )}
-              <button type="submit" disabled={busy || !path.trim()} aria-busy={busy}>
+              <Button type="submit" disabled={busy || !path.trim()} aria-busy={busy}>
                 {t("location.use")}
-              </button>
+              </Button>
             </p>
           </form>
         )
       )}
       </Body>
-    </section>
+    </Section>
   );
 }

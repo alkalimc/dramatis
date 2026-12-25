@@ -7,6 +7,7 @@ import "./styles/base.css";
 import "./styles/layout.css";
 import "./styles/chat.css";
 import "./styles/panels.css";
+import "./styles/ayu.css";
 
 // The webview's own right-click menu (reload, inspect) has no place in the app; text fields
 // keep theirs for cut and paste. Runs on window, after the app's handlers have had their turn.

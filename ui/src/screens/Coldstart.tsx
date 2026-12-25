@@ -1,3 +1,4 @@
+import { Button } from "../ui/ayu";
 import { useT } from "../i18n";
 import { useActions, useDispatch, useStore } from "../store";
 import { ModeSwitch } from "../ui/ModeSwitch";
@@ -31,9 +32,9 @@ export function ColdstartCard() {
       <p className="muted">{t("coldstart.frozen")}</p>
       <p className="row">
         <span className="muted">{t("coldstart.roster")}</span>
-        <button type="button" onClick={() => dispatch({ type: "page", page: "roster" })}>
+        <Button onClick={() => dispatch({ type: "page", page: "roster" })}>
           {t("coldstart.go_roster")}
-        </button>
+        </Button>
       </p>
     </section>
   );

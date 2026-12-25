@@ -33,6 +33,8 @@ const hues = Array.from({ length: 8 }, (_, i) => `--hue-${i}`);
 const pairs: [string, string, number][] = [
   ...surfaces.flatMap((s) => text.map((t) => [t, s, 4.5] as [string, string, number])),
   ...["--bg", "--panel", "--raised"].flatMap((s) => hues.map((h) => [h, s, 4.5] as [string, string, number])),
+  ["--secondary", "--panel", 4.5],
+  ["--stamp", "--service", 4.5],
   ["--ink", "--own", 4.5],
   ["--stamp-own", "--own", 4.5],
   ["--accent", "--own", 4.5],

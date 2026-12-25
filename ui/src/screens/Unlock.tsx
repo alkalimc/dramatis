@@ -1,3 +1,4 @@
+import { Button } from "../ui/ayu";
 import { useId, useState, type ReactNode } from "react";
 import { settle, type Failure } from "../api";
 import { useT } from "../i18n";
@@ -65,9 +66,9 @@ export function UnlockScreen() {
         {save && <p className="muted">{t("unlock.save", { name: save })}</p>}
         <UnderlineField label={t("unlock.password")} value={password} onChange={setPassword} autoFocus />
         <PasswordError error={error} />
-        <button type="submit" className="wide" disabled={busy || !save || !password}>
+        <Button type="submit" wide disabled={busy || !save || !password}>
           {t("unlock.submit")}
-        </button>
+        </Button>
         <p className="center">
           <button type="button" className="link" onClick={() => void actions.logOut()}>
             {t("unlock.logout")}
@@ -114,12 +115,12 @@ export function PasswordDialog({
         <UnderlineField label={t("unlock.password")} value={password} onChange={setPassword} autoFocus />
         <PasswordError error={error} />
         <p className="row end">
-          <button type="button" className="ghost" onClick={onClose}>
+          <Button variant="secondary" onClick={onClose}>
             {t("saves.cancel")}
-          </button>
-          <button type="submit" disabled={busy || !password}>
+          </Button>
+          <Button type="submit" disabled={busy || !password}>
             {t("unlock.submit")}
-          </button>
+          </Button>
         </p>
       </form>
     </Dialog>

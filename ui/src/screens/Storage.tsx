@@ -1,8 +1,8 @@
+import { Note, Row, Section } from "../ui/ayu";
 import { useCallback, useEffect, useId, useMemo, useState } from "react";
 import type { StorageKind, StorageUsage } from "../api";
 import { useT, type T } from "../i18n";
 import { useActions, useApi } from "../store";
-import { Note, Row, Section } from "../ui/SettingsKit";
 import { LocationForm } from "./Location";
 
 /** Kilobytes as a short size, in the corpus's own unit words. */

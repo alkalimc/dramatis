@@ -1,10 +1,10 @@
+import { Body, Button, Note, Row, Section } from "../ui/ayu";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { settle, type Failure, type SaveCheck, type SaveInfo, type VersionChange, type VersionStamp } from "../api";
 import { useT } from "../i18n";
 import { markFresh } from "../lib/fresh";
 import { useActions, useApi, useDispatch, useStore } from "../store";
 import { Dialog } from "../ui/Dialog";
-import { Body, Note, Row, Section } from "../ui/SettingsKit";
 import { SaveList, type SaveAsk } from "./SaveCard";
 import { PasswordDialog } from "./Unlock";
 
@@ -86,9 +86,9 @@ function MigrationDialog({ check, onBack }: { check: SaveCheck; onBack: () => vo
         <p>{t("saves.migrate.newer")}</p>
       )}
       <div className="row">
-        <button type="button" className="ghost" onClick={onBack}>
+        <Button variant="secondary" onClick={onBack}>
           {t("saves.migrate.close")}
-        </button>
+        </Button>
       </div>
     </Dialog>
   );
@@ -117,12 +117,12 @@ export function VersionDialog({ check, onLoad, onBack }: { check: SaveCheck; onL
       </ul>
       <p className="muted small">{t("saves.drift.hint")}</p>
       <div className="row">
-        <button type="button" onClick={onLoad}>
+        <Button onClick={onLoad}>
           {t("saves.drift.load")}
-        </button>
-        <button type="button" className="ghost" onClick={onBack}>
+        </Button>
+        <Button variant="secondary" onClick={onBack}>
           {t("saves.drift.back")}
-        </button>
+        </Button>
       </div>
     </Dialog>
   );
@@ -302,9 +302,9 @@ export function SavesPage({ onSwitched = () => window.location.reload(), picker 
           >
             <label htmlFor={`${id}-new`}>{t(picker ? "picker.new.name" : "saves.new")}</label>
             <input id={`${id}-new`} value={fresh} placeholder={t(picker ? "picker.new.default" : "saves.name")} autoComplete="off" onChange={(e) => setFresh(e.target.value)} />
-            <button type="submit" disabled={!picker && !fresh.trim()}>
+            <Button type="submit" disabled={!picker && !fresh.trim()}>
               {t(picker ? "picker.new.go" : "saves.create")}
-            </button>
+            </Button>
           </form>
         </Body>
       </Section>
@@ -321,9 +321,9 @@ export function SavesPage({ onSwitched = () => window.location.reload(), picker 
           >
             <input aria-label={t("saves.import.path")} placeholder={t("saves.import.path")} value={source} onChange={(e) => setSource(e.target.value)} />
             <input aria-label={t("saves.import.name")} placeholder={t("saves.import.name")} value={importName} onChange={(e) => setImportName(e.target.value)} />
-            <button type="submit" disabled={!source.trim()}>
+            <Button type="submit" disabled={!source.trim()}>
               {t("saves.import.go")}
-            </button>
+            </Button>
           </form>
         </Body>
         <Note role="status">{note}</Note>
@@ -361,10 +361,10 @@ export function SavesPage({ onSwitched = () => window.location.reload(), picker 
               </>
             )}
             <p className="row end">
-              <button type="button" className="ghost" onClick={() => setAsk(null)}>
+              <Button variant="secondary" onClick={() => setAsk(null)}>
                 {t("saves.cancel")}
-              </button>
-              <button type="submit">{t("saves.ok")}</button>
+              </Button>
+              <Button type="submit">{t("saves.ok")}</Button>
             </p>
           </form>
         </Dialog>
