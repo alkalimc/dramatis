@@ -1,4 +1,4 @@
-import { Button, CardBar, Card } from "../ui/ayu";
+import { ActionRow, Button, CardBar, Card } from "../ui/ayu";
 import { useId, useRef, useState } from "react";
 import type { Candidate, ImagePart, PersonRef } from "../api";
 import { useT } from "../i18n";
@@ -144,11 +144,11 @@ export function GroupDialog() {
         </p>
         <p className="muted small">{t(modeHintKey("frozen", "group"))}</p>
 
-        <p className="row end">
+        <ActionRow>
           <Button type="submit" disabled={busy || members.length === 0}>
             {t("group.start")}
           </Button>
-        </p>
+        </ActionRow>
       </form>
     </Card>
   );

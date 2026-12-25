@@ -57,9 +57,11 @@ export function unreadOf(channel: Pick<ChannelSummary, "id" | "unread">, unread:
 }
 
 /** One line for the list: the speech, else the scene, with citation marks stripped. */
-export function previewOf(m: Message, marker: SceneMarker): string {
+export function previewOf(m: Pick<Message, "text">, marker: SceneMarker, mode: "list" | "quote" = "list"): string {
   const segs = splitScene(m.text, marker);
-  const pick = (kind: "speech" | "scene") => segs.filter((s) => s.kind === kind).map((s) => s.text).join(" ");
+  const pick = (kind: "speech" | "scene") => segs.filter((s) => s.kind === kind).map((s) => s.text).join("\n");
   const speech = withoutCites(pick("speech"));
-  return (speech.trim() ? speech : pick("scene")).replace(/\*\*([^*]+)\*\*/g, "$1").replace(/\s+/g, " ").trim();
+  const text = speech.trim() ? speech : pick("scene");
+  const preview = mode === "quote" ? text.trim().split("\n", 1)[0] : text;
+  return preview.replace(/\*\*([^*]+)\*\*/g, "$1").replace(/\s+/g, " ").trim();
 }

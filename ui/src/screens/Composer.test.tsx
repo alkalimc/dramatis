@@ -423,3 +423,47 @@ test("document progress, cancellation and retry keep the file and caption togeth
   expect(send).toHaveBeenLastCalledWith("host", file, "draft", null, expect.anything());
   expect(screen.queryByRole("dialog")).toBeNull();
 });
+
+test("swiping left quotes the touched message without losing a draft, reversing or scrolling cancels", async () => {
+  const { store } = await mounted();
+  const row = screen.getAllByRole("article")[0];
+  fireEvent.change(box(), { target: { value: "draft" } });
+  const swipe = (x: number, y: number) => {
+    const at = (clientX: number, clientY: number) => ({ pointerId: 1, isPrimary: true, pointerType: "touch", button: 0, clientX, clientY });
+    fireEvent.pointerDown(row, at(150, 0));
+    fireEvent.pointerMove(row, at(70, 0));
+    expect(row.dataset.swipe).toBe("ready");
+    fireEvent.pointerUp(row, at(x, y));
+    expect(row.dataset.swipe).toBeUndefined();
+  };
+  swipe(130, 0);
+  swipe(40, 90);
+  expect(store.getState().replies.host).toBeUndefined();
+  swipe(60, 3);
+  expect(row.id).toBe("m-" + store.getState().replies.host?.id);
+  expect(document.activeElement).toBe(box());
+  expect(box().value).toBe("draft");
+});
+
+test("horizontal trackpad gesture quotes once and vertical scrolling stays native", async () => {
+  const { store } = await mounted();
+  const row = screen.getAllByRole("article")[0];
+  expect(fireEvent.wheel(row, { deltaY: 90, deltaX: 3 })).toBe(true);
+  expect(row.dataset.swipe).toBeUndefined();
+  fireEvent.wheel(row, { deltaX: 40 });
+  fireEvent.wheel(row, { deltaX: 38 });
+  await waitFor(() => expect(store.getState().replies.host?.id).toBe(row.id.slice(2)));
+});
+
+test("modified up and down step through rendered messages and exit at the newest", async () => {
+  const { store } = await mounted();
+  const rows = screen.getAllByRole("article").reverse();
+  const step = (key: string) => fireEvent.keyDown(box(), { key, ctrlKey: true, metaKey: true });
+  step("ArrowUp");
+  expect(store.getState().replies.host?.id).toBe(rows[0].id.slice(2));
+  step("ArrowUp");
+  expect(store.getState().replies.host?.id).toBe(rows[1].id.slice(2));
+  step("ArrowDown");
+  step("ArrowDown");
+  expect(store.getState().replies.host).toBeUndefined();
+});

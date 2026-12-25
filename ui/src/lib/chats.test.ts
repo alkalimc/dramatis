@@ -45,6 +45,7 @@ test("the badge is the saved count, or the one kept here since, whichever is mor
 test("the preview is the speech on one line, without citation marks; a scene-only reply shows the scene", () => {
   const star = { open: "*", close: "*" };
   expect(previewOf(message("a", "c", "2026-01-01T10:00:00Z", "*Rain.*\nFirst line.[#c-1]\nSecond line."), star)).toBe("First line. Second line.");
+  expect(previewOf({ text: "*Rain.*\n**First** line.[#c-1]\nSecond line." }, star, "quote")).toBe("First line.");
   expect(previewOf(message("b", "c", "2026-01-01T10:00:00Z", "*She waves.*"), star)).toBe("She waves.");
 });
 

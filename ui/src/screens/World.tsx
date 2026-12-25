@@ -1,4 +1,4 @@
-import { Button, Page } from "../ui/ayu";
+import { ActionRow, Button, Page } from "../ui/ayu";
 import { useId, useState } from "react";
 import type { FactScope, FactView, PlanMark } from "../api";
 import { useT } from "../i18n";
@@ -94,12 +94,12 @@ function FactRow({ fact, onChange }: { fact: FactView; onChange: () => void }) {
             {t("world.edit.label")}
           </label>
           <textarea id={id} rows={2} value={text} onChange={(e) => setText(e.target.value)} autoFocus />
-          <p className="row end">
+          <ActionRow>
             <Button variant="secondary" onClick={() => setEditing(false)}>
               {t("world.edit.cancel")}
             </Button>
             <Button type="submit">{t("world.edit.save")}</Button>
-          </p>
+          </ActionRow>
         </form>
       ) : (
         <p className="fact-text">

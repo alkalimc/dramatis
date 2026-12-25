@@ -1,4 +1,4 @@
-import { Body, Button, Field, Note, Row, Section } from "../ui/ayu";
+import { ActionRow, Body, Button, Field, Note, Row, Section } from "../ui/ayu";
 import { useId, useState } from "react";
 import { type EndpointsView, type ProfileView, type Role, type RoleKind } from "../api";
 import { useT } from "../i18n";
@@ -116,17 +116,17 @@ function ProfileCard({ view, all, onNetwork }: { view: ProfileView; all: Endpoin
           {asking ? (
             <div role="group" aria-label={t("endpoints.remove.label", { name: p.name })}>
               <p>{t("endpoints.remove.ask", { name: p.name })}</p>
-              <p className="row end">
+              <ActionRow>
                 <Button variant="secondary" autoFocus onClick={() => setAsking(false)}>
                   {t("endpoints.cancel")}
                 </Button>
                 <Button variant="danger" onClick={remove}>
                   {t("endpoints.remove")}
                 </Button>
-              </p>
+              </ActionRow>
             </div>
           ) : (
-            <p className="row end">
+            <ActionRow>
               {used && <span className="muted small spacer">{t("endpoints.remove.used")}</span>}
               {!used && (
                 <Button variant="danger" aria-label={t("endpoints.remove.label", { name: p.name })} onClick={() => setAsking(true)}>
@@ -136,7 +136,7 @@ function ProfileCard({ view, all, onNetwork }: { view: ProfileView; all: Endpoin
               <Button variant="secondary" aria-label={t("endpoints.edit.label", { name: p.name })} onClick={() => setEditing(true)}>
                 {t("endpoints.edit")}
               </Button>
-            </p>
+            </ActionRow>
           )}
         </>
       )}

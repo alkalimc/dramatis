@@ -400,6 +400,7 @@ export const en = {
   "attach.uploading": "Uploading…",
   "attach.unsupported_file": "This file type is not supported.",
   "attach.simulated": "Preview only. Only the file name and caption will appear in chat.",
+  "shortcut.reply": "Choose a message to reply to",
   "settings.page.storage": "Data and storage",
   "settings.page.language": "Language",
   "settings.page.network": "Network",

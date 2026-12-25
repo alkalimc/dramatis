@@ -13,6 +13,30 @@ import { Highlight } from "../ui/Highlight";
 import { Badge } from "../ui/Badge";
 import { useChatMenu } from "./chatMenu";
 
+function ChatHeading({ title, group, at }: { title: string; group?: boolean; at?: string }) {
+  const t = useT();
+  return <span className="chat-top">
+    <span className="chat-name">
+      {group && <Icon name="people" size={18} />}
+      <span className="chat-title" title={title}>{title}</span>
+    </span>
+    {at && <time className="chat-time" dateTime={at}>{when(at, t)}</time>}
+  </span>;
+}
+
+function SearchResult({ message, name, text, terms, group, onClick }: {
+  message: Message; name: string; text: string; terms: string[]; group?: string; onClick: () => void;
+}) {
+  return <button type="button" className="chat-row result" onClick={onClick}>
+    <AuthorAvatar author={message.author} name={name} />
+    <span className="chat-main">
+      <ChatHeading title={name} at={message.at} />
+      {group && <span className="chat-where muted small">{group}</span>}
+      <span className="chat-snippet"><Highlight text={snippet(text, terms)} terms={terms} /></span>
+    </span>
+  </button>;
+}
+
 /** Arrow keys move between rows; each row is an ordinary button, so Tab works as well. */
 function onListKey(e: KeyboardEvent<HTMLElement>) {
   if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
@@ -111,20 +135,7 @@ function SearchPanel({ query }: { query: string }) {
               const name = authorName(m.author, t, names, user);
               return (
                 <li key={m.id}>
-                  <button type="button" className="chat-row result" onClick={() => jump(m.id)}>
-                    <AuthorAvatar author={m.author} name={name} />
-                    <span className="chat-main">
-                      <span className="chat-top">
-                        <span className="chat-name">
-                          <span className="chat-title" title={name}>{name}</span>
-                        </span>
-                        <time className="chat-time" dateTime={m.at}>{when(m.at, t)}</time>
-                      </span>
-                      <span className="chat-snippet">
-                        <Highlight text={snippet(text, terms)} terms={terms} />
-                      </span>
-                    </span>
-                  </button>
+                  <SearchResult message={m} name={name} text={text} terms={terms} onClick={() => jump(m.id)} />
                 </li>
               );
             })}
@@ -187,21 +198,7 @@ function MessageHits({ query }: { query: string }) {
             const text = previewOf(m, marker);
             return (
               <li key={m.id}>
-                <button type="button" className="chat-row result" onClick={() => void go(m)}>
-                  <AuthorAvatar author={m.author} name={name} />
-                  <span className="chat-main">
-                    <span className="chat-top">
-                      <span className="chat-name">
-                        <span className="chat-title" title={name}>{name}</span>
-                      </span>
-                      <time className="chat-time" dateTime={m.at}>{when(m.at, t)}</time>
-                    </span>
-                    {where && where.kind === "group" && <span className="chat-where muted small">{channelTitle(where, t, me)}</span>}
-                    <span className="chat-snippet">
-                      <Highlight text={snippet(text, terms)} terms={terms} />
-                    </span>
-                  </span>
-                </button>
+                <SearchResult message={m} name={name} text={text} terms={terms} onClick={() => void go(m)} group={where?.kind === "group" ? channelTitle(where, t, me) : undefined} />
               </li>
             );
           })}
@@ -337,9 +334,7 @@ export function ChatList() {
               <Icon name="archive" size={24} />
             </span>
             <span className="chat-main">
-              <span className="chat-top">
-                <span className="chat-name">{t("chatlist.archived")}</span>
-              </span>
+              <ChatHeading title={t("chatlist.archived")} />
               <span className="chat-bottom">
                 <span className="chat-preview">{archived.slice(0, 3).map((c) => channelTitle(c, t, me)).join(t("group.name.separator"))}</span>
                 <Badge count={archivedCount} quiet />
@@ -427,13 +422,7 @@ function ChatRow({ channel, onMenu, pinned }: { channel: ChannelSummary; onMenu:
       >
         <ChannelAvatar channel={channel} size="l" />
         <span className="chat-main">
-          <span className="chat-top">
-            <span className="chat-name">
-              {channel.kind === "group" && <Icon name="people" size={18} />}
-              <span className="chat-title" title={title}>{title}</span>
-            </span>
-            {at && <time className="chat-time" dateTime={at}>{when(at, t)}</time>}
-          </span>
+          <ChatHeading title={title} group={channel.kind === "group"} at={at ?? undefined} />
           <span className="chat-bottom">
             <span className={`chat-preview${typing ? " typing" : draft ? " draft" : ""}`} title={typing ?? preview}>{typing ?? preview}</span>
             {(pinned || favorites) && (

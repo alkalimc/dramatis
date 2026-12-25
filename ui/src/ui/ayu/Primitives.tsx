@@ -50,3 +50,12 @@ export function SearchField({ label, ...props }: SearchProps) {
     </div>
   );
 }
+
+/** Keep secondary actions first and the primary action last, including when wrapping. */
+export function ActionRow({ children }: { children: ReactNode }) {
+  return <div className="row end wrap">{children}</div>;
+}
+
+export function FieldNotice({ id, urgent, children }: { id?: string; urgent?: boolean; children: ReactNode }) {
+  return <p id={id} className="inline-error" role={urgent ? "alert" : "status"}>{children}</p>;
+}

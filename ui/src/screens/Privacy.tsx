@@ -1,4 +1,4 @@
-import { Body, Button, Note, Row, Section } from "../ui/ayu";
+import { FieldNotice, Body, Button, Note, Row, Section } from "../ui/ayu";
 import { useCallback, useEffect, useState } from "react";
 import { settle, type Failure, type SaveInfo } from "../api";
 import { useT } from "../i18n";
@@ -104,9 +104,9 @@ function PasswordForm({ mode, back, onDone }: { mode: "on" | "change" | "off"; b
       {needsNew && <UnderlineField label={t("privacy.new")} value={next} onChange={setNext} autoComplete="new-password" autoFocus={!needsOld} />}
       {needsNew && <UnderlineField label={t("privacy.again")} value={again} onChange={setAgain} autoComplete="new-password" />}
       {mismatch && (
-        <p role="alert" className="inline-error">
+        <FieldNotice urgent>
           {t("privacy.mismatch")}
-        </p>
+        </FieldNotice>
       )}
       <PasswordError error={error} />
       <Button type="submit" wide disabled={busy || !ready}>

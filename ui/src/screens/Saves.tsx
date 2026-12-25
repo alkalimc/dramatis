@@ -1,5 +1,5 @@
 import { useConfirm } from "../ui/ayu/Confirmation";
-import { Body, Button, Note, Row, Section } from "../ui/ayu";
+import { ActionRow, Body, Button, Note, Row, Section } from "../ui/ayu";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { settle, type Failure, type SaveCheck, type SaveInfo, type VersionChange, type VersionStamp } from "../api";
 import { useT } from "../i18n";
@@ -362,12 +362,12 @@ export function SavesPage({ onSwitched = () => window.location.reload(), picker 
                 <input id={`${id}-to`} value={name} onChange={(e) => setName(e.target.value)} />
               </>
             )}
-            <p className="row end">
+            <ActionRow>
               <Button variant="secondary" onClick={() => setAsk(null)}>
                 {t("saves.cancel")}
               </Button>
               <Button type="submit">{t("saves.ok")}</Button>
-            </p>
+            </ActionRow>
           </form>
         </Dialog>
       )}

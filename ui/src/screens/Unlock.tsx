@@ -1,4 +1,4 @@
-import { Button } from "../ui/ayu";
+import { ActionRow, Button } from "../ui/ayu";
 import { useId, useState, type ReactNode } from "react";
 import { settle, type Failure } from "../api";
 import { useT } from "../i18n";
@@ -122,14 +122,14 @@ export function PasswordDialog({
         {hint && <p className="muted small">{hint}</p>}
         <UnderlineField label={t("unlock.password")} value={password} busy={busy} invalid={!!error} onChange={(value) => { setError(null); setPassword(value); }} autoFocus />
         <PasswordError error={error} />
-        <p className="row end">
+        <ActionRow>
           <Button variant="secondary" onClick={onClose}>
             {t("saves.cancel")}
           </Button>
           <Button type="submit" disabled={busy || !password}>
             {t("unlock.submit")}
           </Button>
-        </p>
+        </ActionRow>
       </form>
     </Dialog>
   );

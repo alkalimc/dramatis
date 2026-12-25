@@ -1239,6 +1239,7 @@ setup.folder
 shortcut.all
 shortcut.back
 shortcut.line
+shortcut.reply
 sources.collapse
 sources.title
 span.days

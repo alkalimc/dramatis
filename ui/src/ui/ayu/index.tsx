@@ -3,7 +3,7 @@ import { PanelBar, type BarProps } from "./Primitives";
 
 export { Icon, type IconName } from "../Icon";
 export { Dialog } from "../Dialog";
-export { Card, IconButton, SearchField } from "./Primitives";
+export { ActionRow, FieldNotice, Card, IconButton, SearchField } from "./Primitives";
 export { Workspace, type WorkspaceTab } from "./Workspace";
 export { Navigation, type Destination } from "./Navigation";
 export { Panel, type PanelPages } from "./Panel";

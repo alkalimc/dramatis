@@ -1,4 +1,4 @@
-import { Body, Button, Choices, Note, Row, Section } from "../ui/ayu";
+import { ActionRow, Body, Button, Choices, Note, Row, Section } from "../ui/ayu";
 import { useEffect, useId, useState } from "react";
 import { settle, type Failure, type NetworkMode, type NetworkSetting } from "../api";
 import { useT } from "../i18n";
@@ -131,7 +131,7 @@ export function NetworkForm({ onSaved }: { onSaved?: () => void }) {
         </>
       )}
       {error && <InlineError error={error} />}
-      <p className="row end">
+      <ActionRow>
         {saved && (
           <span className="muted small spacer" role="status">
             {t("network.saved")}
@@ -140,7 +140,7 @@ export function NetworkForm({ onSaved }: { onSaved?: () => void }) {
         <Button type="submit" disabled={busy} aria-busy={busy}>
           {t("network.save")}
         </Button>
-      </p>
+      </ActionRow>
     </form>
   );
 }

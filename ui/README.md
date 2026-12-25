@@ -72,3 +72,7 @@ export default function Gallery() {
 | 现有应用集成 | 单独使用 Navigation 或 Panel。传入 onClose 以弹窗展示 Panel，省略时嵌入当前布局。传入 page 和 onNavigate 接管路由，传入 search 开启标题搜索，labels 提供本地化控件文案 |
 
 Dramatis 的主导航使用 [frontend.config.ts](src/frontend.config.ts)，设置使用 [Settings.tsx](src/screens/Settings.tsx)。聊天、存储图表、模型编辑器等复杂区块继续由专用组件处理。上述配置是编译期的 TypeScript 数据，可以使用回调和 JSX，不涉及运行时脚本解析。控件仍位于本项目内，尚未发布为独立包。
+
+### 引用交互
+
+消息气泡支持触屏左滑、触控板水平滑动和鼠标向左拖动。鼠标从气泡留白或时间开始拖动，正文默认用于选字，按住 Alt 或 Option 可直接拖正文。达到 64 像素后松手引用，拖回或按 Esc 取消。输入框内用 ⌘↑ / ↓（其他系统 Ctrl + ↑ / ↓）沿已加载的消息选择引用，按 Esc 退出。点击引用可定位原消息。消息气泡和输入框共同使用 QuoteBlock。

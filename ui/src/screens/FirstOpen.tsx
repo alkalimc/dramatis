@@ -1,4 +1,4 @@
-import { Button } from "../ui/ayu";
+import { ActionRow, Button } from "../ui/ayu";
 import { useId, useState } from "react";
 import { useT } from "../i18n";
 import { useActions, useStore } from "../store";
@@ -55,11 +55,11 @@ export function FirstOpen({ onBack, onDone }: { onBack?: () => void; onDone?: ()
         <p id={`${id}-bio-hint`} className="muted small">
           {t("profile.bio.hint")}
         </p>
-        <p className="row end">
+        <ActionRow>
           <Button type="submit" disabled={busy || Array.from(bio.trim()).length > BIO_MAX}>
             {t("first.submit")}
           </Button>
-        </p>
+        </ActionRow>
       </form>
     </main>
   );

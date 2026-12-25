@@ -1,5 +1,5 @@
 import { useConfirm } from "../ui/ayu/Confirmation";
-import { Body, Button, Choices, Note, Row, Section } from "../ui/ayu";
+import { ActionRow, FieldNotice, Body, Button, Choices, Note, Row, Section } from "../ui/ayu";
 import { useEffect, useId, useState } from "react";
 import { settle, type Failure, type HomeData, type HomeLocation } from "../api";
 import { useT } from "../i18n";
@@ -69,9 +69,9 @@ export function LocationForm({ compact = false }: { compact?: boolean }) {
       </p>
       <p className="muted small">{t(`location.source.${where.source}`)}</p>
       {where.unavailable && (
-        <p role="alert" className="inline-error">
+        <FieldNotice urgent>
           {t("location.unavailable", { path: where.unavailable })}
-        </p>
+        </FieldNotice>
       )}
       {moved ? (
         <p role="status">{t("location.restarting")}</p>
@@ -104,8 +104,8 @@ export function LocationForm({ compact = false }: { compact?: boolean }) {
               ))}
             </Choices>
             <p className="muted small">{t("location.keep")}</p>
-            {error && (error.code === "exists" ? <p className="inline-error" role="status">{t("location.exists")}</p> : <InlineError error={error} />)}
-            <p className="row end">
+            {error && (error.code === "exists" ? <FieldNotice>{t("location.exists")}</FieldNotice> : <InlineError error={error} />)}
+            <ActionRow>
               {where.source !== "default" && (
                 <Button variant="secondary" disabled={busy} onClick={() => void move(null)}>
                   {t("location.default")}
@@ -114,7 +114,7 @@ export function LocationForm({ compact = false }: { compact?: boolean }) {
               <Button type="submit" disabled={busy || !path.trim()} aria-busy={busy}>
                 {t("location.use")}
               </Button>
-            </p>
+            </ActionRow>
           </form>
         )
       )}

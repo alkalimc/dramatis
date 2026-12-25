@@ -129,3 +129,9 @@ test("compact drawer headers cannot shrink across their content and wide badges 
   expect(rule(layout, ".menu-pop")).toMatch(/max-height:/);
   expect(rule(layout, ".menu-pop button")).toMatch(/border-radius:\s*var\(--r-xs\)/);
 });
+
+test("the navigation rail changes size with the viewport only", () => {
+  expect(layout).not.toMatch(/\.(detail|list-only)\s+[^{}]*\.rail(?:\b|-)/);
+  expect(rule(layout, ".rail")).toContain("var(--rail-w)");
+  expect(rule(layout, "button.rail-item")).toContain("var(--row-h)");
+});

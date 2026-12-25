@@ -1,4 +1,4 @@
-import { Button } from "../ui/ayu";
+import { ActionRow, FieldNotice, Button } from "../ui/ayu";
 import { useEffect, useId, useRef, useState } from "react";
 import { settle, type EndpointsView, type Failure, type Model, type Profile, type ProfileView, type WireApi } from "../api";
 import { useT } from "../i18n";
@@ -331,9 +331,9 @@ export function EndpointEditor({
           onChange={(e) => setUrl(e.target.value)}
         />
         {shown === "url" && (
-          <p id={`${id}-url-e`} className="inline-error" role="alert">
+          <FieldNotice id={`${id}-url-e`} urgent>
             {t("error.invalid.base_url")}
-          </p>
+          </FieldNotice>
         )}
       </div>
 
@@ -359,9 +359,9 @@ export function EndpointEditor({
               onChange={(e) => setName(e.target.value)}
             />
             {shown === "name" && (
-              <p id={`${id}-name-e`} className="inline-error" role="alert">
+              <FieldNotice id={`${id}-name-e`} urgent>
                 {t("endpoints.invalid.name")}
-              </p>
+              </FieldNotice>
             )}
           </div>
           <div className="field">
@@ -412,9 +412,9 @@ export function EndpointEditor({
           {t(local ? "endpoints.key.local" : "endpoints.key.hint")}
         </p>
         {shown === "key" && (
-          <p id={`${id}-key-e`} className="inline-error" role="alert">
+          <FieldNotice id={`${id}-key-e`} urgent>
             {t("endpoints.invalid.key")}
-          </p>
+          </FieldNotice>
         )}
       </div>
 
@@ -464,9 +464,9 @@ export function EndpointEditor({
             </p>
           )}
           {shown === "pick" && (
-            <p className="inline-error" role="alert">
+            <FieldNotice urgent>
               {/\s/.test(wanted) ? t("error.invalid.model") : t("endpoints.invalid.pick")}
-            </p>
+            </FieldNotice>
           )}
           {list.found !== null && (
             <p className="muted small" role="status">
@@ -493,7 +493,7 @@ export function EndpointEditor({
       )}
 
       {failure && <InlineError error={failure} />}
-      <p className="row end">
+      <ActionRow>
         {onCancel && (
           <Button variant="secondary" onClick={onCancel}>
             {cancelLabel}
@@ -502,7 +502,7 @@ export function EndpointEditor({
         <Button type="submit" disabled={busy} aria-busy={busy}>
           {busy ? t("endpoints.checking") : checked ? t(guided ? "endpoints.save.continue" : "endpoints.save") : t("endpoints.check")}
         </Button>
-      </p>
+      </ActionRow>
     </form>
   );
 }

@@ -6,6 +6,7 @@ import type { Author, Message, Quote, ToolAction } from "../api";
 import { useT } from "../i18n";
 import { actionText, authorName, choicesOf, clockTime, nameList } from "../lib/format";
 import { jumpTo } from "../lib/jump";
+import { previewOf } from "../lib/chats";
 import { renderMarkdown } from "../lib/markdown";
 import { highlightMentions } from "../lib/mention";
 import { bubbles, isBlank, speechOnly } from "../lib/scene";
@@ -200,23 +201,17 @@ function BubbleView({ b, label, foot, top, mentions }: { b: ReturnType<typeof bu
 }
 
 /** What a reply answers, at the top of its bubble: the author in their colour and the start of the original. A click goes to it. */
-function QuoteBlock({ quote }: { quote: Quote }) {
+export function QuoteBlock({ quote, onJump }: { quote: Quote | Message; onJump?: () => void }) {
   const t = useT();
   const names = useStore((s) => s.names);
   const user = useStore((s) => s.settings?.user_name ?? null);
   const marker = useStore((s) => s.wording.scene_marker);
   const name = authorName(quote.author, t, names, user);
-  const first = useMemo(
-    () =>
-      speechOnly(quote.text, marker)
-        .split("\n")
-        .map((l) => l.trim())
-        .find(Boolean) ?? "",
-    [quote.text, marker],
-  );
-  const shown = first || (quote.has_picture ? t("message.quote.picture") : "");
+  const first = useMemo(() => previewOf(quote, marker, "quote"), [quote.text, marker]);
+  const picture = "has_picture" in quote ? quote.has_picture : quote.attachment || quote.picture_lost;
+  const shown = first || (picture ? t("message.quote.picture") : "");
   return (
-    <button type="button" className={`quote hue-${hueOf(quote.author)}`} aria-label={t("message.quote.open", { name })} onClick={() => jumpTo(quote.id)}>
+    <button type="button" className={`quote hue-${hueOf(quote.author)}`} aria-label={t("message.quote.open", { name })} onClick={() => { jumpTo(quote.id); onJump?.(); }}>
       <span className="quote-name">{name}</span>
       <span className="quote-text">{shown}</span>
     </button>
@@ -471,6 +466,7 @@ const BubbleMessage = memo(function BubbleMessage({
         {message.author.kind !== "user" && <Choices actions={message.actions} message={message} />}
         {menuAt && <Menu at={menuAt} items={menuItems()} label={t("message.actions")} onClose={closeMenu} />}
       </div>
+      <span className="swipe-reply" aria-hidden="true"><Icon name="reply" size={20} /></span>
       {mine && <div className="message-avatar">{last && <UserAvatar />}</div>}
     </article>
     </>

@@ -1,3 +1,4 @@
+import { ActionRow } from "./Primitives";
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useT } from "../../i18n";
@@ -29,10 +30,10 @@ export function ConfirmationProvider({ children }: { children: ReactNode }) {
     {request && createPortal(
       <Dialog title={request.action} onClose={() => finish(false)} className="ayu-confirm">
         {typeof request.detail === "string" ? <p>{request.detail}</p> : request.detail}
-        <div className="row end">
+        <ActionRow>
           <Button variant="secondary" onClick={() => finish(false)}>{t("group.cancel")}</Button>
           <Button variant={request.danger ? "danger" : "primary"} onClick={() => finish(true)}>{request.action}</Button>
-        </div>
+        </ActionRow>
       </Dialog>, document.body)}
   </Context.Provider>;
 }

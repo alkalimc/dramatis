@@ -1,4 +1,4 @@
-import { Button, SearchField } from "../ui/ayu";
+import { ActionRow, Button, SearchField } from "../ui/ayu";
 import { useEffect, useId, useRef, useState } from "react";
 import { settle, type Failure, type Passage, type SearchResults } from "../api";
 import { useT } from "../i18n";
@@ -169,11 +169,11 @@ function CorpusSearch() {
                   ))}
                 </ol>
                 {results.hits.length > shown && (
-                  <p className="row end">
+                  <ActionRow>
                     <Button variant="secondary" onClick={() => setShown(shown + PAGE)}>
                       {t("library.more", { count: Math.min(PAGE, results.hits.length - shown) })}
                     </Button>
-                  </p>
+                  </ActionRow>
                 )}
               </>
             )}

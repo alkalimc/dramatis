@@ -1,4 +1,4 @@
-import { Button } from "../ui/ayu";
+import { ActionRow, FieldNotice, Button } from "../ui/ayu";
 import { useEffect, useId, useState } from "react";
 import { settle, type CorpusState, type Failure } from "../api";
 import { useT } from "../i18n";
@@ -105,12 +105,12 @@ export function CorpusSetup({ corpus }: { corpus: CorpusState }) {
           <input id={id} value={path} placeholder="~/corpus/archive.folio" autoComplete="off" spellCheck={false} onChange={(e) => setPath(e.target.value)} />
         </div>
         {note && <p className="muted small" role="status">{note}</p>}
-        {error && (error.code === "not_found" ? <p className="inline-error" role="status">{t("setup.corpus.notfound")}</p> : <InlineError error={error} />)}
-        <p className="row end">
+        {error && (error.code === "not_found" ? <FieldNotice>{t("setup.corpus.notfound")}</FieldNotice> : <InlineError error={error} />)}
+        <ActionRow>
           <Button type="submit" disabled={busy || !path.trim()}>
             {t("setup.corpus.use")}
           </Button>
-        </p>
+        </ActionRow>
         {status && <FolderNote text={t("setup.folder")} path={status.home_dir} />}
       </form>
       <div className="card">
@@ -160,14 +160,14 @@ export function UpdateStep({ onBack }: { onBack?: () => void }) {
         <h1>{t("update.ask.title")}</h1>
         <Credit />
         <p>{t("update.ask.hint")}</p>
-        <p className="row end">
+        <ActionRow>
           <Button variant="secondary" disabled={busy} onClick={() => void answer(false)}>
             {t("update.ask.no")}
           </Button>
           <Button disabled={busy} onClick={() => void answer(true)}>
             {t("update.ask.yes")}
           </Button>
-        </p>
+        </ActionRow>
       </div>
     </main>
   );
@@ -201,11 +201,11 @@ export function AvatarStep({ onDone, onBack }: { onDone: () => void; onBack?: ()
             setBusy(false);
           }}
         />
-        <p className="row end">
+        <ActionRow>
           <Button disabled={busy} onClick={onDone}>
             {t(avatar && !busy ? "first.avatar.next" : "first.avatar.skip")}
           </Button>
-        </p>
+        </ActionRow>
       </div>
     </main>
   );

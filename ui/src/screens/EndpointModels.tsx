@@ -1,4 +1,4 @@
-import { Button } from "../ui/ayu";
+import { FieldNotice, Button } from "../ui/ayu";
 import { useId, useState } from "react";
 import type { Model, WireApi } from "../api";
 import { useT } from "../i18n";
@@ -25,9 +25,9 @@ export function ModelList({ models, wire, duplicate, onChange }: { models: Model
     <div className="model-editor">
       {models.length === 0 && <p className="muted small">{t("endpoints.models.empty")}</p>}
       {duplicate && (
-        <p className="inline-error" role="alert">
+        <FieldNotice urgent>
           {t("error.invalid", { field: t("endpoints.model.id") })}
-        </p>
+        </FieldNotice>
       )}
       <ul className="model-list">
         {models.map((m, i) => (

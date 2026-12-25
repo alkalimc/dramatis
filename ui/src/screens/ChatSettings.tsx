@@ -35,6 +35,7 @@ export function ShortcutsPage() {
     {[
       [t("shortcut.all"), mod + "K"], [t("channel.find"), mod + "F"], [t("menu.settings"), mod + ","],
       [t("composer.send"), enter ? "Enter" : comboText(t)], [t("shortcut.line"), enter ? "Shift + Enter" : "Enter"],
+      [t("shortcut.reply"), mod + "↑ / ↓"], [t("message.actions"), "Shift + F10"],
       [t("shortcut.back"), "Esc"],
     ].map(([label, value]) => <Row key={label} kind="info" label={label} value={<kbd>{value}</kbd>} />)}
   </Section>;

@@ -219,7 +219,7 @@ label.sx-row:has(input:focus-visible) {
 .dialog .people-search-bar { padding: 0 0 var(--s-3); border-bottom: none; }
 .dialog > .people-search .people-search-bar { padding-inline: var(--gutter); }
 .dialog > .people-search button.person-row { padding-inline: var(--gutter); }
-.dialog .row.end { flex-wrap: wrap; }
+.inline-error { color: var(--danger); overflow-wrap: anywhere; font-size: var(--fs-sm); }
 button.ayu-button {
   font-weight: var(--fw-strong);
   border-radius: var(--r-pill);

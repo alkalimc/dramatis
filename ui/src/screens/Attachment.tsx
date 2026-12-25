@@ -3,7 +3,7 @@ import { useT } from "../i18n";
 import { prepareAttachment, transferredFiles, type Attachment, type AttachmentError } from "../lib/attachment";
 import { insertNewline, isNewlineKey, isSendKey, type SendKey } from "../lib/keys";
 import { useApi } from "../store";
-import { Button, Card, CardBar, Icon } from "../ui/ayu";
+import { ActionRow, Button, Card, CardBar, Icon } from "../ui/ayu";
 import { sizeText } from "../lib/size";
 
 /** A staged file is local to one keyed composer. Never send from a drop handler. */
@@ -140,10 +140,10 @@ export function AttachmentReview({ upload, onStop, item, caption, onCaption, onC
         {mock && documents && (original || item.kind === "document") && <small className="muted">{t("attach.simulated")}</small>}
         {upload && <progress aria-label={t("attach.uploading")} max={item.file.size} value={upload.bytes} />}
         {error && <p role="alert" className="danger">{error}</p>}
-        <div className="row end">
+        <ActionRow>
           <Button variant="text" onClick={close} disabled={busy && !upload}>{t(upload ? "attach.stop" : "group.cancel")}</Button>
           <Button onClick={onSend} disabled={busy}><Icon name="send" size={18} />{t("composer.send")}</Button>
-        </div>
+        </ActionRow>
       </div>
     </Card>
   );

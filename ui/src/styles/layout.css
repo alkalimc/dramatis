@@ -688,8 +688,6 @@ button.list-back, button.strip-search, button.resume-chat { display: none; }
   .list-only button.resume-chat { display: inline-flex; }
   .detail .chat-list, .list-only .stage { display: none; }
   .detail button.list-back { display: inline-flex; }
-  .detail .rail-item { height: 4rem; }
-  .detail .rail { width: 4.5rem; }
 }
 
 /* Keep a fast switcher while a readable conversation still fits beside it. */
@@ -739,15 +737,6 @@ button.list-back, button.strip-search, button.resume-chat { display: none; }
   .rail-item.on { box-shadow: inset 0 -3px var(--accent); }
   .rail-icon svg { display: none; }
   .rail-icon .badge { position: static; margin-left: var(--s-1); box-shadow: none; }
-  .list-only .rail { display: block; position: relative; }
-  .list-only .rail-menu { position: absolute; height: var(--head-h); }
-  .list-only .rail nav { margin-top: var(--head-h); }
-  .list-only .list-head {
-    position: absolute;
-    top: 0;
-    left: 3.5rem;
-    right: 0;
-  }
   .list-only .chat-list { border-top: 1px solid var(--line); }
 }
 

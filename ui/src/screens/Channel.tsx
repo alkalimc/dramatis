@@ -1,3 +1,5 @@
+import { useReplyGesture } from "./useReplyGesture";
+import { jumpTo } from "../lib/jump";
 import { MenuEntries } from "../ui/Menu";
 import { IconButton } from "../ui/ayu";
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -11,13 +13,13 @@ import { IMAGE_ACCEPT, transferredFiles } from "../lib/attachment";
 import { AttachmentReview, useAttachment } from "./Attachment";
 import { insertNewline, isMac, isNewlineKey, isSendKey } from "../lib/keys";
 import { filterMembers, insertMention, mentionAt } from "../lib/mention";
-import { isBlank, speechOnly } from "../lib/scene";
+import { isBlank } from "../lib/scene";
 import { useActions, useApi, useDispatch, useStore } from "../store";
 import { quotaExhaustedLine } from "../lib/quota";
 import { Badge } from "../ui/Badge";
 import { InlineError } from "../ui/ErrorBar";
 import { Icon } from "../ui/Icon";
-import { ActionLines, MessageView, StreamView, hueOf } from "./Message";
+import { ActionLines, MessageView, StreamView, QuoteBlock } from "./Message";
 import { useChatMenu } from "./chatMenu";
 import { PersonRow, personEntry } from "./PeopleList";
 
@@ -51,6 +53,7 @@ export function ChannelView({ channel, pinned, after }: { channel: ChannelId; pi
   const tts = useStore((s) => Boolean(s.endpoints?.roles?.tts));
   const streams = useStreamIds(channel);
   const log = useRef<HTMLDivElement>(null);
+  useReplyGesture(log, messages);
   const stick = useRef(true);
   const historyError = useStore((s) => s.loadErrors[`history:${channel}`]);
   const typing = useStore((s) => Boolean(s.typing[channel]));
@@ -214,15 +217,6 @@ function PendingActions({ id, channel, last, onGrow }: { id: string; channel: Ch
   );
 }
 
-/** What the reply bar and a quote show of a message: its first spoken line. */
-function snippetOf(m: Message, marker: { open: string; close: string }, picture: string): string {
-  const line = speechOnly(m.text, marker)
-    .split("\n")
-    .map((l) => l.trim())
-    .find(Boolean);
-  return line ?? (m.attachment || m.picture_lost ? picture : "");
-}
-
 export function Composer({ channel }: { channel: ChannelId }) {
   const t = useT();
   const sendKey = useStore((s) => s.sendKey);
@@ -260,6 +254,7 @@ export function Composer({ channel }: { channel: ChannelId }) {
   const restore = useStore((s) => (s.restore?.channel === channel ? s.restore : null));
   const kind = useStore((s) => s.channels.find((c) => c.id === channel)?.kind);
   const members = useStore((s) => (s.channels.find((c) => c.id === channel)?.kind === "group" ? s.channels.find((c) => c.id === channel)?.participants : undefined));
+  const history = useStore((s) => s.messages[channel] ?? NO_MESSAGES);
   const replyTo = useStore((s) => s.replies[channel]);
   const names = useStore((s) => s.names);
   const user = useStore((s) => s.settings?.user_name ?? null);
@@ -386,10 +381,7 @@ export function Composer({ channel }: { channel: ChannelId }) {
         {replyTo && (
           <div className="reply-bar" role="group" aria-label={t("composer.reply", { name: replyName })}>
             <Icon name="reply" size={20} />
-            <div className={`reply-quote hue-${hueOf(replyTo.author)}`}>
-              <span className="quote-name">{replyName}</span>
-              <span className="quote-text">{snippetOf(replyTo, marker, t("message.quote.picture"))}</span>
-            </div>
+            <QuoteBlock quote={replyTo} onJump={() => box.current?.focus()} />
             <button type="button" className="round small" aria-label={t("composer.reply.cancel")} title={t("composer.reply.cancel")} onClick={() => dispatch({ type: "reply", channel, message: null })}>
               <Icon name="close" size={16} />
             </button>
@@ -526,6 +518,18 @@ export function Composer({ channel }: { channel: ChannelId }) {
                   return;
                 }
                 if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                if (!busy && !listing && !e.altKey && !e.shiftKey && (isMac() ? e.metaKey : e.ctrlKey)
+                  && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
+                  const visible = history.filter(m => !isBlank(m, marker));
+                  const index = replyTo ? visible.findIndex(m => m.id === replyTo.id) : visible.length;
+                  const step = e.key === "ArrowUp" ? -1 : 1;
+                  if (index < 0 || (!replyTo && step > 0) || !visible.length) return;
+                  e.preventDefault();
+                  const message = visible[Math.max(0, index + step)] ?? null;
+                  dispatch({ type: "reply", channel, message });
+                  if (message) jumpTo(message.id);
+                  return;
+                }
                 if (e.key === "Escape" && !listing && item && !busy) {
                   e.stopPropagation();
                   pending.reset();

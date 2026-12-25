@@ -1,5 +1,5 @@
 import { useConfirm } from "../ui/ayu/Confirmation";
-import { Button } from "../ui/ayu";
+import { ActionRow, Button } from "../ui/ayu";
 import { useId, useState } from "react";
 import type { PersonRef } from "../api";
 import { useT, useUserName } from "../i18n";
@@ -150,12 +150,12 @@ export function GroupInfo({ id }: { id: string }) {
                 }
               }}
             />
-            <p className="row end">
+            <ActionRow>
               <Button variant="secondary" onClick={() => setDescribing(false)}>
                 {t("group.cancel")}
               </Button>
               <Button type="submit">{t("you.save")}</Button>
-            </p>
+            </ActionRow>
           </form>
         ) : group.topic?.trim() ? (
           <p>{group.topic}</p>

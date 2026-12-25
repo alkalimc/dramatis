@@ -1,3 +1,4 @@
+import { FieldNotice } from "./ayu/Primitives";
 import type { Failure } from "../api";
 import { useT, type Key, type T } from "../i18n";
 import { when, type Names } from "../lib/format";
@@ -48,7 +49,7 @@ export function InlineError({ error, onRetry }: { error: Failure; onRetry?: () =
   const names = useStore((s) => s.names);
   const shown = errorText(error, t, names);
   return (
-    <p className="inline-error" role="status">
+    <FieldNotice>
       <span>{shown.text}</span>
       {shown.detail && <code className="raw">{shown.detail}</code>}
       {onRetry && (
@@ -56,7 +57,7 @@ export function InlineError({ error, onRetry }: { error: Failure; onRetry?: () =
           {t("app.retry")}
         </button>
       )}
-    </p>
+    </FieldNotice>
   );
 }
 
