@@ -47,6 +47,12 @@ tauri-build = "2.8.1"
 async-trait = "0.1.92"
 toml = "1.2.3"
 
+# Keep backtrace line numbers without full debug symbols or incremental state.
+# Tests inherit this profile.
+[profile.dev]
+debug = "line-tables-only"
+incremental = false
+
 [profile.release]
 # The latency benchmark measures this profile.
 lto = "fat"
