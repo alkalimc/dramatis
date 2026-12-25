@@ -104,9 +104,9 @@ class _Jieba(Segmenter):
 class _Bigram(Segmenter):
     """Fallback: character bigrams for CJK runs, whitespace elsewhere.
 
-    Overlapping pairs can recover names that a dictionary splits inconsistently.
-    They can also increase index size and lose isolated single-character matches
-    within longer runs. Without overlap,
+    Weaker than a real segmenter — it over-generates tokens and so inflates the index
+    — but it is *correct*, deterministic, and dependency-free, which makes it a usable
+    default rather than a broken one. Overlapping bigrams matter: without the overlap
     a query whose word straddles a pair boundary matches nothing.
     """
 

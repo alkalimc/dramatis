@@ -288,11 +288,6 @@ For quick local experiments without rebuilding a `.folio`, the runtime also load
 
 ## 10. Reference: `.folio` format & optionality
 
-Both `build` and `sync` accept `--segmenter jieba` or `--segmenter char-bigram`.
-The default `auto` selects Jieba when installed. Specify the same choice on
-each rebuild to keep it independent of installed extras. Switching requires a
-new index. The Rust reader selects the matching algorithm from the folio manifest.
-
 `forge build` writes a read-only SQLite `.folio` (`format_version = 2`; `Folio::open` in `engine/crates/folio`). All retrieval is lexical (FTS5 BM25 with pre-segmented `jieba` or `char-bigram/1` tokens matching `manifest.segmenter`). If you build a minimal pack — or generate a `.folio` with another tool — only four items are required; everything else degrades gracefully:
 
 | Requirement | Tables / keys | Without optional parts |
