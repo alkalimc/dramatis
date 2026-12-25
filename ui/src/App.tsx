@@ -1,6 +1,6 @@
 import { ConfirmationProvider } from "./ui/ayu/Confirmation";
 import { AppearanceContext, useAppearance } from "./lib/appearance";
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { api as defaultApi, type Api } from "./api";
 import { useT } from "./i18n";
 import { createActions, createStore, Provider, subscribe, useActions, useDispatch, useStore, type Drawer, type Page, type Store } from "./store";
@@ -10,14 +10,14 @@ import { DOCK_MIN_REM, LIST_FOLDS } from "./lib/breakpoints";
 import { inLibrary } from "./lib/library";
 import { readFresh } from "./lib/fresh";
 import { isDark } from "./lib/prefs";
-import { Icon, IconButton, type IconName } from "./ui/ayu";
+import { Icon, IconButton, Navigation, type Destination } from "./ui/ayu";
 import { BackToTop } from "./ui/BackToTop";
 import { ErrorBoundary } from "./ui/ErrorBoundary";
 import { ChatList } from "./screens/ChatList";
 import { FirstOpen } from "./screens/FirstOpen";
 import { ForwardDialog } from "./screens/Forward";
 import { GroupDialog } from "./screens/Group";
-import { Badge } from "./ui/Badge";
+import { destinations, folders } from "./frontend.config";
 import { GroupInfo } from "./screens/GroupInfo";
 import { Main } from "./screens/Home";
 import { HostCard, HostDrawer, PersonCard, PersonDrawer } from "./screens/Person";
@@ -29,8 +29,6 @@ import { UnlockScreen } from "./screens/Unlock";
 import { AvatarStep, CorpusSetup, SavePicker, UpdateStep } from "./screens/Welcome";
 import { ConnectStep } from "./screens/Connect";
 import { needsSetup } from "./screens/EndpointEditor";
-
-const Gallery = import.meta.env.DEV ? lazy(() => import("./Gallery")) : null;
 
 /** Wire a store and actions to an api, subscribe to its events, and render the app. */
 export function App({ api = defaultApi, store: given }: { api?: Api; store?: Store }) {
@@ -56,8 +54,6 @@ export function App({ api = defaultApi, store: given }: { api?: Api; store?: Sto
   return (
     <Provider store={store} api={api} actions={actions}>
       <ConfirmationProvider><Guarded /></ConfirmationProvider>
-      {Gallery && api.mock && new URLSearchParams(location.search).get("view") === "controls" &&
-        <Suspense fallback={null}><Gallery /></Suspense>}
     </Provider>
   );
 }
@@ -268,13 +264,6 @@ function useNarrowPanel(body: HTMLElement | null) {
   }, [body, dispatch]);
 }
 
-// Settings live in the hamburger's drawer, not on the rail. The four sections are peers:
-// each fills the main area beside the chat list.
-const NAV: { key: Page; icon: IconName }[] = [
-  { key: "roster", icon: "people" },
-  { key: "world", icon: "world" },
-];
-
 /** The narrow left rail: the main sections as icon and short label. */
 function Rail({ full }: { full: boolean }) {
   const t = useT();
@@ -282,13 +271,28 @@ function Rail({ full }: { full: boolean }) {
   const view = useStore((s) => s.listView);
   const channels = useStore((s) => s.channels);
   const unread = useStore((s) => s.unread);
-  const folders = full ? (["chats", "direct", "group"] as const) : (["chats"] as const);
+  const visibleFolders = full ? folders : (["chats"] as const);
   const away = useStore((s) => s.away);
   const library = useStore((s) => s.library);
   const libOn = useStore(inLibrary);
   const page = useStore((s) => s.page);
-  // Settings is a card over the app, not a section: the rail keeps showing where the user is.
-  const current: "chats" | "library" | Page = page ?? (libOn ? "library" : "chats");
+  const current = page ?? (libOn ? "library" : view === "archived" ? "chats" : view);
+  const items: Destination[] = visibleFolders.map(folder => ({
+    id: folder,
+    label: t(`nav.${folder}`),
+    icon: folder === "chats" ? "chats" : "folder",
+    count: channels.filter(c => (folder === "chats" || (!c.archived && c.kind === folder)) && unreadOf(c, unread) > 0).length,
+    onSelect: () => {
+      dispatch({ type: "library", on: false });
+      dispatch({ type: "page", page: null });
+      dispatch({ type: "listView", view: folder });
+    },
+  }));
+  items.push({ id: "library", icon: "library", label: t("nav.library"), onSelect: () => dispatch({ type: "library", on: !library }) });
+  for (const id of Object.keys(destinations) as Page[]) {
+    items.push({ id, icon: destinations[id].icon, label: t(`nav.${id}`),
+      onSelect: () => dispatch({ type: "page", page: page === id ? null : id }) });
+  }
 
   return (
     <header className="rail">
@@ -297,59 +301,7 @@ function Rail({ full }: { full: boolean }) {
         <Icon name="menu" size={26} />
         {away && <span className="rail-away" aria-hidden="true" />}
       </button>
-      <nav aria-label={t("nav.label")}>
-        <ul>
-          {folders.map((folder) => {
-            const active = current === "chats" && (view === "archived" ? "chats" : view) === folder;
-            const count = channels.filter((c) =>
-              (folder === "chats" || (!c.archived && c.kind === folder)) && unreadOf(c, unread) > 0
-            ).length;
-            return (
-              <li key={folder}>
-                <button
-                  type="button"
-                  className={`rail-item folder${active ? " on" : ""}`}
-                  aria-pressed={active}
-                  onClick={() => {
-                    dispatch({ type: "library", on: false });
-                    dispatch({ type: "page", page: null });
-                    dispatch({ type: "listView", view: folder });
-                  }}
-                >
-                  <span className="rail-icon">
-                    <Icon name={folder === "chats" ? "chats" : "folder"} size={30} />
-                    {count > 0 && <Badge count={count} decorative />}
-                  </span>
-                  <span className="rail-label">{t(`nav.${folder}`)}</span>
-                </button>
-              </li>
-            );
-          })}
-          <li>
-            <button type="button" className={`rail-item${current === "library" ? " on" : ""}`} aria-pressed={current === "library"} onClick={() => dispatch({ type: "library", on: !library })}>
-              <span className="rail-icon">
-                <Icon name="library" size={30} />
-              </span>
-              <span className="rail-label">{t("nav.library")}</span>
-            </button>
-          </li>
-          {NAV.map((n) => (
-            <li key={n.key}>
-              <button
-                type="button"
-                className={`rail-item${current === n.key ? " on" : ""}`}
-                aria-pressed={current === n.key}
-                onClick={() => dispatch({ type: "page", page: current === n.key ? null : n.key })}
-              >
-                <span className="rail-icon">
-                  <Icon name={n.icon} size={30} />
-                </span>
-                <span className="rail-label">{t(`nav.${n.key}`)}</span>
-              </button>
-            </li>
-          ))}
-        </ul>
-      </nav>
+      <Navigation label={t("nav.label")} active={current} items={items} />
     </header>
   );
 }

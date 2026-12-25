@@ -380,3 +380,17 @@ test("a document adapter enables review and routes the original file to the adap
   await user.click(within(dialog).getByRole("button", { name: "Send" }));
   expect(send).toHaveBeenCalledWith("host", file, "label", null);
 });
+
+test("the keyboard can enter and dismiss the attachment tray without opening the picker", async () => {
+  const user = userEvent.setup();
+  const { container } = await mounted();
+  const trigger = screen.getByRole("button", { name: "Attach" });
+  const picker = vi.spyOn(container.querySelector<HTMLInputElement>('input[type="file"]')!, "click");
+  await act(async () => trigger.focus());
+  await user.keyboard("{ArrowDown}");
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("menuitem", { name: "Picture" })));
+  await user.keyboard("{Escape}");
+  expect(document.activeElement).toBe(trigger);
+  expect(trigger.getAttribute("aria-expanded")).toBe("false");
+  expect(picker).not.toHaveBeenCalled();
+});

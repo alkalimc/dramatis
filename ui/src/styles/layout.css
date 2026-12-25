@@ -230,6 +230,7 @@ button.chat-row.selected:hover {
 .chat-name .icon-svg {
   flex: none;
 }
+.chat-time { font-variant-numeric: tabular-nums; }
 .chat-time,
 .chat-pin {
   flex: none;
@@ -249,8 +250,6 @@ button.chat-row.selected:hover {
 /* room for the unread badge, which sits at the right end of this line */
 .chat-row.unread .chat-preview {
   padding-right: calc(var(--badge) + var(--s-3));
-}
-.chat-row.unread .chat-preview {
   color: var(--ink);
 }
 .chat-preview.draft {
@@ -265,6 +264,7 @@ button.chat-row.selected:hover {
 .chat-row.selected .chat-preview.typing {
   color: var(--select-ink);
 }
+.chat-item:has(> .badge.wide) .chat-preview { padding-right: calc(3ch + var(--s-5)); }
 /* A sibling of the row, centred on the row's second line (the time stays on the first). */
 .chat-item > .badge {
   position: absolute;
@@ -362,8 +362,13 @@ button.chat-row.selected:hover {
   flex-direction: column;
   background: var(--panel);
   box-shadow: var(--shadow);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   animation: drawer-in 0.18s ease-out;
 }
+.left-drawer > * { flex-shrink: 0; }
+.left-drawer .drawer-item { white-space: normal; overflow-wrap: anywhere; }
+.left-drawer .drawer-item svg { flex-shrink: 0; }
 @keyframes drawer-in {
   from {
     transform: translateX(-100%);
@@ -418,6 +423,13 @@ button.left-head > .icon-svg {
   font-size: var(--fs-md);
   overflow: hidden;
   text-overflow: ellipsis;
+}
+.left-head .left-who > span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  line-height: var(--lh);
+  min-height: calc(1em * var(--lh));
 }
 .left-away {
   color: var(--muted);
@@ -492,6 +504,13 @@ button.drawer-item:hover,
   background: var(--accent-fill);
 }
 
+@media (max-height: 560px) {
+  button.left-head { flex-direction: row; align-items: center; padding-block: var(--s-3); }
+  button.left-head .avatar { --size: var(--avatar-l); }
+  .left-head .left-who { flex: 1; margin-right: var(--s-5); }
+  button.left-foot { flex-direction: row; flex-wrap: wrap; gap: var(--s-1); padding-block: var(--s-2); }
+}
+
 /* ---- dialogs and menus ---- */
 .overlay {
   position: fixed;
@@ -523,14 +542,19 @@ button.drawer-item:hover,
 .menu-pop {
   position: fixed;
   z-index: 40;
-  min-width: 14rem;
-  padding: var(--s-1) 0;
+  width: max-content;
+  min-width: min(13rem, calc(100vw - 8px));
+  max-width: calc(100vw - 8px);
+  max-height: calc(100dvh - 8px);
+  padding: var(--s-1);
   background: var(--raised);
   border-radius: var(--r-md);
   box-shadow: var(--shadow-menu);
   border: 1px solid var(--line);
-  overflow: hidden;
+  overflow: auto;
+  overscroll-behavior: contain;
 }
+.menu-pop button span { white-space: normal; overflow-wrap: anywhere; min-width: 0; }
 .menu-sep {
   height: 1px;
   margin: var(--s-1) 0;
@@ -544,10 +568,10 @@ button.drawer-item:hover,
   width: 100%;
   background: none;
   border: none;
-  border-radius: 0;
+  border-radius: var(--r-xs);
   color: var(--ink);
-  height: var(--ctl-lg);
-  padding: 0 var(--s-4);
+  min-height: var(--tool-size);
+  padding: var(--s-1) var(--s-3);
   font-weight: var(--fw);
   font-size: var(--fs-md);
   text-align: left;
@@ -612,34 +636,25 @@ button.drawer-item:hover,
 }
 .avatar-grid {
   display: grid;
-  grid-template-columns: 1fr 1fr;
-  grid-template-rows: 1fr 1fr;
-  gap: 2px;
+  font-size: var(--size);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-rows: repeat(2, minmax(0, 1fr));
+  gap: clamp(1px, 0.025em, 3px);
   background: transparent;
 }
 .avatar-grid .avatar {
-  --size: 100%;
   width: 100%;
   height: 100%;
+  min-width: 0;
+  min-height: 0;
+  font-size: 0.23em;
+  line-height: 1;
   border-radius: 0;
-  font-size: calc(var(--avatar-l) * 0.22);
 }
-.avatar-xl.avatar-grid .avatar {
-  font-size: calc(var(--avatar-xl) * 0.22);
-}
-.avatar-grid .avatar:nth-child(even) {
-  background: var(--field);
-}
-.avatar-grid.grid-2,
-.avatar-grid.grid-3 {
-  grid-template-rows: 1fr;
-}
-.avatar-grid.grid-3 {
-  grid-template-rows: 1fr 1fr;
-}
-.avatar-grid.grid-3 .avatar:first-child {
-  grid-row: span 2;
-}
+.avatar-grid .avatar img { min-width: 0; min-height: 0; }
+.avatar-grid.grid-2 { grid-template-rows: minmax(0, 1fr); }
+.avatar-grid.grid-3 .avatar:first-child { grid-row: span 2; }
+.avatar-grid.grid-2 .avatar, .avatar-grid.grid-3 .avatar:first-child { font-size: 0.32em; }
 
 /* Shrinking from full screen: the right panel gives way first, then the chat list folds to
    pictures, and the conversation keeps its width throughout. The panel docks beside the
@@ -714,6 +729,7 @@ button.list-back, button.strip-search, button.resume-chat { display: none; }
   button.rail-menu { width: 3.5rem; height: 3rem; flex: none; }
   .rail nav { flex: 1; overflow-x: auto; scrollbar-width: none; }
   .rail ul { flex-direction: row; }
+  .rail li { flex: none; }
   .app button.rail-item {
     flex-direction: row-reverse;
     height: 3rem;
@@ -911,26 +927,6 @@ button.camera-big img {
   width: 100%;
   height: 100%;
   object-fit: cover;
-}
-.underline-field {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  gap: var(--s-1);
-  color: var(--accent);
-  font-size: var(--fs-sm);
-}
-.underline-field input {
-  border: none;
-  border-bottom: 2px solid var(--accent);
-  border-radius: 0;
-  background: none;
-  color: var(--ink);
-  font-size: var(--fs-lg);
-  padding: var(--s-1) 0;
-}
-.underline-field input:focus-visible {
-  box-shadow: none;
 }
 .dialog.group-card .group-form {
   padding: var(--s-4) var(--s-5);

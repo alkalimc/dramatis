@@ -14,18 +14,22 @@ export function UnderlineField({
   onChange,
   autoComplete = "current-password",
   autoFocus = false,
+  invalid = false,
+  busy = false,
 }: {
   label: string;
   value: string;
   onChange: (v: string) => void;
   autoComplete?: string;
   autoFocus?: boolean;
+  invalid?: boolean;
+  busy?: boolean;
 }) {
   const id = useId();
   return (
     <div className="underline-field">
       <label htmlFor={id}>{label}</label>
-      <input id={id} type="password" value={value} autoComplete={autoComplete} autoFocus={autoFocus} onChange={(e) => onChange(e.target.value)} />
+      <input id={id} type="password" placeholder=" " aria-invalid={invalid} readOnly={busy} value={value} autoComplete={autoComplete} autoFocus={autoFocus} onChange={(e) => onChange(e.target.value)} />
     </div>
   );
 }
@@ -50,7 +54,8 @@ export function UnlockScreen() {
       <form
         onSubmit={async (e) => {
           e.preventDefault();
-          if (!save || !password) return;
+          if (busy || !save || !password) return;
+          const field = e.currentTarget.querySelector("input");
           setBusy(true);
           const r = await settle(api.commands.unlock(save, password));
           if (r.ok) {
@@ -58,19 +63,20 @@ export function UnlockScreen() {
           } else {
             setError(r.error);
             setPassword("");
+            field?.focus();
           }
           setBusy(false);
         }}
       >
         <h1>{t("unlock.title")}</h1>
-        {save && <p className="muted">{t("unlock.save", { name: save })}</p>}
-        <UnderlineField label={t("unlock.password")} value={password} onChange={setPassword} autoFocus />
-        <PasswordError error={error} />
+        <p className="muted unlock-save" title={save ?? undefined}>{save && t("unlock.save", { name: save })}</p>
+        <UnderlineField label={t("unlock.password")} value={password} busy={busy} invalid={!!error} onChange={(value) => { setError(null); setPassword(value); }} autoFocus />
+        <div className="unlock-feedback"><PasswordError error={error} /></div>
         <Button type="submit" wide disabled={busy || !save || !password}>
           {t("unlock.submit")}
         </Button>
         <p className="center">
-          <button type="button" className="link" onClick={() => void actions.logOut()}>
+          <button type="button" className="link" disabled={busy} onClick={() => void actions.logOut()}>
             {t("unlock.logout")}
           </button>
         </p>
@@ -101,18 +107,20 @@ export function PasswordDialog({
         className="password-dialog"
         onSubmit={async (e) => {
           e.preventDefault();
-          if (!password) return;
+          if (busy || !password) return;
+          const field = e.currentTarget.querySelector("input");
           setBusy(true);
           const failed = await submit(password);
           setBusy(false);
           if (failed) {
             setError(failed);
             setPassword("");
+            field?.focus();
           }
         }}
       >
         {hint && <p className="muted small">{hint}</p>}
-        <UnderlineField label={t("unlock.password")} value={password} onChange={setPassword} autoFocus />
+        <UnderlineField label={t("unlock.password")} value={password} busy={busy} invalid={!!error} onChange={(value) => { setError(null); setPassword(value); }} autoFocus />
         <PasswordError error={error} />
         <p className="row end">
           <Button variant="secondary" onClick={onClose}>

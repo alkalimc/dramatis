@@ -7,6 +7,11 @@ const variants = {
   text: "text-btn",
 } as const;
 
+/** Inline actions share the edges of their message, unlike standalone form buttons. */
+export function MessageButton({ className, ...props }: ComponentPropsWithRef<"button">) {
+  return <button type="button" {...props} className={["message-button", className].filter(Boolean).join(" ")} />;
+}
+
 type Props = ComponentPropsWithRef<"button"> & {
   variant?: keyof typeof variants;
   wide?: boolean;

@@ -16,5 +16,5 @@ export default defineConfig({
     },
   },
   // The contrast and shell tests read these stylesheets as text; vitest otherwise hands CSS imports back empty.
-  test: { environment: "jsdom", globals: true, css: { include: [/(tokens|base|layout|chat|ayu)\.css/] } },
+  test: { environment: "jsdom", globals: true, css: { include: [/(tokens|base|layout|chat|panels|ayu)\.css/] } },
 });

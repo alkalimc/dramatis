@@ -411,8 +411,16 @@ function ChatRow({ channel, onMenu, pinned }: { channel: ChannelSummary; onMenu:
         title={title}
         aria-current={shown ? "true" : undefined}
         onClick={() => void actions.open(host ? null : channel.id)}
+        aria-haspopup={favorites ? undefined : "menu"}
+        onKeyDown={(e) => {
+          if (favorites || !(e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey))) return;
+          e.preventDefault();
+          const rect = e.currentTarget.getBoundingClientRect();
+          onMenu(channel, rect.left + 24, rect.top + 24);
+        }}
         onContextMenu={(e) => {
           e.preventDefault();
+          e.currentTarget.focus({ preventScroll: true });
           // The favorites are always on top and always read: there is nothing to do to the row.
           if (!favorites) onMenu(channel, e.clientX, e.clientY);
         }}

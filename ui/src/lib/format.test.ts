@@ -29,3 +29,9 @@ test("a message shows the time of day on any day, a list row only today and the 
   expect(when(old, en, now)).toBe("10 Oct");
   expect(clockTime("not a date", en)).toBe("not a date");
 });
+
+test.each([[0, "00:05"], [12, "12:05"], [23, "23:05"]])("24 hour time at %i in US English", (hour, expected) => {
+  const date = new Date(2026, 2, 10, hour, 5);
+  expect(when(date.toISOString(), () => "en-US", date)).toBe(expected);
+  expect(clockTime(date.toISOString(), () => "en-US")).toBe(expected);
+});

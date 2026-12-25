@@ -45,3 +45,12 @@ describe("Menu", () => {
     expect(onSelect).toHaveBeenCalledTimes(1);
   });
 });
+
+it("scrolling inside a long menu leaves it open; scrolling its surroundings closes it", async () => {
+  const { onClose } = open();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  fireEvent.scroll(screen.getByRole("menu"));
+  expect(onClose).not.toHaveBeenCalled();
+  fireEvent.scroll(document.body);
+  expect(onClose).toHaveBeenCalledOnce();
+});

@@ -1,3 +1,4 @@
+import { createPortal } from "react-dom";
 import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Icon, type IconName } from "./Icon";
 
@@ -17,6 +18,7 @@ export interface MenuItem {
 export function Menu({ at, items, label, onClose }: { at: { x: number; y: number }; items: MenuItem[]; label: string; onClose: () => void }) {
   const ref = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState(at);
+  const trigger = useRef<HTMLElement | null>(null);
 
   // Keep the whole menu on screen: flip it back from the right and bottom edges.
   useLayoutEffect(() => {
@@ -30,7 +32,11 @@ export function Menu({ at, items, label, onClose }: { at: { x: number; y: number
   }, [at]);
 
   useEffect(() => {
-    ref.current?.querySelector<HTMLElement>("button")?.focus();
+    const active = document.activeElement;
+    if (active instanceof HTMLElement && !ref.current?.contains(active)) {
+      trigger.current = active;
+      ref.current?.querySelector<HTMLElement>("button")?.focus({ preventScroll: true });
+    }
     // Some webviews report a blur as a right click lands; only a blur that follows is a real one.
     const openedAt = performance.now();
     const leave = () => {
@@ -45,6 +51,7 @@ export function Menu({ at, items, label, onClose }: { at: { x: number; y: number
     // tick keeps it from closing the menu it just opened.
     const arm = setTimeout(() => {
       document.addEventListener("mousedown", away);
+      document.addEventListener("scroll", away, true);
       document.addEventListener("contextmenu", away);
       window.addEventListener("blur", leave);
       window.addEventListener("resize", onClose);
@@ -52,14 +59,18 @@ export function Menu({ at, items, label, onClose }: { at: { x: number; y: number
     return () => {
       clearTimeout(arm);
       document.removeEventListener("mousedown", away);
+      document.removeEventListener("scroll", away, true);
       document.removeEventListener("contextmenu", away);
       window.removeEventListener("blur", leave);
       window.removeEventListener("resize", onClose);
     };
-  }, [onClose]);
+  }, [onClose, at.x, at.y]);
 
   const onKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === "Escape") {
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+    if (e.key === "Escape" || e.key === "Tab") {
+      e.preventDefault();
+      trigger.current?.focus({ preventScroll: true });
       e.stopPropagation();
       onClose();
       return;
@@ -72,25 +83,30 @@ export function Menu({ at, items, label, onClose }: { at: { x: number; y: number
     all[next]?.focus();
   };
 
-  return (
+  return createPortal(
     <div ref={ref} className="menu-pop" role="menu" aria-label={label} style={{ left: pos.x, top: pos.y }} onKeyDown={onKeyDown}>
-      {items.map((it) => (
-        <Fragment key={it.label}>
-          {it.separated && <div className="menu-sep" role="separator" />}
-          <button
-            type="button"
-            role="menuitem"
-            className={it.danger ? "danger" : undefined}
-            onClick={() => {
-              onClose();
-              it.onSelect();
-            }}
-          >
-            {it.icon && <Icon name={it.icon} size={20} />}
-            <span>{it.label}</span>
-          </button>
-        </Fragment>
-      ))}
-    </div>
+      <MenuEntries items={items} onClose={onClose} />
+    </div>, document.body
   );
+}
+
+/** Shared rows for both anchored trays and pointer menus. */
+export function MenuEntries({ items, onClose }: { items: MenuItem[]; onClose: () => void }) {
+  return items.map((it) => (
+    <Fragment key={it.label}>
+      {it.separated && <div className="menu-sep" role="separator" />}
+      <button
+        type="button"
+        role="menuitem"
+        className={it.danger ? "danger" : undefined}
+        onClick={() => {
+          onClose();
+          it.onSelect();
+        }}
+      >
+        {it.icon && <Icon name={it.icon} size={20} />}
+        <span>{it.label}</span>
+      </button>
+    </Fragment>
+  ));
 }

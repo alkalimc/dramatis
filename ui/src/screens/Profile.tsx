@@ -1,3 +1,4 @@
+import { trapTab } from "../ui/Dialog";
 import { Button, CardBar, Card, IconButton, Row as SettingRow, Switch } from "../ui/ayu";
 import { useEffect, useId, useRef, useState } from "react";
 import { useT, userTitle } from "../i18n";
@@ -274,18 +275,25 @@ export function LeftDrawer() {
   const sub = statusLine(t, name);
 
   useEffect(() => {
+    const before = document.activeElement;
     ref.current?.focus();
+    return () => { if (before instanceof HTMLElement) before.focus({ preventScroll: true }); };
   }, []);
 
   return (
     <div className="scrim" onMouseDown={(e) => e.target === e.currentTarget && close()}>
-      <aside ref={ref} className="left-drawer" tabIndex={-1} aria-label={t("menu.label")} onKeyDown={(e) => e.key === "Escape" && close()}>
+      <aside ref={ref} className="left-drawer" tabIndex={-1} aria-label={t("menu.label")} onKeyDown={(e) => {
+        if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+        if (e.key === "Escape") close();
+        else trapTab(e, ref.current);
+      }}>
         <button type="button" className="left-head" aria-label={t("menu.profile")} onClick={() => dispatch({ type: "profile", mode: "view" })}>
           <UserAvatar size="l" />
           <span className="left-who">
             <span className="left-name">{name?.trim() || t("user.you")}</span>
-            {sub && <span className="left-sub">{sub}</span>}
-            {away && <span className="left-away">{t("menu.away.on")}</span>}
+            <span className={away ? "left-away" : "left-sub"} aria-live="polite">
+              {away ? t("menu.away.on") : sub}
+            </span>
           </span>
           <Icon name="chevron" size={20} />
         </button>

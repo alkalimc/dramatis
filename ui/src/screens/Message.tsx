@@ -1,5 +1,5 @@
 import { useConfirm } from "../ui/ayu/Confirmation";
-import { Button } from "../ui/ayu";
+import { MessageButton } from "../ui/ayu";
 import { memo, useCallback, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { Author, Message, Quote, ToolAction } from "../api";
@@ -51,28 +51,26 @@ function Choices({ actions, message, lead }: { actions: ToolAction[]; message: M
   );
   if (choices.length === 0) return null;
   return (
-    <div className="choices">
+    <div className="choices" data-odd={choices.length % 2 === 1 || undefined}>
       {lead && <p className="service-line">{lead}</p>}
       {choices.map((c) =>
         c.kind === "invite" ? (
-          <Button
+          <MessageButton
             key={`i:${c.channel}:${c.id}`}
-            variant="secondary"
             onClick={async () => {
               if ((await acts.attempt(api.commands.openInvite(message.id, c.action, c.id))) === undefined) return;
               await acts.refreshChannels();
             }}
           >
             {t("choice.invite", { name: c.name })}
-          </Button>
+          </MessageButton>
         ) : c.kind === "person" ? (
-          <Button key={`p:${c.id}`} variant="secondary" onClick={() => (c.found === undefined ? acts.openDirect(c.id) : acts.openFound(message.id, c.found, c.id, c.name))}>
+          <MessageButton key={`p:${c.id}`} onClick={() => (c.found === undefined ? acts.openDirect(c.id) : acts.openFound(message.id, c.found, c.id, c.name))}>
             {t("choice.person", { name: c.name })}
-          </Button>
+          </MessageButton>
         ) : c.kind === "new_group" ? (
-          <Button
+          <MessageButton
             key={`n:${c.members.join(",")}`}
-            variant="secondary"
             onClick={async () => {
               // One group per suggestion: the engine records it on the line, so a second
               // click gets the same group.
@@ -83,11 +81,11 @@ function Choices({ actions, message, lead }: { actions: ToolAction[]; message: M
             }}
           >
             {t("choice.new_group", { names: nameList(c.names, t) })}
-          </Button>
+          </MessageButton>
         ) : (
-          <Button key={`g:${c.channel}`} variant="secondary" onClick={() => acts.open(c.channel, c.members)}>
+          <MessageButton key={`g:${c.channel}`} onClick={() => acts.open(c.channel, c.members)}>
             {t("choice.group", { names: nameList(c.names, t) })}
-          </Button>
+          </MessageButton>
         ),
       )}
     </div>
@@ -288,8 +286,7 @@ const BubbleMessage = memo(function BubbleMessage({
     return i >= 0 && !list.slice(i + 1).some((m) => m.author.kind === "user");
   });
   const [playing, setPlaying] = useState(false);
-  const [menuAt, setMenuAt] = useState<{ x: number; y: number } | null>(null);
-  const wasOpen = useRef(false);
+  const [menuAt, setMenuAt] = useState<{ x: number; y: number; selection?: string } | null>(null);
   const body = useRef<HTMLDivElement>(null);
 
   const mine = message.author.kind === "user";
@@ -298,6 +295,7 @@ const BubbleMessage = memo(function BubbleMessage({
   const name = authorName(message.author, t, names, user);
   const speech = useMemo(() => speechOnly(message.text, marker).trim(), [message.text, marker]);
 
+  const playable = showPlay && message.author.kind === "person" && !!speech;
   const play = async () => {
     setPlaying(true);
     const file = await attempt(api.commands.ttsPlay(message.id));
@@ -327,10 +325,10 @@ const BubbleMessage = memo(function BubbleMessage({
     const out: MenuItem[] = [];
     out.push({ label: t("message.reply"), icon: "reply", onSelect: reply });
     // A selection inside this message is what the user means to copy; otherwise the spoken text.
-    const picked = window.getSelection()?.toString().trim();
-    const text = picked && body.current?.contains(window.getSelection()?.anchorNode ?? null) ? picked : speech;
+    const text = menuAt?.selection || speech;
     if (text) out.push({ label: t("message.copy"), icon: "copy", onSelect: () => void navigator.clipboard?.writeText(text).catch(() => undefined) });
     out.push({ label: t("message.forward"), icon: "forward", onSelect: forward });
+    if (playable && !playing) out.push({ label: t("message.play"), icon: "play", onSelect: play });
     // Taking back in the favorites would take the saved messages after it too. While a reply
     // is expected only the latest message can go again: the engine abandons the reply first.
     if (mine && !favorites && (!inFlight || latestMine)) {
@@ -358,13 +356,13 @@ const BubbleMessage = memo(function BubbleMessage({
   // Keys on the message itself, when it has the focus: R reply, F forward, Delete remove (favorites),
   // the menu key or Shift+F10 the whole menu.
   const onKeyDown = (e: React.KeyboardEvent) => {
-    if (e.target !== e.currentTarget || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.nativeEvent.isComposing || e.target !== e.currentTarget || e.ctrlKey || e.metaKey || e.altKey) return;
     if ((e.key === "r" || e.key === "R") && !e.shiftKey) reply();
     else if ((e.key === "f" || e.key === "F") && !e.shiftKey) forward();
     else if (e.key === "Delete" && favorites) remove();
     else if (e.key === "Delete" && !inFlight) removeHere();
     else if (e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey)) {
-      const r = e.currentTarget.getBoundingClientRect();
+      const r = (body.current ?? e.currentTarget).getBoundingClientRect();
       setMenuAt({ x: r.left + 24, y: r.top + 24 });
     } else return;
     e.preventDefault();
@@ -411,38 +409,11 @@ const BubbleMessage = memo(function BubbleMessage({
         </button>
       )}
       <span className="spacer" />
-      <span className="hover-actions">
-        {showPlay && message.author.kind === "person" && speech && (
-          <button type="button" className="icon" aria-label={playing ? t("message.playing") : t("message.play")} disabled={playing} onClick={play}>
-            <Icon name="play" size={16} />
-          </button>
-        )}
-        {(speech || (mine && !writing)) && (
-          <button
-            type="button"
-            className="icon more"
-            aria-label={t("message.actions")}
-            title={t("message.actions")}
-            aria-haspopup="menu"
-            aria-expanded={menuAt !== null}
-            // A press on the button while its menu is open closes the menu (as any press outside
-            // it does); the click that follows must not open it again.
-            onMouseDown={() => {
-              wasOpen.current = menuAt !== null;
-            }}
-            onClick={(e) => {
-              if (wasOpen.current) {
-                wasOpen.current = false;
-                return;
-              }
-              const r = e.currentTarget.getBoundingClientRect();
-              setMenuAt({ x: r.left, y: r.bottom + 4 });
-            }}
-          >
-            <Icon name="more" size={16} />
-          </button>
-        )}
-      </span>
+      {playable && (
+        <button type="button" className="icon hover-actions" aria-label={playing ? t("message.playing") : t("message.play")} disabled={playing} onClick={play}>
+          <Icon name="play" size={16} />
+        </button>
+      )}
       {/* A kept message shows when it was first said; the list is in the order it was kept. */}
       <time dateTime={message.original_at ?? message.at}>{clockTime(message.original_at ?? message.at, t)}</time>
       {mine && <Ticks delivery={delivery} />}
@@ -471,12 +442,17 @@ const BubbleMessage = memo(function BubbleMessage({
   return (
     <>
     <ActionLines author={message.author} actions={message.actions} />
-    <article id={`m-${message.id}`} className={`message ${mine ? "from-user" : "from-other"}${first ? " first" : ""}${last ? " last" : ""}`} aria-label={name} tabIndex={0}
+    <article id={`m-${message.id}`} className={`message ${mine ? "from-user" : "from-other"}${first ? " first" : ""}${last ? " last" : ""}`} aria-label={name} tabIndex={0} aria-haspopup="menu" aria-expanded={!!menuAt} aria-keyshortcuts="Shift+F10"
       onKeyDown={onKeyDown}
       onContextMenu={(e) => {
-        if (menuItems().length === 0) return;
+        if (e.defaultPrevented || !e.currentTarget.contains(e.target as Node)) return;
         e.preventDefault();
-        setMenuAt({ x: e.clientX, y: e.clientY });
+        // Menu focus may collapse the browser selection. Capture only text in this bubble.
+        const range = window.getSelection();
+        const selection = range && body.current?.contains(range.anchorNode) && body.current.contains(range.focusNode)
+          ? range.toString().trim() : undefined;
+        e.currentTarget.focus({ preventScroll: true });
+        setMenuAt({ x: e.clientX, y: e.clientY, selection });
       }}
     >
       {!mine && <div className="message-avatar">{last && <SpeakerAvatar author={message.author} name={name} />}</div>}

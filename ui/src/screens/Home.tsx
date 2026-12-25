@@ -7,8 +7,8 @@ import { Icon } from "../ui/Icon";
 import { ChannelView } from "./Channel";
 import { ColdstartCard } from "./Coldstart";
 import { Library } from "./Library";
-import { RosterPage, TypingMark } from "./Roster";
-import { WorldPage } from "./World";
+import { TypingMark } from "./Roster";
+import { destinations } from "../frontend.config";
 
 function TypingIn({ channel }: { channel: string }) {
   const on = useStore((s) => Boolean(s.typing[channel]));
@@ -100,8 +100,10 @@ export function Main() {
   const page = useStore((s) => s.page);
   const hostDone = useStore((s) => (host ? (s.historyDone[host] ?? false) : false));
 
-  if (page === "roster") return <RosterPage />;
-  if (page === "world") return <WorldPage />;
+  if (page) {
+    const Screen = destinations[page].screen;
+    return <Screen />;
+  }
   if (library) return <Library />;
 
   if (channel && channel !== host) {

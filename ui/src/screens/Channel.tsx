@@ -1,4 +1,5 @@
-import { Button, IconButton } from "../ui/ayu";
+import { MenuEntries } from "../ui/Menu";
+import { IconButton } from "../ui/ayu";
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { ChannelId, ChannelSummary, Message, PersonRef } from "../api";
 import { useT, useUserName } from "../i18n";
@@ -405,7 +406,14 @@ export function Composer({ channel }: { channel: ChannelId }) {
               if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setTray(false);
             }}
             onKeyDown={(e) => {
+              if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+                e.preventDefault();
+                setTray(true);
+                const anchor = e.currentTarget;
+                requestAnimationFrame(() => anchor.querySelector<HTMLElement>('[role="menuitem"]')?.focus());
+              }
               if (e.key === "Escape" && tray) {
+                e.currentTarget.querySelector("button")?.focus();
                 e.stopPropagation();
                 setTray(false);
               }
@@ -415,6 +423,7 @@ export function Composer({ channel }: { channel: ChannelId }) {
               type="button"
               className="round"
               disabled={busy}
+              aria-haspopup="menu" aria-expanded={tray}
               aria-label={t("composer.attach")}
               title={t("composer.attach")}
               onClick={() => {
@@ -427,16 +436,11 @@ export function Composer({ channel }: { channel: ChannelId }) {
             {tray && (
               <div className="attach-tray">
                 <div className="menu-pop" role="menu" aria-label={t("composer.attach")}>
-                  <Button
-                    role="menuitem"
-                    onClick={() => {
-                      setTray(false);
-                      file.current?.click();
-                    }}
-                  >
-                    <Icon name="image" size={20} />
-                    <span>{t(api.documents ? "attach.pick" : "composer.image")}</span>
-                  </Button>
+                  <MenuEntries onClose={() => setTray(false)} items={[{
+                    label: t(api.documents ? "attach.pick" : "composer.image"),
+                    icon: "image",
+                    onSelect: () => file.current?.click(),
+                  }]} />
                 </div>
               </div>
             )}

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import type { Author, ChannelSummary, PersonRef } from "../api";
+import type { Api, Author, ChannelSummary, PersonRef } from "../api";
 import { useT, useUserName } from "../i18n";
 import { channelTitle } from "../lib/chats";
 import { useApi, useStore } from "../store";
@@ -8,7 +8,7 @@ import { Icon } from "./Icon";
 type Size = "s" | "m" | "l" | "xl";
 
 // Fetched on demand, once per person per session; `null` = none, fall back to a letter.
-const cache = new Map<string, Promise<string | null>>();
+const caches = new WeakMap<Api, Map<string, Promise<string | null>>>();
 
 // A stable colour distinguishes people even before their portraits arrive.
 function tone(id: string) {
@@ -28,7 +28,13 @@ export function Avatar({ person, size = "m", plain = false }: { person: PersonRe
   const [src, setSrc] = useState<string | null>(null);
 
   useEffect(() => {
+    setSrc(null);
     if (plain) return;
+    let cache = caches.get(api);
+    if (!cache) {
+      cache = new Map();
+      caches.set(api, cache);
+    }
     let live = true;
     let p = cache.get(person.id);
     if (!p) {
@@ -64,26 +70,27 @@ export function UserAvatar({ size = "m" }: { size?: Size }) {
 }
 
 /**
- * A group's picture: the one the user set, else a grid of up to four faces. The user's own
- * takes the first place, the members in the order they joined fill the rest.
+ * Prefer other members to repeating the viewer in every group. Keep join order
+ * stable as messages arrive. A two-person group still shows both people.
  */
 function GroupAvatar({ channel, size }: { channel: ChannelSummary; size: Size }) {
   const api = useApi();
   const t = useT();
   const user = useUserName();
   const custom = channel.avatar;
-  const members = channel.participants.slice(0, 3);
-  if (custom) {
+  const members = channel.participants.slice(0, 4);
+  const [broken, setBroken] = useState<string | null>(null);
+  if (custom && broken !== custom.path) {
     return (
       <span className={`avatar avatar-${size}`} aria-hidden="true">
-        <img src={api.mediaUrl(custom.path)} alt="" />
+        <img src={api.mediaUrl(custom.path)} alt="" onError={() => setBroken(custom.path)} />
       </span>
     );
   }
   if (members.length === 0) return <Avatar person={{ id: channel.id, name: channelTitle(channel, t, user) }} size={size} plain />;
   return (
-    <span className={`avatar avatar-${size} avatar-grid grid-${members.length + 1}`} aria-hidden="true">
-      <UserAvatar size="s" />
+    <span className={`avatar avatar-${size} avatar-grid grid-${Math.max(2, members.length)}`} aria-hidden="true">
+      {members.length === 1 && <UserAvatar size="s" />}
       {members.map((p) => (
         <Avatar key={p.id} person={p} size="s" />
       ))}

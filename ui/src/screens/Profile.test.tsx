@@ -111,3 +111,16 @@ test("the bio is edited with a counter, limited to 200 characters, and shown on 
   await waitFor(() => expect(store.getState().settings?.bio).toBe("Keeps bees on the roof."));
   expect(await within(dialog).findByText("Keeps bees on the roof.")).toBeDefined();
 });
+
+test("drawer keyboard traversal stays inside and Escape restores the menu trigger", async () => {
+  const user = userEvent.setup();
+  renderApp();
+  const drawer = await openMenu(user);
+  const controls = within(drawer).getAllByRole("button");
+  await user.tab({ shift: true });
+  expect(document.activeElement).toBe(controls.at(-1));
+  await user.tab();
+  expect(document.activeElement).toBe(controls[0]);
+  await user.keyboard("{Escape}");
+  expect(document.activeElement).toBe(screen.getByRole("button", { name: "Menu" }));
+});

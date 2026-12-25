@@ -1,4 +1,4 @@
-import { act, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { Message } from "../api";
 import { renderWith } from "../test/render";
@@ -305,21 +305,19 @@ test("Send again has no button of its own, and selecting text opens nothing", as
 
 const cites: Message["cites"] = [{ page: "Ledger", revid: 1, span_from: 0, span_to: 5, chunk_id: "c-ledger-1" }];
 
-test("the small button in the foot opens the message menu, also with the sources open", async () => {
+test("no footer menu button; context and keyboard menus remain available with sources expanded", async () => {
   const user = userEvent.setup();
   const { container } = renderWith(<MessageView message={{ ...base, text: "The corridor closed.[#c-ledger-1]", cites }} showPlay={false} />);
-  const foot = container.querySelector(".message-foot")!;
-  const more = foot.querySelector("button.more") as HTMLButtonElement;
-  // One row: sources, the button, the time.
-  expect(foot.querySelector(".sources-toggle")).not.toBeNull();
-  expect(more.compareDocumentPosition(foot.querySelector("time")!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-  await user.click(more);
+  const article = screen.getByRole("article");
+  expect(article.querySelector("button.more")).toBeNull();
+  await user.pointer({ keys: "[MouseRight]", target: article.querySelector("time")! });
   expect(await screen.findByRole("menuitem", { name: "Copy text" })).toBeDefined();
   await user.keyboard("{Escape}");
-  expect(screen.queryByRole("menu")).toBeNull();
-  await user.click(foot.querySelector(".sources-toggle")!);
+  expect(document.activeElement).toBe(article);
+  await user.click(article.querySelector(".sources-toggle")!);
   expect(container.querySelector(".sources-panel")).not.toBeNull();
-  await user.click(foot.querySelector("button.more")!);
+  article.focus();
+  await user.keyboard("{Shift>}{F10}{/Shift}");
   expect(await screen.findByRole("menuitem", { name: "Copy text" })).toBeDefined();
 });
 
@@ -557,4 +555,18 @@ test("@name of a member is set apart in a group message, and only there", async 
 
   const direct = await withHistory("dm:mira", [{ ...base, id: "m2", author: { kind: "user" }, text: "@Mira how are you?" }]);
   expect(direct.container.querySelector(".mention")).toBeNull();
+});
+
+test("copy from a message menu preserves the selection even after focus moves", async () => {
+  const user = userEvent.setup();
+  const write = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
+  const { container } = renderWith(<MessageView message={{ ...base, text: "Open the ledger" }} showPlay={false} />);
+  const node = container.querySelector(".speech p")!.firstChild!;
+  const selection = window.getSelection()!;
+  selection.setBaseAndExtent(node, 9, node, 15);
+  fireEvent.contextMenu(screen.getByRole("article"));
+  selection.removeAllRanges();
+  await user.click(await screen.findByRole("menuitem", { name: "Copy text" }));
+  expect(write).toHaveBeenCalledWith("ledger");
+  write.mockRestore();
 });

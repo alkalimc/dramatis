@@ -266,3 +266,10 @@ button.ayu-button {
 }
 .ayu-confirm { overflow-wrap: anywhere; }
 .ayu-confirm .row.end { margin-top: var(--s-4); }
+
+.ayu-workspace .stage { background: var(--panel); }
+.ayu-workspace .settings-shell {
+  width: min(100%, 46rem);
+  margin-inline: auto;
+}
+.ayu-workspace .settings-scroll { overscroll-behavior: contain; }

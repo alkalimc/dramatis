@@ -25,19 +25,7 @@ export function Dialog({ title, onClose, children, className = "", hideTitle = f
       onClose();
       return;
     }
-    if (e.key !== "Tab" || !ref.current) return;
-    const items = [...ref.current.querySelectorAll<HTMLElement>("input:not([type=file]), textarea, select, button, a[href], summary")].filter(
-      (el) => !el.hasAttribute("disabled") && el.tabIndex >= 0 && !el.closest("[hidden], [inert]"),
-    );
-    if (items.length === 0) return;
-    const [first, last] = [items[0], items[items.length - 1]];
-    if (e.shiftKey && (document.activeElement === first || document.activeElement === ref.current)) {
-      e.preventDefault();
-      last.focus();
-    } else if (!e.shiftKey && document.activeElement === last) {
-      e.preventDefault();
-      first.focus();
-    }
+    trapTab(e, ref.current);
   };
 
   return (
@@ -50,4 +38,21 @@ export function Dialog({ title, onClose, children, className = "", hideTitle = f
       </div>
     </div>
   );
+}
+
+/** Keep keyboard navigation inside the topmost modal surface. */
+export function trapTab(e: React.KeyboardEvent, root: HTMLElement | null) {
+  if (e.key !== "Tab" || !root) return;
+  const items = [...root.querySelectorAll<HTMLElement>("input:not([type=file]), textarea, select, button, a[href], summary")].filter(
+    (el) => !el.hasAttribute("disabled") && el.tabIndex >= 0 && !el.closest("[hidden], [inert]"),
+  );
+  if (items.length === 0) return e.preventDefault();
+  const [first, last] = [items[0], items[items.length - 1]];
+  if (e.shiftKey && (document.activeElement === first || document.activeElement === root)) {
+    e.preventDefault();
+    last.focus();
+  } else if (!e.shiftKey && document.activeElement === last) {
+    e.preventDefault();
+    first.focus();
+  }
 }

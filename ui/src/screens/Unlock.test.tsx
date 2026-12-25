@@ -13,9 +13,12 @@ test("a wrong password says so and clears the field; the right one opens the sav
   await user.click(submit);
   expect(await screen.findByText("Wrong password.", {}, slow)).toBeDefined();
   expect((screen.getByLabelText("Password") as HTMLInputElement).value).toBe("");
+  expect(document.activeElement).toBe(field);
+  expect(field.getAttribute("aria-invalid")).toBe("true");
   expect(screen.queryByRole("heading", { name: "Who's waiting" })).toBeNull();
   await user.type(screen.getByLabelText("Password"), "hunter2");
-  await user.click(screen.getByRole("button", { name: "Unlock" }));
+  expect(field.getAttribute("aria-invalid")).toBe("false");
+  await user.keyboard("{Enter}");
   expect(await screen.findByRole("heading", { name: "Who's waiting" }, slow)).toBeDefined();
   expect(screen.queryByLabelText("Password")).toBeNull();
 });

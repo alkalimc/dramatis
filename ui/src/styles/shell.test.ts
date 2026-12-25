@@ -102,7 +102,8 @@ test("the settings card is one size for every page: a fixed height, with only th
   expect(card).toMatch(/overflow:\s*hidden/);
   expect(rule(layout, ".settings-scroll")).toMatch(/overflow-y:\s*auto/);
   // No page or part sets a size of its own inside the card.
-  for (const css of [layout, panels]) {
+  for (const css of [layout, panels, ayu]) {
+    expect(css.length).toBeGreaterThan(0);
     const flat = css.replace(/\/\*[\s\S]*?\*\//g, "");
     for (const m of flat.matchAll(/([^{}]*settings-(?:page|card|scroll)[^{}]*)\{([^{}]*)\}/g)) {
       expect(m[2], m[1]).not.toMatch(/(^|[\s;])(?:max-)?height\s*:|min-height\s*:\s*[1-9]/);
@@ -118,4 +119,13 @@ test("rows, fields and paired inputs share one inset and choices reach both card
   expect(rule(ayu, ".sx-body .sx-choices")).toContain("calc(var(--gutter) * -1)");
   expect(rule(ayu, ".ayu-bar")).toContain("var(--head-h)");
   expect(rule(ayu, ".sx-row")).toContain("var(--row-s)");
+});
+
+test("compact drawer headers cannot shrink across their content and wide badges are independent of form widths", () => {
+  expect(rule(layout, ".left-drawer")).toMatch(/overflow-y:\s*auto/);
+  expect(rule(layout, ".left-drawer > *")).toMatch(/flex-shrink:\s*0/);
+  expect(rule(panels, ".ayu-button.wide")).toMatch(/width:\s*100%/);
+  expect(panels).not.toMatch(/(?:^|\n)button\.wide\s*\{/);
+  expect(rule(layout, ".menu-pop")).toMatch(/max-height:/);
+  expect(rule(layout, ".menu-pop button")).toMatch(/border-radius:\s*var\(--r-xs\)/);
 });

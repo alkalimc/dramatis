@@ -21,7 +21,7 @@ export function when(iso: string, t: T, now: Date = new Date()): string {
   const locale = t("locale");
   const sameDay = d.toDateString() === now.toDateString();
   return sameDay
-    ? d.toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit" })
+    ? timeOf(d, locale)
     : d.toLocaleDateString(locale, { month: "short", day: "numeric" });
 }
 
@@ -29,7 +29,11 @@ export function when(iso: string, t: T, now: Date = new Date()): string {
 export function clockTime(iso: string, t: T): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return iso;
-  return d.toLocaleTimeString(t("locale"), { hour: "2-digit", minute: "2-digit" });
+  return timeOf(d, t("locale"));
+}
+
+function timeOf(d: Date, locale: string) {
+  return d.toLocaleTimeString(locale, { hourCycle: "h23", hour: "2-digit", minute: "2-digit" });
 }
 
 /** The calendar day of a timestamp in the reader's local time, or `null` when it is not a date. */

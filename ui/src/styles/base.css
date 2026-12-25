@@ -155,7 +155,7 @@ button {
   padding: 0 var(--s-4);
   font-weight: var(--fw);
   white-space: nowrap;
-  transition: background 0.12s, border-color 0.12s, color 0.12s;
+  transition: background-color 0.12s, border-color 0.12s;
 }
 /* `:where` keeps these defaults weaker than any classed button, which sets its own hover */
 button:where(:hover:not(:disabled)) {
@@ -168,7 +168,7 @@ button:where(:active:not(:disabled)) {
 }
 button:where(:not([class])),
 button.ghost,
-button.wide {
+button.ayu-button.wide {
   font-weight: var(--fw-strong);
 }
 button:disabled {

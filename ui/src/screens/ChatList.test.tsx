@@ -295,7 +295,7 @@ test("a kept message shows its first author and the time it was first said, and 
   // The menu ends with Delete here, and it asks first.
   await user.pointer({ keys: "[MouseRight]", target: article });
   let menu = await screen.findByRole("menu", { name: "Actions for this message" });
-  expect(within(menu).getAllByRole("menuitem").map((i) => i.textContent)).toEqual(["Reply", "Copy text", "Forward", "Delete"]);
+  expect(within(menu).getAllByRole("menuitem").map((i) => i.textContent)).toEqual(["Reply", "Copy text", "Forward", "Read aloud", "Delete"]);
   await user.click(within(menu).getByRole("menuitem", { name: "Delete" }));
   await user.click(within(await screen.findByRole("dialog", { name: "Delete" })).getByRole("button", { name: "Cancel" }));
   expect(within(log).getByText(/The market closes at dusk/)).toBeDefined();
@@ -363,4 +363,18 @@ test("keyboard search scopes to the chat, returns focus, and can switch to globa
   await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("textbox", { name: "Message" })));
   await user.keyboard("{Control>}f{/Control}{Control>}k{/Control}");
   await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("searchbox", { name: "Search" })));
+});
+
+test("row keyboard menus return to their trigger and skip Favorites", async () => {
+  const user = userEvent.setup();
+  renderApp();
+  const [saved, host] = rowsOf(await list());
+  saved.focus();
+  await user.keyboard("{Shift>}{F10}{/Shift}");
+  expect(screen.queryByRole("menu")).toBeNull();
+  host.focus();
+  await user.keyboard("{Shift>}{F10}{/Shift}");
+  await screen.findByRole("menu", { name: "Chat actions" });
+  await user.keyboard("{Escape}");
+  expect(document.activeElement).toBe(host);
 });

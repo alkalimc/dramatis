@@ -659,8 +659,8 @@ details.more > .field + .field,
 }
 button.camera-btn {
   position: absolute;
-  right: -0.2rem;
-  bottom: -0.2rem;
+  right: 0;
+  bottom: 0;
   width: var(--ctl-lg);
   height: var(--ctl-lg);
   padding: 0;
@@ -704,38 +704,65 @@ button.camera-btn:hover:not(:disabled) {
 
 /* ---- unlock, password forms, bio ---- */
 .unlock {
-  display: grid;
-  place-items: center;
   min-height: 100%;
-  padding: var(--s-4);
+  padding: max(var(--gutter), calc(33.333dvh - 36px)) var(--gutter) var(--gutter);
+  background: var(--panel);
 }
 .unlock form {
-  display: flex;
-  flex-direction: column;
-  gap: var(--s-4);
-  width: min(24rem, 100%);
+  width: min(247px, 100%);
+  margin-inline: auto;
   text-align: center;
 }
+.unlock h1 { font-size: 1.4rem; line-height: 28px; margin: 0; }
+.unlock-save {
+  margin: var(--s-2) 0 30px;
+  line-height: 20px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: var(--fs-sm);
+}
+.unlock .underline-field { position: relative; }
+.unlock .underline-field input { height: 38px; }
+.unlock .underline-field label {
+  position: absolute;
+  top: 7px;
+  color: var(--muted);
+  font-size: 1rem;
+  pointer-events: none;
+}
+.unlock .underline-field:has(input:not(:placeholder-shown)) label {
+  top: -14px;
+  font-size: var(--fs-xs);
+  color: var(--accent);
+}
+.unlock-feedback { min-height: 44px; display: grid; align-items: center; font-size: var(--fs-sm); }
+.unlock .ayu-button.wide { min-height: 46px; padding: var(--s-2); border-radius: var(--r-xs); }
+.unlock .ayu-button:disabled { opacity: 1; background: var(--field); color: var(--muted); }
+.unlock .link { min-height: var(--tool-size); padding-inline: var(--s-3); text-decoration: none; }
 .underline-field {
+  flex: 1;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: var(--s-1);
   text-align: left;
-}
-.underline-field label {
   color: var(--accent);
   font-size: var(--fs-sm);
 }
 .underline-field input {
   background: transparent;
   border: none;
-  border-bottom: 2px solid var(--accent);
+  border-bottom: 2px solid var(--line);
   border-radius: 0;
+  font-size: var(--fs-lg);
   padding: var(--s-2) 0;
   color: var(--ink);
   outline: none;
 }
-button.wide {
+.underline-field input:focus { border-color: var(--accent); box-shadow: none; }
+.underline-field input[aria-invalid="true"] { border-color: var(--danger); }
+.ayu-button.wide {
   width: 100%;
   padding: var(--s-3) var(--s-4);
   font-weight: var(--fw-strong);

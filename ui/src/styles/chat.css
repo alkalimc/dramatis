@@ -288,6 +288,7 @@
   color: inherit;
 }
 .message-foot time {
+  font-variant-numeric: tabular-nums;
   flex: none;
 }
 .message-foot .spacer {
@@ -306,8 +307,7 @@
   opacity: 0;
 }
 .message:hover .hover-actions,
-.message:focus-within .hover-actions,
-.hover-actions:has([aria-expanded="true"]) {
+.message:focus-within .hover-actions {
   opacity: 1;
 }
 @media (hover: none) {
@@ -375,14 +375,17 @@
  * bubble; the stack still has room for two columns.
  */
 .message-stack:has(> .choices) {
-  min-width: min(18rem, 100%);
+  gap: 2px;
+  min-width: min(18rem, calc(100% - var(--avatar-m) - var(--s-2)));
 }
 .choices {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(8.5rem, 100%), 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 2px;
   width: 0;
   min-width: 100%;
+  border-radius: var(--r-xs) var(--r-xs) var(--bubble-r) var(--bubble-r);
+  overflow: hidden;
 }
 /* the keyboard of a message with no bubble stands alone, under its lead line */
 .log-item > .choices {
@@ -390,6 +393,7 @@
   width: min(24rem, 66%);
   margin-top: var(--s-1);
   margin-left: calc(var(--avatar-m) + var(--s-2));
+  min-width: 0;
 }
 .choices .service-line {
   grid-column: 1 / -1;
@@ -397,28 +401,31 @@
   justify-self: start;
   margin: 0 0 var(--s-1);
 }
-.choices button {
-  min-height: var(--ctl);
-  padding: var(--s-1) var(--s-3);
+.message-stack:has(> .choices) .message-body > .bubble:last-of-type {
+  border-bottom-right-radius: var(--r-xs);
+  border-bottom-left-radius: var(--r-xs);
+}
+.choices[data-odd] > button:last-child { grid-column: 1 / -1; }
+@container body (max-width: 24rem) {
+  .choices { grid-template-columns: minmax(0, 1fr); }
+}
+.message-button {
+  min-height: var(--tool-size);
+  padding: var(--s-1) var(--s-2);
   border: none;
-  border-radius: var(--r-sm);
-  background: var(--other);
-  color: var(--accent);
+  border-radius: calc(var(--unit) * 0.75);
+  background: color-mix(in srgb, var(--other) 82%, var(--accent));
+  color: var(--ink);
+  font-size: var(--fs-md);
   font-weight: var(--fw-strong);
-  font-size: var(--fs-sm);
   line-height: var(--lh-tight);
-  text-align: center;
   white-space: normal;
   overflow-wrap: anywhere;
+  min-width: 0;
 }
-.choices button:hover:not(:disabled) {
-  background: var(--field);
-  color: var(--accent-hover);
-}
-.choices button:active:not(:disabled) {
-  background: var(--raised);
-  color: var(--accent-press);
-}
+.message-button:hover:not(:disabled) { background: color-mix(in srgb, var(--other) 70%, var(--accent)); }
+.message-button:active:not(:disabled) { background: var(--accent-fill); color: var(--accent-ink); }
+.message-button:focus-visible { outline-offset: -3px; }
 
 /* ---- sources: a quote block inside the bubble, with the cited original text ---- */
 .sources-panel {

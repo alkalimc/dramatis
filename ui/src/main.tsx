@@ -1,5 +1,6 @@
-import { StrictMode } from "react";
+import { StrictMode, lazy, Suspense } from "react";
 import { createRoot } from "react-dom/client";
+import { api } from "./api";
 import { App } from "./App";
 import { ErrorBoundary } from "./ui/ErrorBoundary";
 import "./styles/tokens.css";
@@ -15,10 +16,14 @@ window.addEventListener("contextmenu", (e) => {
   if (!(e.target instanceof Element) || !e.target.closest("input, textarea, [contenteditable]")) e.preventDefault();
 });
 
+// Demo mode uses only the primitives, without mounting the application or booting a save.
+const Gallery = import.meta.env.DEV && api.mock && new URLSearchParams(location.search).get("view") === "controls"
+  ? lazy(() => import("./Gallery")) : null;
+
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
     <ErrorBoundary>
-      <App />
+      {Gallery ? <Suspense fallback={null}><Gallery /></Suspense> : <App />}
     </ErrorBoundary>
   </StrictMode>,
 );

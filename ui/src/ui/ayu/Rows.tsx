@@ -83,7 +83,7 @@ export function Row(props: RowProps) {
       <button type="button" className="sx-row" onClick={p.onClick}>
         {lead}
         {text}
-        {p.value && <span className="sx-value">{p.value}</span>}
+        {p.value && <span className="sx-value" title={p.value}>{p.value}</span>}
         <span className="sx-go">
           <Icon name="chevronRight" size={18} />
         </span>
@@ -93,7 +93,7 @@ export function Row(props: RowProps) {
   if (kind === "button") {
     const p = props as Extract<RowProps, { kind: "button" }>;
     return (
-      <button type="button" className={`sx-row sx-act${p.tone === "danger" ? " sx-danger" : ""}`} disabled={p.disabled} aria-busy={p.busy || undefined} onClick={p.onClick}>
+      <button type="button" className={`sx-row sx-act${p.tone === "danger" ? " sx-danger" : ""}`} disabled={p.disabled || p.busy} aria-busy={p.busy || undefined} onClick={p.onClick}>
         {lead}
         {text}
       </button>

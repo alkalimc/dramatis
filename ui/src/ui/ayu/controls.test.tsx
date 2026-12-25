@@ -60,3 +60,49 @@ test("tool glyphs share the same centred grid and hide decorative paths from ass
     expect(glyph.getAttribute("aria-hidden")).toBe("true");
   }
 });
+
+test("a configured panel owns its navigation, radio groups and custom content without an app provider", async () => {
+  const { Panel } = await import("./Panel");
+  const user = userEvent.setup();
+  const close = vi.fn();
+  const toggle = vi.fn();
+  const pages = {
+    root: { title: "Controls", sections: [{ rows: ["display"] }] },
+    display: { title: "Display", icon: "moon", sections: [
+      { title: "Size", options: [{ label: "Small", checked: true, onChange: vi.fn() }] },
+      { title: "Theme", options: [{ label: "Dark", checked: true, onChange: vi.fn() }] },
+      { rows: [{ kind: "toggle", label: "Animate", checked: false, onChange: toggle }, "preview"] },
+    ] },
+    preview: { title: "Preview", content: <input aria-label="Draft" /> },
+  } as const;
+  render(<Panel pages={pages} onClose={close} />);
+  await user.click(screen.getByRole("button", { name: "Display" }));
+  const [a, b] = screen.getAllByRole("radio");
+  expect(a.getAttribute("name")).not.toBe(b.getAttribute("name"));
+  await user.click(screen.getByRole("switch", { name: "Animate" }));
+  expect(toggle).toHaveBeenCalledWith(true);
+  await user.click(screen.getByRole("button", { name: "Preview" }));
+  await user.type(screen.getByLabelText("Draft"), "hi{Backspace}");
+  expect((screen.getByLabelText("Draft") as HTMLInputElement).value).toBe("h");
+  await user.keyboard("{Escape}{Escape}");
+  expect(close).not.toHaveBeenCalled();
+  expect(screen.getByRole("button", { name: "Display" })).toBeDefined();
+  await user.keyboard("{Escape}");
+  expect(close).toHaveBeenCalledOnce();
+});
+
+test("a standalone workspace renders configured rows and arbitrary page content", async () => {
+  const { Workspace } = await import("./Workspace");
+  const user = userEvent.setup();
+  render(<Workspace title="Demo" tabs={[
+    { id: "inbox", title: "Inbox", icon: "chats", count: 120, pages: {
+      root: { title: "Inbox", sections: [{ rows: [{ kind: "info", label: "Server", value: "Local" }] }] },
+    } },
+    { id: "files", title: "Files", icon: "folder", content: <span>File explorer</span> },
+  ]} />);
+  expect(screen.getByText("Local")).toBeDefined();
+  expect(screen.getByText("99+")).toBeDefined();
+  expect(screen.queryByRole("dialog")).toBeNull();
+  await user.click(screen.getByRole("button", { name: "Files" }));
+  expect(screen.getByText("File explorer")).toBeDefined();
+});
