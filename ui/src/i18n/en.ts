@@ -43,6 +43,8 @@ export const en = {
   // ---- header and navigation ----
   "nav.label": "Sections",
   "nav.chats": "Chats",
+  "nav.direct": "Direct",
+  "nav.group": "Groups",
   "nav.roster": "Roster",
   "nav.world": "World",
   "nav.library": "Library",

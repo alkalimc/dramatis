@@ -3,6 +3,7 @@ import { clearFresh, type Fresh } from "../lib/fresh";
 import { loadPrefs, savePrefs } from "../lib/prefs";
 import type { Store } from ".";
 import type { SendKey } from "../lib/keys";
+import { visibleChannel } from "./state";
 import type { LoadKey, Theme } from "./state";
 
 const PAGE = 50;
@@ -162,7 +163,7 @@ export function createActions(api: Api, store: Store) {
   /** The conversation on screen has been seen: at start, and when the window comes back. */
   async function markShownRead() {
     const s = store.getState();
-    const shown = s.channel ?? s.hostChannel;
+    const shown = visibleChannel(s);
     if (shown && !document.hidden) {
       await markRead(shown);
       await refreshDigest();
@@ -186,7 +187,7 @@ export function createActions(api: Api, store: Store) {
     const target = channel ?? store.getState().hostChannel;
     if (!target) return;
     await loadHistory(target);
-    await markRead(target);
+    if (!document.hidden && visibleChannel(store.getState()) === target) await markRead(target);
   }
 
   function personRef(person: string, name?: string): PersonRef {
@@ -474,7 +475,7 @@ async function listenAll(api: Api, store: Store, actions: Actions): Promise<(() 
     e.messageAdded.listen(({ payload }) => {
       d({ type: "messageAdded", event: payload });
       const s = store.getState();
-      const shown = s.channel ?? s.hostChannel;
+      const shown = visibleChannel(s);
       if (payload.message.channel === shown && !document.hidden) void actions.markRead(shown);
       if (!s.channels.some((ch) => ch.id === payload.message.channel) && payload.message.channel !== s.hostChannel) {
         void actions.refreshChannels();
@@ -519,7 +520,7 @@ async function listenAll(api: Api, store: Store, actions: Actions): Promise<(() 
         const s = store.getState();
         const shown = s.channel ?? s.hostChannel;
         const touched = payload.changes.some((ch) => ch.kind === "channel" && ch.id === shown);
-        if (shown && touched) void actions.reloadHistory(shown).then(() => (document.hidden ? undefined : actions.markRead(shown)));
+        if (shown && touched) void actions.reloadHistory(shown).then(() => (document.hidden || visibleChannel(store.getState()) !== shown ? undefined : actions.markRead(shown)));
       }
       if (kinds.has("trust")) {
         d({ type: "rosterChanged" });

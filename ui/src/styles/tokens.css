@@ -5,25 +5,27 @@
  */
 :root {
   /* surfaces, back to front: rail, chat ground, list panel, raised (menus, other bubble), field */
-  --rail: #121518;
-  --bg: #181b1f;
-  --panel: #23292d;
+  --rail: #18191d;
+  --secondary: #9da6b2;
+  --service: #2e333a;
+  --bg: #18191d;
+  --panel: #282d31;
   --raised: #2d3439;
-  --field: #363e44;
+  --field: #3c434b;
   --line: #14171a;
   /* the band between settings sections: a shade lighter than the panel, as in a desktop messenger */
   --band: #2d363e;
   --hover: rgb(255 255 255 / 0.06);
   --edge: rgb(255 255 255 / 0.2);
   --scroll: rgb(255 255 255 / 0.22);
-  --switch-off: #6c7883;
+  --switch-off: #788590;
   --switch-thumb: #f2f4f5;
   --scrim: rgb(0 0 0 / 0.55);
 
   /* text: primary, secondary (stamp), muted; each is AA on every surface above */
   --ink: #f2f4f5;
   --stamp: #c4cacf;
-  --muted: #a9b0b6;
+  --muted: #adb5bf;
   /* small print on the own bubble */
   --stamp-own: #cfe7e3;
 
@@ -98,9 +100,9 @@
   --ctl-sm: 2.2rem;
   --ctl: 2.4rem;
   --ctl-lg: 2.9rem;
-  --row-h: 5.1rem;
+  --row-h: 4.533rem;
   --row-s: 3rem;
-  --head-h: 4.5rem;
+  --head-h: 3.933rem;
 
   /* icons: size and pen */
   --ic-sm: 18px;
@@ -109,18 +111,18 @@
   --ic-stroke: 1.7;
 
   /* sizes of the fixed parts */
-  --rail-w: 5.3rem;
-  --list-w: clamp(16rem, 22vw, 19.5rem);
+  --rail-w: 5.267rem;
+  --list-w: clamp(15rem, 100vw - 33.3rem, 19.067rem);
   --info-w: 22rem;
   --avatar-s: 1.75rem;
   --avatar-m: 2.4rem;
-  --avatar-l: 3.9rem;
+  --avatar-l: 3.4rem;
   --avatar-xl: 7rem;
   --badge: 1.25rem;
   /* the foot row of a bubble: time, ticks and the small buttons share this height */
   --foot-h: 1.35rem;
   /* both lines of a chat row share one height, so the badge can sit on the second */
-  --chat-line: 1.4rem;
+  --chat-line: 1.733rem;
   /* the widths shared by the centred cards, and the picture of a profile row */
   --card-w: 32.5rem;
   /* the settings card's height: the main page and every sub-page share it */
@@ -139,6 +141,8 @@
 
 :root[data-theme="light"] {
   --rail: #f1f4f6;
+  --secondary: var(--muted);
+  --service: var(--raised);
   --bg: #e5ebef;
   --panel: #ffffff;
   --raised: #eef2f5;

@@ -489,6 +489,7 @@ export function Composer({ channel }: { channel: ChannelId }) {
 export function ChannelHeader({ channel, finding = false, onFind }: { channel: ChannelId; finding?: boolean; onFind?: () => void }) {
   const t = useT();
   const dispatch = useDispatch();
+  const view = useStore((s) => s.listView);
   const listed = useStore((s) => s.channels.find((c) => c.id === channel) ?? (s.temp?.id === channel ? s.temp : undefined));
   const isHost = useStore((s) => s.hostChannel === channel);
   const who = useStore((s) => s.typing[channel]);
@@ -519,6 +520,9 @@ export function ChannelHeader({ channel, finding = false, onFind }: { channel: C
 
   return (
     <header className="channel-header">
+      <button type="button" className="round list-back" aria-label={t("chatlist.back")} onClick={() => dispatch({ type: "listView", view })}>
+        <Icon name="back" />
+      </button>
       <div className="titles">
         <h2 title={channelTitle(summary, t, me)}>{channelTitle(summary, t, me)}</h2>
         <p className={`subtitle${typing ? " typing" : ""}`} role="status">

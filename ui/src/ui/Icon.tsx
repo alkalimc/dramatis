@@ -1,6 +1,7 @@
 /** Small line icons, drawn inline so they follow the text colour and need no assets. */
 const PATHS = {
-  chats: "M4 5h16v11H9l-5 4z",
+  chats: "M10 3a8 7.5 0 0 0-6 12.5L2 19l5-1.5A8 7.5 0 1 0 10 3ZM19.5 9a7 7 0 0 1 .7 10l1.2 3-4-1.4a8 8 0 0 1-7-1.1A10 10 0 0 0 19.5 9Z",
+  folder: "M2 6q0-2 2-2h5l3 3h8q2 0 2 2v9q0 2-2 2H4q-2 0-2-2Z",
   people: "M9 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM3 20c0-3.3 2.7-6 6-6s6 2.7 6 6M16 6a3 3 0 0 1 0 5.5M18 14.3c1.8.8 3 2.6 3 4.7",
   library: "M5 4h4v16H5zM11 4h4v16h-4zM17.5 5l3 .8-3.6 14.4-3-.8z",
   world: "M12 3l2.6 5.6 6.1.7-4.5 4.2 1.2 6L12 16.4 6.6 19.5l1.2-6L3.3 9.3l6.1-.7z",

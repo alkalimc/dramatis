@@ -36,3 +36,5 @@ codesign --force --deep --sign dramatis target/release/bundle/macos/dramatis.app
 ```
 
 To build with custom app icons, generate an icon set via `tauri icon <image> -o <dir>` and pass `--config '{"bundle":{"icon":[...]}}'` to `tauri build`.
+
+See the [chat UI handoff](chat-ui-handoff.md) for responsive behavior, unread events and optional history APIs.

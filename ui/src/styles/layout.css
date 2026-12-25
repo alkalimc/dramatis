@@ -66,6 +66,8 @@
 
 /* ---- rail: the menu button on top, then tabs that touch, no gaps ---- */
 .rail {
+  overflow-y: auto;
+  scrollbar-width: none;
   flex: none;
   width: var(--rail-w);
   background: var(--rail);
@@ -84,7 +86,7 @@ button.rail-menu {
   background: none;
   border: none;
   border-radius: 0;
-  color: var(--muted);
+  color: var(--secondary);
   padding: 0;
 }
 button.rail-menu:hover {
@@ -98,8 +100,9 @@ button.rail-item {
   background: none;
   border: none;
   border-radius: 0;
-  color: var(--muted);
-  font-size: var(--fs-xs);
+  color: var(--secondary);
+  font-size: 0.8rem;
+  font-weight: var(--fw-strong);
   justify-content: center;
   height: var(--row-h);
   padding: 0 var(--s-1);
@@ -135,6 +138,7 @@ button.rail-item.on:hover {
 
 /* ---- chat list ---- */
 .chat-list {
+  box-shadow: inset -1px 0 var(--line);
   flex: none;
   width: var(--list-w);
   display: flex;
@@ -254,15 +258,15 @@ button.chat-row.selected:hover {
 .chat-time,
 .chat-pin {
   flex: none;
-  font-size: var(--fs-xs);
-  color: var(--muted);
+  font-size: var(--fs-sm);
+  color: var(--secondary);
   display: inline-flex;
 }
 .chat-preview {
   flex: 1;
   min-width: 0;
-  font-size: var(--fs-sm);
-  color: var(--muted);
+  font-size: var(--fs-md);
+  color: var(--secondary);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -684,20 +688,76 @@ button.drawer-item:hover,
     border-left: none;
   }
 }
-@media (max-width: 900px) {
+button.list-back, button.strip-search, button.resume-chat { display: none; }
+
+@media (max-width: 760px) {
   .chat-list {
+    flex: 1;
+    min-width: 0;
+  }
+  .list-only button.resume-chat { display: inline-flex; }
+  .detail .chat-list, .list-only .stage { display: none; }
+  .detail button.list-back { display: inline-flex; }
+  .detail .rail-item { height: 4rem; }
+  .detail .rail { width: 4.5rem; }
+}
+
+/* Keep a fast switcher while a readable conversation still fits beside it. */
+@media (min-width: 521px) and (max-width: 760px) {
+  .app.detail .chat-list {
+    display: flex;
+    flex: none;
     width: 4.5rem;
+    --avatar-l: 2.9rem;
+    --row-h: 4rem;
   }
-  .list-head .search-field,
-  .chat-main,
-  .list-foot,
-  .list-sub h2 {
-    display: none;
+  .detail .list-head { justify-content: center; padding: 0; }
+  .detail .strip-search { display: inline-flex; }
+  .detail .list-head .search-field,
+  .detail .list-foot, .detail .list-sub h2, .detail button.list-back { display: none; }
+  .detail .chat-row { justify-content: center; padding: 0; }
+  /* Keep the title in the accessibility tree for avatar-only buttons. */
+  .detail .chat-main {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
   }
-  button.chat-row {
-    justify-content: center;
-    padding: var(--s-2) 0;
+  .detail .chat-item > .badge { right: 4px; box-shadow: 0 0 0 2px var(--panel); }
+}
+@media (max-width: 520px) {
+  .list-only .chat-list { width: 100%; }
+  .app { flex-direction: column; }
+  .app .rail {
+    display: flex;
+    width: 100%;
+    align-items: center;
+    background: var(--panel);
+    overflow: visible;
   }
+  button.rail-menu { width: 3.5rem; height: 3rem; flex: none; }
+  .rail nav { flex: 1; overflow-x: auto; scrollbar-width: none; }
+  .rail ul { flex-direction: row; }
+  .app button.rail-item {
+    flex-direction: row-reverse;
+    height: 3rem;
+    padding: 0 var(--s-3);
+    font-size: var(--fs-sm);
+  }
+  .rail-item.on { box-shadow: inset 0 -3px var(--accent); }
+  .rail-icon svg { display: none; }
+  .rail-icon .badge { position: static; margin-left: var(--s-1); box-shadow: none; }
+  .list-only .rail { display: block; position: relative; }
+  .list-only .rail-menu { position: absolute; height: var(--head-h); }
+  .list-only .rail nav { margin-top: var(--head-h); }
+  .list-only .list-head {
+    position: absolute;
+    top: 0;
+    left: 3.5rem;
+    right: 0;
+  }
+  .list-only .chat-list { border-top: 1px solid var(--line); }
 }
 
 /* ---- search panel: takes over the list column while a conversation is searched ---- */
@@ -1176,3 +1236,33 @@ button.person-row:focus-visible {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+.folder .rail-icon svg {
+  fill: currentColor;
+  stroke: none;
+}
+.rail-item:not(.on) .badge {
+  background: var(--muted);
+  color: var(--rail);
+}
+.rail-item.on .badge {
+  background: var(--accent);
+  color: var(--rail);
+}
+.chat-pin { transform: rotate(45deg); }
+.chat-row.unread .chat-pin { display: none; }
+.chat-row { font-size: var(--fs-md); }
+.list-head .search-field { height: 38px; }
+.archive-badge.avatar { background: var(--pill); color: var(--ink); }
+.avatar[data-tone] {
+  color: var(--accent-ink);
+  background: linear-gradient(155deg, hsl(var(--tone) 59% 47%), hsl(var(--tone) 57% 33%));
+}
+[data-tone="0"] { --tone: 207; }
+[data-tone="1"] { --tone: 348; }
+[data-tone="2"] { --tone: 267; }
+[data-tone="3"] { --tone: 173; }
+[data-tone="4"] { --tone: 22; }
+[data-tone="5"] { --tone: 227; }
+[data-tone="6"] { --tone: 317; }
+[data-tone="7"] { --tone: 192; }

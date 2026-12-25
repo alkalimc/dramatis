@@ -946,6 +946,8 @@ mode.group.frozen.hint
 mode.label
 mode.label.group
 nav.chats
+nav.direct
+nav.group
 nav.label
 nav.library
 nav.roster

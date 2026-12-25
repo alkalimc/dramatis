@@ -1,6 +1,6 @@
 import type { Message, Mode, PersonRef, Roster, Target } from "../api";
 import { makeT } from "../i18n";
-import { initialState, typingKey, type Action, type State } from "./state";
+import { visibleChannel, initialState, typingKey, type Action, type State } from "./state";
 
 function withNames(names: State["names"], persons: PersonRef[]): State["names"] {
   let out = names;
@@ -63,7 +63,7 @@ export function reduce(s: State, a: Action): State {
   switch (a.type) {
     case "reset":
       // The words are the person's, not the world's: they stay while the next world loads.
-      return { ...initialState(), theme: s.theme, sendKey: s.sendKey, pinned: s.pinned, rosterFilter: s.rosterFilter, wording: s.wording, language: s.language, t: s.t };
+      return { ...initialState(), singlePane: s.singlePane, theme: s.theme, sendKey: s.sendKey, pinned: s.pinned, rosterFilter: s.rosterFilter, wording: s.wording, language: s.language, t: s.t };
     case "status":
       return { ...s, status: a.status };
     case "wording":
@@ -140,7 +140,7 @@ export function reduce(s: State, a: Action): State {
         awaiting: m.author.kind === "user" ? s.awaiting : answered(s, m.channel),
         // What was saved in the favorites is not news.
         unread:
-          m.author.kind === "user" || m.channel === (s.channel ?? s.hostChannel) || s.channels.find((c) => c.id === m.channel)?.kind === "favorites"
+          m.author.kind === "user" || m.channel === visibleChannel(s) || s.channels.find((c) => c.id === m.channel)?.kind === "favorites"
             ? s.unread
             : { ...s.unread, [m.channel]: (s.unread[m.channel] ?? 0) + 1 },
       };
@@ -280,9 +280,11 @@ export function reduce(s: State, a: Action): State {
       const target = a.channel ?? s.hostChannel;
       const row = s.channels.find((c) => c.id === target) ?? (s.temp && s.temp.id === target ? s.temp : null);
       const toArchived = Boolean(row?.archived);
-      const view = toArchived ? "archived" : s.listAuto ? "chats" : s.listView;
+      const outsideFolder = (s.listView === "direct" || s.listView === "group") && row?.kind !== s.listView;
+      const view = toArchived ? "archived" : s.listAuto || outsideFolder ? "chats" : s.listView;
       return {
         ...s,
+        browsing: false,
         listView: view,
         listAuto: toArchived ? s.listAuto || s.listView !== "archived" : false,
         channel: a.channel,
@@ -307,8 +309,12 @@ export function reduce(s: State, a: Action): State {
       return { ...s, pinned: a.on ? [...s.pinned.filter((c) => c !== a.channel), a.channel] : s.pinned.filter((c) => c !== a.channel) };
     case "theme":
       return { ...s, theme: a.theme };
+    case "resumeChat":
+      return { ...s, browsing: false, find: null };
+    case "singlePane":
+      return { ...s, singlePane: a.on, browsing: false };
     case "listView":
-      return { ...s, listView: a.view, listAuto: false, menuOpen: false };
+      return { ...s, listView: a.view, browsing: s.singlePane, find: null, listAuto: false, menuOpen: false };
     case "menu":
       return { ...s, menuOpen: a.open };
     case "find":
@@ -327,7 +333,7 @@ export function reduce(s: State, a: Action): State {
       return s.drawer && (s.drawer.kind === "person" || s.drawer.kind === "host" || s.drawer.kind === "channel") ? { ...s, drawer: null } : s;
     case "page":
       // A page is one of four peers: choosing it leaves the library and closes the right panel.
-      return a.page ? { ...s, page: a.page, library: false, drawer: null, menuOpen: false } : { ...s, page: null, drawer: null };
+      return a.page ? { ...s, browsing: false, find: null, page: a.page, library: false, drawer: null, menuOpen: false } : { ...s, page: null, drawer: null };
     case "personCard":
       return { ...s, personCard: a.person };
     case "hostCard":
@@ -335,7 +341,7 @@ export function reduce(s: State, a: Action): State {
     case "groupDialog":
       return { ...s, groupDialog: a.open };
     case "library":
-      return { ...s, library: a.on, ...(a.on ? { menuOpen: false, page: null } : {}) };
+      return { ...s, browsing: false, find: null, library: a.on, ...(a.on ? { menuOpen: false, page: null } : {}) };
     case "dismissLibraryNotice":
       return { ...s, libraryNoticeDismissed: true };
     case "error":

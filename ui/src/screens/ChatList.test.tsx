@@ -100,7 +100,8 @@ test("right click archives a chat; the archived entry opens them and unarchives"
   const row = () => rowsOf(nav).find((r) => r.textContent?.includes("Juno Reyes"))!;
   await user.pointer({ keys: "[MouseRight]", target: row() });
   await user.click(await screen.findByRole("menuitem", { name: "Archive" }));
-  await waitFor(() => expect(rowsOf(nav).some((r) => r.textContent?.includes("Juno Reyes"))).toBe(false));
+  await waitFor(() => expect(rowsOf(nav).some((r) => r.querySelector(".chat-title")?.textContent === "Juno Reyes")).toBe(false));
+  expect(nav.querySelector(".archived-row .chat-preview")?.textContent).toContain("Juno Reyes");
   await user.click(within(nav).getByRole("button", { name: /Archived chats/ }));
   expect(within(nav).getByRole("heading", { name: "Archived chats" })).toBeDefined();
   await user.pointer({ keys: "[MouseRight]", target: row() });
@@ -332,4 +333,20 @@ test("the list's search also finds messages in every chat, with the author's ava
   expect(hit.querySelectorAll("mark").length).toBeGreaterThan(0);
   await user.click(hit);
   await waitFor(() => expect(within(nav).queryByText("Messages")).not.toBeNull());
+});
+
+test("folders filter the list and keep the open conversation", async () => {
+  const user = userEvent.setup();
+  const { store } = renderApp();
+  const nav = await list();
+  const before = store.getState().channel;
+  await user.click(screen.getByRole("button", { name: "Direct" }));
+  expect(within(nav).getByText("Mira Vale")).toBeDefined();
+  expect(within(nav).queryByText("Host")).toBeNull();
+  await user.click(screen.getByRole("button", { name: "Groups" }));
+  expect(rowsOf(nav)).toHaveLength(1);
+  expect(rowsOf(nav)[0].textContent).toContain("Rowan, Oren Lark");
+  expect(store.getState().channel).toBe(before);
+  await user.click(screen.getByRole("button", { name: "Chats" }));
+  expect(within(nav).getByText("Host")).toBeDefined();
 });

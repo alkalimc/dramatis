@@ -59,7 +59,7 @@ export type SystemPage = "root" | "chats" | "night" | "input" | "quiet" | "endpo
 export type Theme = "system" | "light" | "dark";
 
 /** Which list the chat column shows: the live chats, or the archived ones. */
-export type ListView = "chats" | "archived";
+export type ListView = "chats" | "archived" | "direct" | "group";
 
 /** A reply still being written: text so far and the actions it has taken. */
 export interface Stream {
@@ -152,6 +152,8 @@ export interface State {
   theme: Theme;
   /** Which Enter sends a message; the other adds a line. */
   sendKey: SendKey;
+  singlePane: boolean;
+  browsing: boolean;
   listView: ListView;
   /** The list was switched to the archived view by opening an archived conversation, so leaving it switches back. */
   listAuto: boolean;
@@ -231,6 +233,8 @@ export function initialState(): State {
     pinned: [],
     theme: "system",
     sendKey: "mod",
+    singlePane: false,
+    browsing: false,
     listView: "chats",
     listAuto: false,
     menuOpen: false,
@@ -285,6 +289,8 @@ export type Action =
   | { type: "sendKey"; sendKey: SendKey }
   | { type: "pin"; channel: ChannelId; on: boolean }
   | { type: "theme"; theme: Theme }
+  | { type: "resumeChat" }
+  | { type: "singlePane"; on: boolean }
   | { type: "listView"; view: ListView }
   | { type: "menu"; open: boolean }
   | { type: "profile"; mode: ProfileMode | null }
@@ -324,3 +330,9 @@ export type Action =
   | { type: "dismissLibraryNotice" }
   | { type: "library"; on: boolean }
   | { type: "error"; error: Failure | null };
+
+/** A mounted conversation behind a compact list or another page is not being read. */
+export function visibleChannel(s: State) {
+  if (s.page || s.library || (s.singlePane && (s.browsing || s.find !== null))) return null;
+  return s.channel ?? s.hostChannel;
+}

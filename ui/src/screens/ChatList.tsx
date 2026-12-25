@@ -2,6 +2,7 @@ import { useEffect, useId, useMemo, useState, type KeyboardEvent } from "react";
 import type { ChannelSummary, Message } from "../api";
 import { useT, useUserName } from "../i18n";
 import { activityText, authorName, typingText, when } from "../lib/format";
+import { LIST_FOLDS } from "../lib/breakpoints";
 import { jumpTo } from "../lib/jump";
 import { byActivity, channelTitle, lastActivity, previewOf, unreadOf } from "../lib/chats";
 import { snippet, termsOf } from "../lib/snippet";
@@ -77,7 +78,14 @@ function SearchPanel({ query }: { query: string }) {
   const stand = summary ?? ({ id: channel ?? "", kind: "host", origin: "system", participants: [], topic: null, mode: "enabled", last_at: null, name: null, avatar: null, archived: false, unread: 0 } satisfies ChannelSummary);
   const close = () => dispatch({ type: "find", query: null });
 
-  const jump = (mid: string) => void jumpTo(mid);
+  const jump = (mid: string) => {
+    if (window.innerWidth <= LIST_FOLDS) {
+      close();
+      requestAnimationFrame(() => jumpTo(mid));
+      return;
+    }
+    jumpTo(mid);
+  };
 
   return (
     <nav className="chat-list search-panel" aria-label={t("channel.find")}>
@@ -150,11 +158,18 @@ function MessageHits({ query }: { query: string }) {
   const [hits, setHits] = useState<Message[] | null>(null);
   const terms = termsOf(query);
   useEffect(() => {
+    let live = true;
+    setHits(null);
     // A short pause so each keystroke does not search the whole save.
     const timer = setTimeout(() => {
-      void api.commands.searchMessages(query).then((r) => setHits(r.status === "ok" ? r.data : []));
+      void api.commands.searchMessages(query).then((r) => {
+        if (live) setHits(r.status === "ok" ? r.data : []);
+      });
     }, 200);
-    return () => clearTimeout(timer);
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
   }, [api, query]);
   const go = async (m: Message) => {
     await actions.open(m.channel);
@@ -211,6 +226,8 @@ export function ChatList() {
   const open = useStore((s) => s.channel);
   const pinned = useStore((s) => s.pinned);
   const view = useStore((s) => s.listView);
+  const compact = useStore((s) => s.singlePane);
+  const browsing = useStore((s) => s.browsing);
   const [query, setQuery] = useState("");
   const find = useStore((s) => s.find);
   const me = useUserName();
@@ -221,11 +238,18 @@ export function ChatList() {
     return temp && temp.id === open && !list.some((c) => c.id === temp.id) ? [...list, temp] : list;
   }, [channels, host, temp, open]);
 
-  const archivedCount = all.filter((c) => c.archived).length;
+  useEffect(() => setQuery(""), [view]);
+  useEffect(() => {
+    if (compact && !browsing) setQuery("");
+  }, [compact, browsing]);
+  const archived = byActivity(all.filter((c) => c.archived), messages);
+  const archivedCount = archived.length;
   const q = query.trim().toLowerCase();
   const rows = useMemo(() => {
     // Searching looks everywhere, archived chats included; otherwise one list at a time.
-    const scope = q ? all.filter((c) => channelTitle(c, t, me).toLowerCase().includes(q)) : all.filter((c) => c.archived === (view === "archived") && (view !== "archived" || c.kind !== "favorites"));
+    const scope = q ? all.filter((c) => channelTitle(c, t, me).toLowerCase().includes(q)) : all.filter((c) => view === "archived"
+      ? c.archived && c.kind !== "favorites"
+      : !c.archived && (view === "chats" || c.kind === view));
     const sorted = byActivity(scope, messages);
     // The favorites stay at the very top of the main list, ahead of the pinned chats.
     const kept = sorted.filter((c) => c.kind === "favorites");
@@ -245,8 +269,22 @@ export function ChatList() {
   const archivedView = view === "archived" && !q;
 
   return (
-    <nav className="chat-list" aria-label={t("chatlist.label")} onKeyDown={onListKey}>
+    <nav className={`chat-list${q ? " searching" : ""}`} aria-label={t("chatlist.label")} onKeyDown={onListKey}>
       <header className="list-head">
+        {compact && (browsing ? (
+          <button type="button" className="round resume-chat" aria-label={t("drawer.close")} title={t("drawer.close")}
+            onClick={() => dispatch({ type: "resumeChat" })}>
+            <Icon name="back" />
+          </button>
+        ) : (
+          <button type="button" className="round strip-search" aria-label={t("chatlist.search")} title={t("chatlist.search")}
+            onClick={() => {
+              dispatch({ type: "listView", view });
+              requestAnimationFrame(() => document.getElementById(searchId)?.focus());
+            }}>
+            <Icon name="search" />
+          </button>
+        ))}
         <div className="search-field">
           <Icon name="search" size={18} />
           <label htmlFor={searchId} className="sr-only">
@@ -259,7 +297,11 @@ export function ChatList() {
             placeholder={t("chatlist.search")}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === "Escape") setQuery("");
+              if (e.key === "Escape") {
+                if (!query && window.innerWidth <= LIST_FOLDS) dispatch({ type: "resumeChat" });
+                setQuery("");
+                e.currentTarget.blur();
+              }
             }}
           />
         </div>
@@ -274,14 +316,17 @@ export function ChatList() {
       )}
       <div className="list-scroll">
         {view === "chats" && !q && archivedCount > 0 && (
-          <button type="button" className="chat-row archived-row" onClick={() => dispatch({ type: "listView", view: "archived" })}>
+          <button type="button" className="chat-row archived-row" title={t("chatlist.archived")} onClick={() => dispatch({ type: "listView", view: "archived" })}>
             <span className="avatar avatar-l archive-badge" aria-hidden="true">
               <Icon name="archive" size={24} />
             </span>
             <span className="chat-main">
               <span className="chat-top">
                 <span className="chat-name">{t("chatlist.archived")}</span>
-                <span className="chat-time">{archivedCount}</span>
+              </span>
+              <span className="chat-bottom">
+                <span className="chat-preview">{archived.slice(0, 3).map((c) => channelTitle(c, t, me)).join(t("group.name.separator"))}</span>
+                <Badge count={archivedCount} quiet />
               </span>
             </span>
           </button>
@@ -347,6 +392,7 @@ function ChatRow({ channel, onMenu, pinned }: { channel: ChannelSummary; onMenu:
       <button
         type="button"
         className={`chat-row${shown ? " selected" : ""}${unread > 0 ? " unread" : ""}`}
+        title={title}
         aria-current={shown ? "true" : undefined}
         onClick={() => void actions.open(host ? null : channel.id)}
         onContextMenu={(e) => {
@@ -362,15 +408,15 @@ function ChatRow({ channel, onMenu, pinned }: { channel: ChannelSummary; onMenu:
               {channel.kind === "group" && <Icon name="people" size={18} />}
               <span className="chat-title" title={title}>{title}</span>
             </span>
+            {at && <time className="chat-time" dateTime={at}>{when(at, t)}</time>}
+          </span>
+          <span className="chat-bottom">
+            <span className={`chat-preview${typing ? " typing" : draft ? " draft" : ""}`} title={typing ?? preview}>{typing ?? preview}</span>
             {(pinned || favorites) && (
               <span className="chat-pin" role="img" aria-label={t("chatlist.pinned")}>
                 <Icon name="pin" size={14} />
               </span>
             )}
-            {at && <time className="chat-time" dateTime={at}>{when(at, t)}</time>}
-          </span>
-          <span className="chat-bottom">
-            <span className={`chat-preview${typing ? " typing" : draft ? " draft" : ""}`} title={typing ?? preview}>{typing ?? preview}</span>
           </span>
         </span>
       </button>

@@ -394,3 +394,15 @@ test("the forward picker opens for one message and closes", () => {
   s = reduce(s, { type: "forwarding", message: null });
   expect(s.forwarding).toBeNull();
 });
+
+test("a compact list keeps new messages unread until the conversation is visible", () => {
+  let s: State = { ...initialState(), channel: "c1" };
+  s = reduce(s, { type: "singlePane", on: true });
+  s = reduce(s, { type: "listView", view: "direct" });
+  expect(s.browsing).toBe(true);
+  s = reduce(s, { type: "messageAdded", event: { message: message("m1", "2026-01-01T10:00:00Z") } });
+  expect(s.unread.c1).toBe(1);
+  s = reduce(s, { type: "open", channel: "c1" });
+  expect(s.browsing).toBe(false);
+  expect(s.unread.c1).toBeUndefined();
+});

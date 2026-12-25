@@ -10,6 +10,13 @@ type Size = "s" | "m" | "l" | "xl";
 // Fetched on demand, once per person per session; `null` = none, fall back to a letter.
 const cache = new Map<string, Promise<string | null>>();
 
+// A stable colour distinguishes people even before their portraits arrive.
+function tone(id: string) {
+  let hash = 0;
+  for (const ch of id) hash = (hash * 31 + ch.charCodeAt(0)) >>> 0;
+  return hash % 7;
+}
+
 const initialOf = (name: string) => Array.from(name.trim())[0] ?? "?";
 
 /** The host's id wherever it stands in for a person (an author, a participant): its picture is the corpus's host portrait. */
@@ -35,7 +42,7 @@ export function Avatar({ person, size = "m", plain = false }: { person: PersonRe
   }, [api, person.id, plain]);
 
   return (
-    <span className={`avatar avatar-${size}`} aria-hidden="true">
+    <span data-tone={tone(person.id)} className={`avatar avatar-${size}`} aria-hidden="true">
       {src ? <img src={src} alt="" onError={() => setSrc(null)} /> : initialOf(person.name)}
     </span>
   );
@@ -50,7 +57,7 @@ export function UserAvatar({ size = "m" }: { size?: Size }) {
   const [broken, setBroken] = useState<string | null>(null);
   const src = file && broken !== file.path ? api.mediaUrl(file.path) : null;
   return (
-    <span className={`avatar avatar-${size}`} aria-hidden="true">
+    <span data-tone="7" className={`avatar avatar-${size}`} aria-hidden="true">
       {src ? <img src={src} alt="" onError={() => setBroken(file?.path ?? null)} /> : initialOf(name)}
     </span>
   );

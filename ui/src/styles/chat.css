@@ -864,3 +864,40 @@ button.pinned-first {
   width: 100%;
   resize: vertical;
 }
+
+.log::before {
+  content: "";
+  margin-top: auto;
+}
+.log > * { flex-shrink: 0; }
+.date-pill, .service-line {
+  background: var(--service);
+  padding: 2px var(--s-3);
+  font-size: var(--fs-sm);
+}
+.message.last .bubble:last-of-type {
+  position: relative;
+}
+.message.last .bubble:last-of-type::after {
+  content: "";
+  position: absolute;
+  bottom: 0;
+  left: -6px;
+  width: 12px;
+  height: 13px;
+  background: inherit;
+  clip-path: polygon(0 100%, 30% 76%, 50% 0, 100% 0, 100% 100%);
+}
+.message.last.from-user .bubble:last-of-type::after {
+  left: auto;
+  right: -6px;
+  transform: scaleX(-1);
+}
+.composer { padding: 4px var(--s-2); }
+.composer .send svg { fill: currentColor; width: 26px; height: 26px; }
+@container body (max-width: 32rem) {
+  .message { max-width: 91%; }
+  .from-user .message-avatar { display: none; }
+  .channel-header { padding-inline: var(--s-2); gap: 0; }
+  .log { padding-inline: var(--s-3); }
+}

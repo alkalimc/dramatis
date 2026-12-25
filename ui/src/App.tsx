@@ -4,7 +4,7 @@ import { useT } from "./i18n";
 import { createActions, createStore, Provider, subscribe, useActions, useDispatch, useStore, type Drawer, type Page, type Store } from "./store";
 import { ErrorBar, InlineError } from "./ui/ErrorBar";
 import { unreadOf } from "./lib/chats";
-import { DOCK_MIN_REM } from "./lib/breakpoints";
+import { DOCK_MIN_REM, LIST_FOLDS } from "./lib/breakpoints";
 import { inLibrary } from "./lib/library";
 import { readFresh } from "./lib/fresh";
 import { isDark } from "./lib/prefs";
@@ -67,6 +67,16 @@ function Guarded() {
 }
 
 function Shell() {
+  const dispatch = useDispatch();
+  const listOnly = useStore((s) => s.singlePane && (s.browsing || s.find !== null));
+  useEffect(() => {
+    if (typeof matchMedia !== "function") return;
+    const media = matchMedia(`(max-width: ${LIST_FOLDS}px)`);
+    const sync = () => dispatch({ type: "singlePane", on: media.matches });
+    sync();
+    media.addEventListener("change", sync);
+    return () => media.removeEventListener("change", sync);
+  }, [dispatch]);
   const t = useT();
   const status = useStore((s) => s.status);
   const personCard = useStore((s) => s.personCard);
@@ -81,6 +91,14 @@ function Shell() {
   const menuOpen = useStore((s) => s.menuOpen);
   const profile = useStore((s) => s.profile);
   const actions = useActions();
+  // Opening a row marks it read in actions.open. Also handle resuming the same
+  // conversation by closing the list or widening the window without opening a row.
+  const selected = useStore((s) => s.channel ?? s.hostChannel);
+  const covered = useRef<string | null>(null);
+  useEffect(() => {
+    if (!listOnly && selected && covered.current === selected) void actions.markShownRead();
+    covered.current = listOnly ? selected : null;
+  }, [actions, listOnly, selected]);
   const endpoints = useStore((s) => s.endpoints);
   // Whether this window began on the first-run name form, so the model step can follow it.
   const firstRun = useRef(false);
@@ -160,8 +178,8 @@ function Shell() {
   if (update && !update.asked) return <UpdateStep onBack={firstRun.current ? () => setForced("model") : undefined} />;
 
   return (
-    <div className="app">
-      <Rail />
+    <div className={`app${full ? listOnly ? " list-only" : " detail" : ""}`}>
+      <Rail full={full} />
       {full && <ChatList />}
       <div className="stage">
         {wordingError && <p className="banner">{t("app.wording.failed")}</p>}
@@ -247,14 +265,13 @@ const NAV: { key: Page; icon: IconName }[] = [
 ];
 
 /** The narrow left rail: the main sections as icon and short label. */
-function Rail() {
+function Rail({ full }: { full: boolean }) {
   const t = useT();
   const dispatch = useDispatch();
-  const unreadChats = useStore((s) => {
-    let n = 0;
-    for (const c of s.channels) if (unreadOf(c, s.unread) > 0) n += 1;
-    return n;
-  });
+  const view = useStore((s) => s.listView);
+  const channels = useStore((s) => s.channels);
+  const unread = useStore((s) => s.unread);
+  const folders = full ? (["chats", "direct", "group"] as const) : (["chats"] as const);
   const away = useStore((s) => s.away);
   const library = useStore((s) => s.library);
   const libOn = useStore(inLibrary);
@@ -271,23 +288,32 @@ function Rail() {
       </button>
       <nav aria-label={t("nav.label")}>
         <ul>
-          <li>
-            <button
-              type="button"
-              className={`rail-item${current === "chats" ? " on" : ""}`}
-              aria-pressed={current === "chats"}
-              onClick={() => {
-                dispatch({ type: "library", on: false });
-                dispatch({ type: "page", page: null });
-              }}
-            >
-              <span className="rail-icon">
-                <Icon name="chats" size={30} />
-                {unreadChats > 0 && <Badge count={unreadChats} decorative />}
-              </span>
-              <span className="rail-label">{t("nav.chats")}</span>
-            </button>
-          </li>
+          {folders.map((folder) => {
+            const active = current === "chats" && (view === "archived" ? "chats" : view) === folder;
+            const count = channels.filter((c) =>
+              (folder === "chats" || (!c.archived && c.kind === folder)) && unreadOf(c, unread) > 0
+            ).length;
+            return (
+              <li key={folder}>
+                <button
+                  type="button"
+                  className={`rail-item folder${active ? " on" : ""}`}
+                  aria-pressed={active}
+                  onClick={() => {
+                    dispatch({ type: "library", on: false });
+                    dispatch({ type: "page", page: null });
+                    dispatch({ type: "listView", view: folder });
+                  }}
+                >
+                  <span className="rail-icon">
+                    <Icon name={folder === "chats" ? "chats" : "folder"} size={30} />
+                    {count > 0 && <Badge count={count} decorative />}
+                  </span>
+                  <span className="rail-label">{t(`nav.${folder}`)}</span>
+                </button>
+              </li>
+            );
+          })}
           <li>
             <button type="button" className={`rail-item${current === "library" ? " on" : ""}`} aria-pressed={current === "library"} onClick={() => dispatch({ type: "library", on: !library })}>
               <span className="rail-icon">

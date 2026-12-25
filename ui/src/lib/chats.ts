@@ -61,5 +61,5 @@ export function previewOf(m: Message, marker: SceneMarker): string {
   const segs = splitScene(m.text, marker);
   const pick = (kind: "speech" | "scene") => segs.filter((s) => s.kind === kind).map((s) => s.text).join(" ");
   const speech = withoutCites(pick("speech"));
-  return (speech.trim() ? speech : pick("scene")).replace(/\s+/g, " ").trim();
+  return (speech.trim() ? speech : pick("scene")).replace(/\*\*([^*]+)\*\*/g, "$1").replace(/\s+/g, " ").trim();
 }

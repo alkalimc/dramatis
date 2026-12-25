@@ -75,11 +75,12 @@ test("shrinking the window closes the right panel first, keeps the conversation,
   expect(rule(layout, ".body")).toMatch(/container:\s*body\s*\/\s*inline-size/);
   expect(inQuery(layout, `@container body (max-width: ${DOCK_MIN_REM}rem)`, ".drawer")).toMatch(/position:\s*absolute/);
   expect(inQuery(layout, `@container body (max-width: ${OVERLAY_FULL_REM}rem)`, ".drawer")).toMatch(/width:\s*100%/);
-  expect(inQuery(layout, `@media (max-width: ${LIST_FOLDS}px)`, ".chat-list")).toMatch(/width:\s*4\.5rem/);
+  expect(inQuery(layout, `@media (max-width: ${LIST_FOLDS}px)`, ".chat-list")).toMatch(/flex:\s*1/);
+  expect(inQuery(layout, `@media (max-width: ${LIST_FOLDS}px)`, ".detail .chat-list,.list-only .stage")).toMatch(/display:\s*none/);
   // Order: the narrowest window that still docks the panel (rail, widest-folded list is not
   // yet in play, list at its least) is wider than the one where the list folds.
-  const rail = 5.3 * 15;
-  const listLeast = 16 * 15;
+  const rail = 5.267 * 15;
+  const listLeast = 15 * 15;
   expect(rail + listLeast + DOCK_MIN_REM * 15).toBeGreaterThan(LIST_FOLDS);
 });
 
