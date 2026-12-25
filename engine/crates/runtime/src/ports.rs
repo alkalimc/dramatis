@@ -105,12 +105,15 @@ pub(crate) fn http_for(setting: &NetworkSetting) -> ApiResult<llm::Http> {
 const DEFAULT_VOICE: &str = "alloy";
 
 /// The calls that are not a session, through the shared client.
-pub(crate) struct Models(pub(crate) llm::Llm);
+pub(crate) struct Models {
+    pub(crate) client: llm::Llm,
+    pub(crate) read_key: fn(&str) -> llm::Result<Option<llm::Secret>>,
+}
 
 impl Models {
     /// The endpoint of a profile with the named model (none for a listing).
-    fn endpoint(profile: &Profile, model: &str) -> ApiResult<llm::Endpoint> {
-        let key = llm::keychain::get(&profile.name).map_err(failed)?;
+    fn endpoint(&self, profile: &Profile, model: &str) -> ApiResult<llm::Endpoint> {
+        let key = (self.read_key)(&profile.name).map_err(failed)?;
         let model = Model {
             id: model.to_owned(),
             ..Model::default()
@@ -122,8 +125,8 @@ impl Models {
 #[async_trait]
 impl LlmPort for Models {
     async fn models(&self, profile: &Profile) -> ApiResult<Vec<String>> {
-        self.0
-            .models(&Self::endpoint(profile, "")?)
+        self.client
+            .models(&self.endpoint(profile, "")?)
             .await
             .map_err(failed)
     }
@@ -143,7 +146,7 @@ impl LlmPort for Models {
             failure: Some(class),
             detail,
         };
-        let key = match llm::keychain::get(&profile.name) {
+        let key = match (self.read_key)(&profile.name) {
             Ok(key) => key,
             Err(e) => return Ok(failure(TestFailure::Key, e.to_string())),
         };
@@ -163,7 +166,7 @@ impl LlmPort for Models {
             max_output: Some(TEST_TOKENS),
             ..llm::Request::default()
         };
-        let once = self.0.once();
+        let once = self.client.once();
         let sent = tokio::time::timeout(TEST_LIMIT, once.complete(&endpoint, &request));
         Ok(match sent.await {
             Err(_) => failure(TestFailure::Timeout, String::new()),
@@ -193,9 +196,9 @@ impl LlmPort for Models {
         text: &str,
     ) -> ApiResult<Speech> {
         let bytes = self
-            .0
+            .client
             .speech(
-                &Self::endpoint(profile, model)?,
+                &self.endpoint(profile, model)?,
                 text,
                 voice.unwrap_or(DEFAULT_VOICE),
             )
@@ -328,6 +331,29 @@ mod tests {
 
     use super::*;
 
+    // MemoryTransport tests must not depend on the host's credential store.
+    fn test_models(client: llm::Llm) -> Models {
+        Models {
+            client,
+            read_key: |_| Ok(None),
+        }
+    }
+
+    #[tokio::test]
+    async fn unavailable_key_store_stops_the_probe_before_transport() {
+        let t = Arc::new(MemoryTransport::new([]));
+        let port = Models {
+            client: llm::Llm::new(t.clone(), Retry::none()),
+            read_key: |_| Err(llm::Error::Keychain("locked".into())),
+        };
+        let result = port
+            .probe(&local(api::endpoints::WireApi::Chat), "m")
+            .await
+            .unwrap();
+        assert_eq!(result.failure, Some(TestFailure::Key));
+        assert!(t.sent().is_empty());
+    }
+
     #[tokio::test]
     async fn plain_fetches_map_the_status() {
         let t = Arc::new(MemoryTransport::new([
@@ -350,7 +376,7 @@ mod tests {
             Ok(Canned::ok(b"audio")),
             Ok(Canned::status(401, br#"{"error":{"message":"bad key"}}"#)),
         ]));
-        let port = Models(llm::Llm::new(t.clone(), Retry::none()));
+        let port = test_models(llm::Llm::new(t.clone(), Retry::none()));
         let profile = |wire| Profile {
             name: "no-such-profile-in-the-keychain".into(),
             base_url: "http://x/v1".into(),
@@ -385,7 +411,7 @@ mod tests {
     async fn the_endpoint_test_sends_one_small_request_and_shows_the_first_words() {
         let reply = r#"{"choices":[{"message":{"content":"ready\n  and   more words"},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":3}}"#;
         let t = Arc::new(MemoryTransport::new([Ok(Canned::ok(reply))]));
-        let port = Models(llm::Llm::new(t.clone(), Retry::default()));
+        let port = test_models(llm::Llm::new(t.clone(), Retry::default()));
         let got = port
             .probe(&local(api::endpoints::WireApi::Chat), "m")
             .await
@@ -414,7 +440,7 @@ mod tests {
             status(200, "<html>welcome</html>"),
         ]));
         // Retries would use up the queue on the 503.
-        let port = Models(llm::Llm::new(t.clone(), Retry::default()));
+        let port = test_models(llm::Llm::new(t.clone(), Retry::default()));
         let profile = local(api::endpoints::WireApi::Chat);
         let mut classes = Vec::new();
         for _ in 0..7 {
@@ -433,7 +459,7 @@ mod tests {
     #[tokio::test]
     async fn the_endpoint_test_without_a_key_sends_nothing() {
         let t = Arc::new(MemoryTransport::new([]));
-        let port = Models(llm::Llm::new(t.clone(), Retry::none()));
+        let port = test_models(llm::Llm::new(t.clone(), Retry::none()));
         let mut remote = local(api::endpoints::WireApi::Chat);
         remote.base_url = "https://api.example.com/v1".into();
         let got = port.probe(&remote, "m").await.unwrap();

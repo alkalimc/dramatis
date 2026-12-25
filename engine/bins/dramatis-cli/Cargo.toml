@@ -23,7 +23,7 @@ api = { path = "../../crates/api" }
 runtime = { path = "../../crates/runtime" }
 world = { path = "../../crates/world" }
 # Reads a password without echoing it.
-rpassword = "7.5.5"
+rpassword = "8.0.0"
 rustyline = { version = "19.0.0", default-features = false, features = ["custom-bindings"] }
 tokio = { version = "~1.53.4", features = ["rt-multi-thread", "macros", "signal", "sync"] }
 

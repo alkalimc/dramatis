@@ -107,7 +107,10 @@ impl Runtime {
             api::update::VERSION,
         ));
         let mut ports = Ports {
-            llm: Arc::new(ports::Models(client.clone())),
+            llm: Arc::new(ports::Models {
+                client: client.clone(),
+                read_key: llm::keychain::get,
+            }),
             keys: Arc::new(ports::Keys),
             net: Arc::new(ports::Net(http)),
             sink: sink.clone(),
