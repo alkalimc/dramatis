@@ -7,6 +7,7 @@ rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
+homepage.workspace = true
 
 [features]
 # Tauri glue: command handlers, typed events and the TypeScript exporter. Off by default
@@ -29,22 +30,22 @@ toml.workspace = true
 tauri = { workspace = true, optional = true }
 tauri-specta = { workspace = true, optional = true }
 specta-typescript = { workspace = true, optional = true }
-chrono = { version = "0.4.46", default-features = false, features = ["clock", "std"] }
+chrono = { version = "=0.4.45", default-features = false, features = ["clock", "std"] }
 # Local prompt overrides (`$DRAMATIS_HOME/prompts/<subject>.yaml`).
-serde_norway = "0.9.42"
-sha2.workspace = true
+serde_norway = "=0.9.42"
+sha2 = "=0.10.9"
 # Hashed upload paths in avatar URLs (a path convention, not a security use).
-md-5 = "0.11.0"
-tokio = { workspace = true, features = ["rt", "sync", "time"] }
+md-5 = "=0.10.6"
+tokio = { version = "=1.53.1", features = ["rt", "sync", "time"] }
 
 [target.'cfg(unix)'.dependencies]
 # `flock` for the per-save advisory lock (std's file locks need a newer toolchain).
-libc.workspace = true
+libc = "=0.2.189"
 
 [target.'cfg(windows)'.dependencies]
 # `LockFileEx` for the same lock, and the file index that identifies an opened save.
-windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_IO"] }
+windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_IO"] }
 
 [dev-dependencies]
 folio = { path = "../folio", features = ["fixture"] }
-tokio = { workspace = true, features = ["rt", "macros"] }
+tokio = { version = "=1.53.1", features = ["rt", "macros"] }

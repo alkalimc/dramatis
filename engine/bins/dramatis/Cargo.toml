@@ -7,6 +7,7 @@ rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
+homepage.workspace = true
 
 [[bin]]
 name = "dramatis"
@@ -20,26 +21,26 @@ custom-protocol = ["tauri/custom-protocol"]
 api = { path = "../../crates/api", features = ["tauri"] }
 runtime = { path = "../../crates/runtime" }
 tauri = { workspace = true, features = ["tray-icon", "protocol-asset"] }
-tauri-plugin-notification = "2.8.1"
-tauri-plugin-dialog = "2.9.0"
-tokio = { workspace = true, features = ["time"] }
+tauri-plugin-notification = "=2.4.0"
+tauri-plugin-dialog = "=2.7.3"
+tokio = { version = "=1.53.1", features = ["time"] }
 
 # The notification plugin cannot attach a picture, so macOS and Windows call the library
 # under it directly; same versions as the plugin's, from the lock file.
 [target.'cfg(target_os = "macos")'.dependencies]
-mac-notification-sys = "0.6.16"
+mac-notification-sys = "=0.6.15"
 # Draws a group's picture for a notification. The lock file has this version already,
 # for tauri; PNG is the only format the cached pictures and the user's own are stored in,
 # so no other codec is built.
-image = { workspace = true, features = ["png"] }
+image = { version = "=0.25.9", default-features = false, features = ["png"] }
 
 [target.'cfg(windows)'.dependencies]
-tauri-winrt-notification = "0.8.1"
-image = { workspace = true, features = ["png"] }
+tauri-winrt-notification = "=0.7.3"
+image = { version = "=0.25.9", default-features = false, features = ["png"] }
 
 # `grid` is also built for tests on every platform, so its tests run everywhere.
 [dev-dependencies]
-image = { workspace = true, features = ["png"] }
+image = { version = "=0.25.9", default-features = false, features = ["png"] }
 
 [build-dependencies]
 tauri-build.workspace = true

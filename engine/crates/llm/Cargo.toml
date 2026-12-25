@@ -7,25 +7,28 @@ rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
+homepage.workspace = true
 
 [dependencies]
 async-trait.workspace = true
-futures.workspace = true
+futures = "=0.3.34"
+serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["time"] }
+tokio = { version = "=1.53.1", features = ["time"] }
 # Platform TLS, like the rest of the workspace; only the byte transport lives here.
-reqwest = { version = "0.13.5", default-features = false, features = ["native-tls", "http2", "socks", "system-proxy"] }
+reqwest = { version = "=0.13.5", default-features = false, features = ["native-tls", "http2", "socks", "system-proxy"] }
 # Apple keychain, and Windows Credential Manager below. Elsewhere keyring falls back to
 # its in-memory mock store, which keeps the workspace building on CI hosts.
-keyring = { workspace = true, features = ["apple-native"] }
+keyring = { version = "=3.6.3", features = ["apple-native"] }
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["rt", "macros", "time"] }
+tokio = { version = "=1.53.1", features = ["rt", "macros", "time"] }
 
 # Existence check by attributes only (no data read, no prompt); keyring has no such call.
+# Same version keyring already pulls in.
 [target.'cfg(target_os = "macos")'.dependencies]
-security-framework = "3.7.0"
+security-framework = "=2.11.1"
 
 [target.'cfg(windows)'.dependencies]
-keyring = { workspace = true, features = ["windows-native"] }
+keyring = { version = "=3.6.3", features = ["windows-native"] }

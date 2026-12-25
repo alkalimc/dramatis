@@ -26,13 +26,6 @@ test("the hamburger opens the drawer: the user, the places to go, night mode, th
 });
 
 test("night mode switches the theme and the choice is kept", async () => {
-  // Keep the system preference deterministic across jsdom releases.
-  vi.stubGlobal("matchMedia", () => ({
-    matches: false,
-    media: "(prefers-color-scheme: light)",
-    addEventListener: vi.fn(),
-    removeEventListener: vi.fn(),
-  }));
   const user = userEvent.setup();
   const { store } = renderApp();
   const drawer = await openMenu(user);

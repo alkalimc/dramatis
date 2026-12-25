@@ -18,10 +18,11 @@ members = [
 [workspace.package]
 version = "1.2.0"
 edition = "2024"
-rust-version = "1.100"
+rust-version = "1.85"
 license = "Apache-2.0"
 authors = ["alkalimc (https://github.com/alkalimc)"]
 repository = "https://github.com/alkalimc/dramatis"
+homepage = "https://github.com/alkalimc/dramatis"
 
 [workspace.dependencies]
 # One SQLite for the whole workspace. Bundled, so a user's platform SQLite — which may
@@ -30,32 +31,22 @@ repository = "https://github.com/alkalimc/dramatis"
 # SQLCipher (a plain SQLite until a key is given, which only a save ever gets) with its
 # own OpenSSL, so no system library is needed.
 rusqlite = { version = "0.37", features = ["bundled-sqlcipher-vendored-openssl", "blob"] }
-anyhow = "1.0.105"
-thiserror = "2.0.21"
-serde = { version = "1.0.230", features = ["derive"] }
-serde_json = "1.0.157"
-clap = { version = "4.6.10", features = ["derive"] }
-# Keep the tokenizer used by existing FTS indexes. Newer dictionaries expand legacy codes.
-jieba-rs = "=0.8.1"
+anyhow = "1"
+thiserror = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+clap = { version = "4", features = ["derive"] }
+jieba-rs = "0.8"
 # The UI seam. `specta` + `tauri-specta` are release candidates: the 2.x line is the one
-# that supports Tauri 2. Update these three exact versions as a set.
-schemars = "1.2.3"
+# that supports Tauri 2, and rc.25 is the pair `specta-typescript` 0.0.12 is built against.
+schemars = "=1.2.2"
 specta = { version = "=2.0.0-rc.25", features = ["derive"] }
 specta-typescript = "=0.0.12"
 tauri-specta = { version = "=2.0.0-rc.25", features = ["derive", "typescript"] }
-tauri = "2.12"
-tauri-build = "2.7"
-async-trait = "0.1.92"
-toml = "1.2.3"
-
-# Shared versions, with runtime capabilities selected by each consumer.
-tokio = "~1.53.4" # LTS
-futures = "0.3.34"
-sha2 = "0.11.3"
-libc = "0.2.192"
-windows-sys = "0.101.0"
-image = { version = "0.25.10", default-features = false }
-keyring = "=3.6.3" # Native credential provider features used by llm.
+tauri = "=2.12.0"
+tauri-build = "=2.7.0"
+async-trait = "=0.1.92"
+toml = "=1.1.6"
 
 [profile.release]
 # The latency benchmark measures this profile.
