@@ -4,6 +4,7 @@
  * sets `data-theme` on the root. Text colours meet WCAG AA on the surfaces they sit on.
  */
 :root {
+  --motion-control: 150ms ease-out;
   /* surfaces, back to front: rail, chat ground, list panel, raised (menus, other bubble), field */
   --rail: #18191d;
   --secondary: #9da6b2;

@@ -1,4 +1,4 @@
-import { useEffect, type RefObject } from "react";
+import { useEffect, useEffectEvent, type RefObject } from "react";
 import type { Message } from "../api";
 import { useDispatch } from "../store";
 
@@ -7,6 +7,14 @@ const controls = "button, a, input, textarea, .sources-panel, .choices, .message
 
 export function useReplyGesture(ref: RefObject<HTMLElement | null>, messages: Message[]) {
   const dispatch = useDispatch();
+  // New messages can arrive while fingers are down. Keep the gesture alive and
+  // resolve its original target against the latest history only on release.
+  const reply = useEffectEvent((row: HTMLElement) => {
+    const message = messages.find(m => row.id === `m-${m.id}`);
+    if (!message) return;
+    dispatch({ type: "reply", channel: message.channel, message });
+    row.closest(".channel")?.querySelector<HTMLTextAreaElement>(".composer textarea")?.focus();
+  });
   useEffect(() => {
     const log = ref.current;
     if (!log) return;
@@ -22,15 +30,15 @@ export function useReplyGesture(ref: RefObject<HTMLElement | null>, messages: Me
     }
     function show(row: HTMLElement, dx: number) {
       active = row;
-      distance = Math.max(0, dx);
+      distance = Math.min(80, Math.max(0, dx));
       row.dataset.swipe = distance >= threshold ? "ready" : "moving";
-      row.style.setProperty("--pull", Math.min(distance, 80) + "px");
+      row.style.setProperty("--reply-pull", String(distance));
     }
     function cancel() {
       clearTimeout(timer);
       if (active) {
         delete active.dataset.swipe;
-        active.style.removeProperty("--pull");
+        active.style.removeProperty("--reply-pull");
       }
       active = drag = undefined;
       distance = 0;
@@ -40,10 +48,7 @@ export function useReplyGesture(ref: RefObject<HTMLElement | null>, messages: Me
       const ready = distance >= threshold;
       cancel();
       if (!ready || !row?.isConnected) return;
-      const message = messages.find(m => row.id === `m-${m.id}`);
-      if (!message) return;
-      dispatch({ type: "reply", channel: message.channel, message });
-      row.closest(".channel")?.querySelector<HTMLTextAreaElement>(".composer textarea")?.focus();
+      reply(row);
     }
     function down(e: PointerEvent) {
       cancel();
@@ -58,7 +63,7 @@ export function useReplyGesture(ref: RefObject<HTMLElement | null>, messages: Me
       if (!drag || drag.id !== e.pointerId) return;
       const dx = drag.x - e.clientX, dy = Math.abs(drag.y - e.clientY);
       if (!active && Math.max(Math.abs(dx), dy) < 8) return;
-      if ((!active && dx <= dy * 1.4) || dy > 48) return cancel();
+      if ((!active && dx <= dy * 1.4) || (dy > 48 && dy * 1.4 > Math.abs(dx))) return cancel();
       show(drag.row, dx);
     }
     function up(e: PointerEvent) {
@@ -68,13 +73,20 @@ export function useReplyGesture(ref: RefObject<HTMLElement | null>, messages: Me
     }
     function wheel(e: WheelEvent) {
       if (drag || e.ctrlKey || e.shiftKey || e.deltaMode !== 0) return;
-      if (Math.abs(e.deltaX) <= Math.abs(e.deltaY) * 1.4) return cancel();
+      const horizontal = Math.abs(e.deltaX);
+      const vertical = Math.abs(e.deltaY);
+      // Wheel events have no portable finger-up phase. Lock the axis once,
+      // tolerate small diagonal samples and allow pauses during a slow pull.
+      if (!active && (e.deltaX <= 0 || horizontal <= vertical * 1.4)) return;
+      if (active && vertical > Math.max(12, horizontal * 2)) return cancel();
       const row = active ?? target(e);
-      if (!row || (!active && e.deltaX <= 0)) return;
+      if (!row) return;
       e.preventDefault();
+      if (!horizontal) return;
       show(row, distance + e.deltaX);
       clearTimeout(timer);
-      timer = setTimeout(finish, 140);
+      if (!distance) return cancel();
+      timer = setTimeout(finish, distance >= threshold ? 180 : 600);
     }
     function escape(e: KeyboardEvent) {
       if (e.key === "Escape" && (drag || active)) {
@@ -96,5 +108,5 @@ export function useReplyGesture(ref: RefObject<HTMLElement | null>, messages: Me
       cancel();
       controller.abort();
     };
-  }, [ref, messages, dispatch]);
+  }, [ref]);
 }

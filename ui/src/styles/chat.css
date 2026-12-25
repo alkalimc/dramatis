@@ -870,16 +870,31 @@ button.pinned-first {
 .review-details progress { width: 100%; accent-color: var(--accent); }
 
 .log { overscroll-behavior-x: contain; overflow-x: hidden; }
-article.message { position: relative; touch-action: pan-y pinch-zoom; }
-.swipe-reply { display: none; }
-.message[data-swipe] { user-select: none; }
-.message[data-swipe] :is(.message-stack, .message-avatar) { translate: calc(-1 * var(--pull)) 0; }
-.message[data-swipe] .swipe-reply {
+/* The bubble and its affordance follow one distance, including on release. */
+@property --reply-pull {
+  syntax: "<number>";
+  inherits: true;
+  initial-value: 0;
+}
+article.message {
+  position: relative;
+  touch-action: pan-y pinch-zoom;
+  --reply-pull: 0;
+  transition: --reply-pull var(--motion-control);
+}
+.message[data-swipe] { user-select: none; transition: none; }
+.message :is(.message-stack, .message-avatar) { translate: calc(-1px * var(--reply-pull)) 0; }
+.swipe-reply {
+  /* Clear the 32px icon and 8px inset before fading in up to the 64px threshold. */
+  --reveal: clamp(0, (var(--reply-pull) - 40) / 24, 1);
+  opacity: var(--reveal);
+  scale: calc(.8 + .2 * var(--reveal));
+  transition: background-color var(--motion-control), color var(--motion-control);
   position: absolute;
   display: grid;
   place-items: center;
   top: 50%;
-  right: var(--s-1);
+  right: var(--s-2);
   translate: 0 -50%;
   width: 32px;
   height: 32px;
@@ -889,6 +904,3 @@ article.message { position: relative; touch-action: pan-y pinch-zoom; }
   pointer-events: none;
 }
 .message[data-swipe="ready"] .swipe-reply { background: var(--accent); color: var(--panel); }
-@media (prefers-reduced-motion: no-preference) {
-  .message:not([data-swipe]) :is(.message-stack, .message-avatar) { transition: translate 130ms ease-out; }
-}

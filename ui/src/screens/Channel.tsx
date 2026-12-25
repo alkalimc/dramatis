@@ -1,5 +1,5 @@
 import { useReplyGesture } from "./useReplyGesture";
-import { jumpTo } from "../lib/jump";
+import { clearHighlight, jumpTo } from "../lib/jump";
 import { MenuEntries } from "../ui/Menu";
 import { IconButton } from "../ui/ayu";
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -296,6 +296,9 @@ export function Composer({ channel }: { channel: ChannelId }) {
   useEffect(() => {
     if (replyTo) box.current?.focus();
   }, [replyTo]);
+  useLayoutEffect(() => {
+    if (replyTo) return () => clearHighlight(replyTo.id);
+  }, [replyTo?.id]);
 
   // The caret goes after an inserted `@name` or line break.
   useLayoutEffect(() => {
@@ -479,6 +482,7 @@ export function Composer({ channel }: { channel: ChannelId }) {
             )}
             <textarea
               ref={box}
+              onBlur={() => { if (replyTo) clearHighlight(replyTo.id); }}
               id={id}
               rows={1}
               aria-describedby={`${id}-hint`}

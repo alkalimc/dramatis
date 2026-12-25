@@ -450,8 +450,19 @@ test("horizontal trackpad gesture quotes once and vertical scrolling stays nativ
   const row = screen.getAllByRole("article")[0];
   expect(fireEvent.wheel(row, { deltaY: 90, deltaX: 3 })).toBe(true);
   expect(row.dataset.swipe).toBeUndefined();
-  fireEvent.wheel(row, { deltaX: 40 });
-  fireEvent.wheel(row, { deltaX: 38 });
+  vi.useFakeTimers();
+  try {
+    fireEvent.wheel(row, { deltaX: 26 });
+    act(() => vi.advanceTimersByTime(300));
+    fireEvent.wheel(row, { deltaX: 0, deltaY: 2 });
+    fireEvent.wheel(row, { deltaX: 14, deltaY: 12 });
+    expect(row.style.getPropertyValue("--reply-pull")).toBe("40");
+    fireEvent.wheel(row, { deltaX: 38 });
+    expect(row.dataset.swipe).toBe("ready");
+    act(() => vi.advanceTimersByTime(200));
+  } finally {
+    vi.useRealTimers();
+  }
   await waitFor(() => expect(store.getState().replies.host?.id).toBe(row.id.slice(2)));
 });
 
@@ -463,7 +474,12 @@ test("modified up and down step through rendered messages and exit at the newest
   expect(store.getState().replies.host?.id).toBe(rows[0].id.slice(2));
   step("ArrowUp");
   expect(store.getState().replies.host?.id).toBe(rows[1].id.slice(2));
+  expect(rows[0].classList.contains("flash")).toBe(false);
+  expect(rows[1].classList.contains("flash")).toBe(true);
   step("ArrowDown");
+  expect(rows[1].classList.contains("flash")).toBe(false);
+  expect(rows[0].classList.contains("flash")).toBe(true);
   step("ArrowDown");
+  expect(document.querySelector(".message.flash")).toBeNull();
   expect(store.getState().replies.host).toBeUndefined();
 });

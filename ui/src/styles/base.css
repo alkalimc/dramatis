@@ -155,7 +155,7 @@ button {
   padding: 0 var(--s-4);
   font-weight: var(--fw);
   white-space: nowrap;
-  transition: background-color 0.12s, border-color 0.12s;
+  transition: background-color var(--motion-control), border-color var(--motion-control);
 }
 /* `:where` keeps these defaults weaker than any classed button, which sets its own hover */
 button:where(:hover:not(:disabled)) {
@@ -338,7 +338,7 @@ input[role="switch"] {
   border: none;
   position: relative;
   cursor: pointer;
-  transition: background 0.15s;
+  transition: background-color var(--motion-control);
 }
 input[role="switch"]::after {
   content: "";
@@ -349,7 +349,7 @@ input[role="switch"]::after {
   height: calc(var(--switch-h) - var(--unit));
   border-radius: 50%;
   background: var(--switch-thumb);
-  transition: transform 0.15s;
+  transition: transform var(--motion-control);
 }
 input[role="switch"]:checked {
   background: var(--accent-fill);
