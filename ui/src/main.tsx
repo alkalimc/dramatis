@@ -22,3 +22,10 @@ createRoot(document.getElementById("root")!).render(
     </ErrorBoundary>
   </StrictMode>,
 );
+
+// A stray file drop must never navigate the webview away from an unsaved draft.
+function preventFileNavigation(e: DragEvent) {
+  if (Array.from(e.dataTransfer?.types ?? []).includes("Files")) e.preventDefault();
+}
+window.addEventListener("dragover", preventFileNavigation);
+window.addEventListener("drop", preventFileNavigation);

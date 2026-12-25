@@ -56,10 +56,10 @@ test("Send again takes a message and what followed back, and puts its text in th
   await within(log).findByText("Who can help with ledgers?");
   await waitFor(() => expect(store.getState().typing.host).toBeUndefined());
   const before = store.getState().messages.host.length;
-  vi.spyOn(window, "confirm").mockReturnValue(true);
   const mine = within(log).getAllByRole("article").find((a) => a.className.includes("from-user") && a.textContent?.includes("Who can help"))!;
   await user.pointer({ keys: "[MouseRight]", target: mine });
   await user.click(await screen.findByRole("menuitem", { name: "Send again" }));
+  await user.click(within(await screen.findByRole("dialog", { name: "Send again" })).getByRole("button", { name: "Send again" }));
   await waitFor(() => expect(box().value).toBe("Who can help with ledgers?"));
   expect(store.getState().messages.host.length).toBeLessThan(before);
   expect(within(log).queryByText("Who can help with ledgers?")).toBeNull();
@@ -307,4 +307,76 @@ test("the new line goes where the caret is, and an input method's Enter still ne
   fireEvent.keyDown(box(), { key: "Enter", isComposing: true });
   fireEvent.keyDown(box(), { key: "Enter", keyCode: 229 });
   expect(sent).not.toHaveBeenCalled();
+});
+
+const screenshotFile = () => new File([new Uint8Array([137, 80, 78, 71])], "sample.png", { type: "image/png" });
+
+test("dragging across a chat previews before sending and Escape preserves the draft", async () => {
+  const { api } = await mounted();
+  const send = vi.spyOn(api.commands, "sendMessage");
+  const user = userEvent.setup();
+  await user.type(box(), "draft");
+  const transfer = { dataTransfer: { types: ["Files"], files: [screenshotFile()] } };
+  const log = screen.getByRole("log");
+  fireEvent.dragEnter(log, transfer);
+  expect(screen.getByText("Drop a picture here")).toBeDefined();
+  fireEvent.dragLeave(log);
+  expect(screen.queryByText("Drop a picture here")).toBeNull();
+  fireEvent.dragOver(log, transfer);
+  expect(fireEvent.drop(log, transfer)).toBe(false);
+  const dialog = await screen.findByRole("dialog", { name: "Send picture" });
+  const caption = within(dialog).getByLabelText("Add a caption");
+  expect(document.activeElement).toBe(caption);
+  await user.type(caption, " retained");
+  fireEvent.keyDown(caption, { key: "Escape", isComposing: true });
+  expect(screen.getByRole("dialog")).toBe(dialog);
+  await user.keyboard("{Escape}");
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(document.activeElement).toBe(box());
+  expect(box().value).toBe("draft retained");
+  expect(send).not.toHaveBeenCalled();
+});
+
+test("picker keeps a failed attachment for retry and sends caption exactly once per attempt", async () => {
+  const { api, container } = await mounted();
+  const send = vi.spyOn(api.commands, "sendMessage").mockRejectedValueOnce(new Error("offline"));
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: "Attach" }));
+  await user.upload(container.querySelector<HTMLInputElement>('input[type="file"]')!, screenshotFile());
+  const dialog = await screen.findByRole("dialog", { name: "Send picture" });
+  await user.type(within(dialog).getByLabelText("Add a caption"), "hello");
+  await user.keyboard("{Control>}{Enter}{/Control}");
+  await within(dialog).findByRole("alert");
+  await user.click(within(dialog).getByRole("button", { name: "Send" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(document.activeElement).toBe(box());
+  expect(screen.queryByRole("menu")).toBeNull();
+  expect(send).toHaveBeenCalledTimes(2);
+  expect(send).toHaveBeenLastCalledWith("host", "hello", expect.objectContaining({ mime: "image/png" }), null);
+  expect(box().value).toBe("");
+});
+
+test("unsupported and multiple files never replace text or trigger a send", async () => {
+  const { api } = await mounted();
+  const send = vi.spyOn(api.commands, "sendMessage");
+  fireEvent.drop(box(), { dataTransfer: { files: [new File(["hello"], "file.txt", { type: "text/plain" })] } });
+  await screen.findByText(/Only PNG/);
+  fireEvent.drop(box(), { dataTransfer: { files: [screenshotFile(), screenshotFile()] } });
+  await screen.findByText(/one file at a time/);
+  expect(send).not.toHaveBeenCalled();
+});
+
+test("a document adapter enables review and routes the original file to the adapter", async () => {
+  const send = vi.fn().mockResolvedValue({ status: "ok", data: "doc" });
+  const { actions } = renderWith(<ChannelView channel="host" />, {
+    patch: (api) => ({ ...api, documents: { accept: ["text/plain"], maxBytes: 1024, send } }),
+  });
+  await act(() => actions.loadHistory("host"));
+  const file = new File(["note"], "note.txt", { type: "text/plain" });
+  fireEvent.drop(box(), { dataTransfer: { files: [file] } });
+  const dialog = await screen.findByRole("dialog", { name: "Send file" });
+  const user = userEvent.setup();
+  await user.type(within(dialog).getByLabelText("Add a caption"), "label");
+  await user.click(within(dialog).getByRole("button", { name: "Send" }));
+  expect(send).toHaveBeenCalledWith("host", file, "label", null);
 });

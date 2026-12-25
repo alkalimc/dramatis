@@ -244,3 +244,25 @@ button.ayu-button {
     height: min(var(--settings-h), 100dvh - var(--s-4));
   }
 }
+
+:root[data-chat-size="small"] { --message-size: var(--fs-sm); }
+:root[data-chat-size="large"] { --message-size: var(--fs-lg); }
+.speech, .composer textarea, .review-details textarea, .message-sample { font-size: var(--message-size, 1rem); }
+.message-sample {
+  margin: var(--s-3) var(--gutter);
+  padding: var(--s-3);
+  background: color-mix(in srgb, var(--accent) 12%, var(--panel));
+  border-radius: var(--r-sm);
+}
+.sx-row kbd { font: inherit; white-space: nowrap; color: var(--accent); }
+:root[data-motion="reduce"] *, :root[data-motion="reduce"] *::before, :root[data-motion="reduce"] *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+  scroll-behavior: auto !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
+}
+.ayu-confirm { overflow-wrap: anywhere; }
+.ayu-confirm .row.end { margin-top: var(--s-4); }

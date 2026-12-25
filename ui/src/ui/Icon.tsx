@@ -1,6 +1,6 @@
 import {
   Archive, ArrowLeft, Bell, BellOff, Bookmark, BookOpen, CalendarDays, Camera, Check, CheckCheck,
-  ChevronDown, ChevronRight, ChevronUp, CircleUserRound, Copy, EllipsisVertical, Folder, Forward,
+  ChevronDown, ChevronRight, ChevronUp, CircleUserRound, Copy, EllipsisVertical, FileText, Folder, Forward,
   Gauge, Globe, Image, Info, Keyboard, Languages, LockKeyhole, LogOut, Mail, Menu, MessageCircle,
   MessagesSquare, Moon, PanelRight, Paperclip, Pencil, Pin, Play, Plug, Plus, Reply, RotateCcw,
   Search, SendHorizontal, Server, Settings, Shield, Snowflake, Trash2, UserRound, UsersRound,
@@ -18,10 +18,12 @@ const icons = {
   leave: LogOut, chevronRight: ChevronRight, down: ChevronDown, up: ChevronUp, snow: Snowflake,
   language: Languages, chevron: ChevronDown, calendar: CalendarDays, profile: CircleUserRound,
   reset: RotateCcw, unread: Mail, info: Info, copy: Copy, reply: Reply, network: Wifi, plugin: Plug,
-  keyboard: Keyboard, forward: Forward, play: Play,
+  document: FileText, keyboard: Keyboard, forward: Forward, play: Play,
 } satisfies Record<string, LucideIcon>;
 
 export type IconName = keyof typeof icons;
+
+export const iconNames = () => Object.keys(icons) as IconName[];
 
 export function Icon({ name, size = 22 }: { name: IconName; size?: number }) {
   const Glyph = icons[name];

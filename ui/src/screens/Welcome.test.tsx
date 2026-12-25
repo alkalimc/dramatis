@@ -243,12 +243,12 @@ test("the picker manages saves like the settings page: copy, rename, delete with
   await user.click(within(rename).getByRole("button", { name: "OK" }));
   await screen.findByText("kept", { selector: "strong" });
 
-  const ask = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
   await user.click(within(row("kept")).getByRole("button", { name: "Delete" }));
+  await user.click(within(await screen.findByRole("dialog", { name: "Delete" })).getByRole("button", { name: "Cancel" }));
   expect(screen.getByText("kept", { selector: "strong" })).toBeDefined();
   await user.click(within(row("kept")).getByRole("button", { name: "Delete" }));
+  await user.click(within(await screen.findByRole("dialog", { name: "Delete" })).getByRole("button", { name: "Delete" }));
   await waitFor(() => expect(screen.queryByText("kept", { selector: "strong" })).toBeNull());
-  ask.mockRestore();
 
   await user.click(within(row("default")).getByRole("button", { name: "Export" }));
   const dialog = await screen.findByRole("dialog");

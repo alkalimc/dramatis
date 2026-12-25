@@ -1,3 +1,4 @@
+import { useConfirm } from "../ui/ayu/Confirmation";
 import { Body, Button, Note, Row, Section } from "../ui/ayu";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { settle, type Failure, type SaveCheck, type SaveInfo, type VersionChange, type VersionStamp } from "../api";
@@ -184,6 +185,7 @@ type Ask = { kind: SaveAsk; save: SaveInfo };
  * opened at once, and an imported one too.
  */
 export function SavesPage({ onSwitched = () => window.location.reload(), picker = false, onCount }: { onSwitched?: () => void; picker?: boolean; onCount?: (n: number) => void }) {
+  const confirmAction = useConfirm();
   const t = useT();
   const api = useApi();
   const actions = useActions();
@@ -272,8 +274,8 @@ export function SavesPage({ onSwitched = () => window.location.reload(), picker 
               setName(kind === "copy" ? `${s.name} 2` : kind === "rename" ? s.name : "");
               setFile("");
             }}
-            onDelete={(s) => {
-              if (window.confirm(t("saves.delete.confirm", { name: s.name }))) void run(api.commands.deleteSave(s.name));
+            onDelete={async (s) => {
+              if (await confirmAction(t("saves.delete"), t("saves.delete.confirm", { name: s.name }))) void run(api.commands.deleteSave(s.name));
             }}
           />
         )}

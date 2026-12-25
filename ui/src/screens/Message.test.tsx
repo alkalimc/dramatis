@@ -476,12 +476,11 @@ test("Delete asks first, then removes the message from the chat", async () => {
     { ...base, channel: "dm:oren", id: "o2", text: "A fine one." },
   ]);
   const deleted = vi.spyOn(api.commands, "deleteMessage").mockResolvedValue({ status: "ok", data: null });
-  const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
   for (let i = 0; i < 2; i++) {
     await user.pointer({ keys: "[MouseRight]", target: container.querySelector("#m-o1")! });
     await user.click(await screen.findByRole("menuitem", { name: "Delete" }));
+    await user.click(within(await screen.findByRole("dialog", { name: "Delete" })).getByRole("button", { name: i === 0 ? "Cancel" : "Delete" }));
   }
-  expect(confirm).toHaveBeenCalledTimes(2);
   expect(deleted).toHaveBeenCalledTimes(1);
   expect(deleted).toHaveBeenCalledWith("dm:oren", "o1");
   await waitFor(() => expect(store.getState().messages["dm:oren"].map((m) => m.id)).toEqual(["o2"]));

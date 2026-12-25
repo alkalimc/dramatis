@@ -75,7 +75,10 @@ function SearchPanel({ query }: { query: string }) {
       })
     : [];
   const stand = summary ?? ({ id: channel ?? "", kind: "host", origin: "system", participants: [], topic: null, mode: "enabled", last_at: null, name: null, avatar: null, archived: false, unread: 0 } satisfies ChannelSummary);
-  const close = () => dispatch({ type: "find", query: null });
+  const close = () => {
+    dispatch({ type: "find", query: null });
+    requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>(".composer textarea")?.focus());
+  };
 
   const jump = (mid: string) => {
     if (window.innerWidth <= LIST_FOLDS) {
@@ -90,7 +93,7 @@ function SearchPanel({ query }: { query: string }) {
     <nav className="chat-list search-panel" aria-label={t("channel.find")}>
       <header className="list-head">
         <SearchField label={t("channel.find")} autoFocus value={query} placeholder={t("chatlist.search")}
-          onChange={(e) => dispatch({ type: "find", query: e.target.value })} onKeyDown={(e) => e.key === "Escape" && close()} />
+          onChange={(e) => dispatch({ type: "find", query: e.target.value })} onKeyDown={(e) => { if (!e.nativeEvent.isComposing && e.keyCode !== 229 && e.key === "Escape") { e.preventDefault(); close(); } }} />
       </header>
       <p className="scope-title">{t("search.scope")}</p>
       <div className="scope-row">
@@ -257,6 +260,31 @@ export function ChatList() {
   useEffect(() => {
     for (const id of ids.split("\n")) if (id) void actions.loadHistory(id);
   }, [actions, ids]);
+
+  useEffect(() => {
+    const shortcut = (e: globalThis.KeyboardEvent) => {
+      if (e.defaultPrevented || e.isComposing || e.keyCode === 229 || e.altKey || e.shiftKey || !(e.metaKey || e.ctrlKey)) return;
+      if (document.querySelector('[role="dialog"], [role="menu"], .left-drawer')) return;
+      switch (e.key.toLowerCase()) {
+        case "f":
+          if (!document.querySelector(".channel .composer") || (compact && browsing)) return;
+          if (find === null) dispatch({ type: "find", query: "" });
+          else document.querySelector<HTMLInputElement>(".search-panel input")?.select();
+          break;
+        case "k":
+          dispatch({ type: "listView", view: "chats" });
+          requestAnimationFrame(() => document.getElementById(searchId)?.focus());
+          break;
+        case ",":
+          dispatch({ type: "drawer", drawer: { kind: "system", tab: "root" } });
+          break;
+        default: return;
+      }
+      e.preventDefault();
+    };
+    window.addEventListener("keydown", shortcut);
+    return () => window.removeEventListener("keydown", shortcut);
+  }, [dispatch, searchId, find, compact, browsing]);
 
   const menu = useChatMenu();
   if (find !== null) return <SearchPanel query={find} />;

@@ -1,3 +1,4 @@
+import { ConfirmationProvider } from "../ui/ayu/Confirmation";
 import { render } from "@testing-library/react";
 import type { ReactNode } from "react";
 import type { Api } from "../api";
@@ -30,7 +31,7 @@ export function renderWith(node: ReactNode, opts: { query?: string; store?: Stor
     actions,
     ...render(
       <Provider store={store} api={api} actions={actions}>
-        {node}
+        <ConfirmationProvider>{node}</ConfirmationProvider>
       </Provider>,
     ),
   };

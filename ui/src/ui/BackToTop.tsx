@@ -1,3 +1,4 @@
+import { reducedMotion } from "../lib/appearance";
 import { useEffect, useState, type RefObject } from "react";
 import { useT } from "../i18n";
 import { Icon } from "./Icon";
@@ -22,7 +23,7 @@ export function BackToTop({ scroller }: { scroller: RefObject<HTMLElement | null
   }, [scroller]);
   if (!far) return null;
   return (
-    <button type="button" className="to-top round" aria-label={t("page.top")} title={t("page.top")} onClick={() => scroller.current?.scrollTo?.({ top: 0, behavior: "smooth" })}>
+    <button type="button" className="to-top round" aria-label={t("page.top")} title={t("page.top")} onClick={() => scroller.current?.scrollTo?.({ top: 0, behavior: reducedMotion() ? "instant" : "smooth" })}>
       <Icon name="up" size={24} />
     </button>
   );

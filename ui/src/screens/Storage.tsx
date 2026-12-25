@@ -1,18 +1,14 @@
-import { Note, Row, Section } from "../ui/ayu";
-import { useCallback, useEffect, useId, useMemo, useState } from "react";
+import { useConfirm } from "../ui/ayu/Confirmation";
+import { Button, IconButton, Note, Row, Section } from "../ui/ayu";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { StorageKind, StorageUsage } from "../api";
-import { useT, type T } from "../i18n";
-import { useActions, useApi } from "../store";
-import { LocationForm } from "./Location";
+import { useT } from "../i18n";
+import { useActions, useApi, useDispatch, useStore } from "../store";
+import { Icon } from "../ui/Icon";
 
-/** Kilobytes as a short size, in the corpus's own unit words. */
-export function sizeText(t: T, kb: number): string {
-  if (kb < 1024) return t("storage.kb", { n: kb });
-  if (kb < 1024 * 1024) return t("storage.mb", { n: (kb / 1024).toFixed(1) });
-  return t("storage.gb", { n: (kb / 1024 / 1024).toFixed(1) });
-}
+import { sizeText } from "../lib/size";
 
-const R = 15.9155; // a circle whose circumference is 100, so a dash length is a percent
+const R = 50 / Math.PI; // a circle whose circumference is 100, so a dash length is a percent
 const GAP = 0.6;
 
 /** A ring of the shares, drawn in plain SVG; the legend beside it carries the same numbers in words. */
@@ -23,7 +19,7 @@ function Donut({ parts, label, centre }: { parts: { kind: StorageKind; pct: numb
       <svg viewBox="0 0 42 42" aria-hidden="true">
         <circle className="storage-track" cx="21" cy="21" r={R} />
         {parts.map((p) => {
-          const len = Math.max(p.pct - (parts.length > 1 ? GAP : 0), 0.1);
+          const len = p.pct - (parts.length > 1 ? Math.min(GAP, p.pct / 4) : 0);
           const el = <circle key={p.kind} className={`storage-arc storage-k-${p.kind}`} cx="21" cy="21" r={R} strokeDasharray={`${len} ${100 - len}`} strokeDashoffset={-at} />;
           at += p.pct;
           return el;
@@ -36,98 +32,134 @@ function Donut({ parts, label, centre }: { parts: { kind: StorageKind; pct: numb
   );
 }
 
-/** Advanced, data and storage: where the files are kept, then what they are. */
+/** The overview is read-only apart from explicitly selected, regenerable caches. */
 export function StoragePage() {
-  return (
-    <>
-      <LocationForm />
-      <Usage />
-    </>
-  );
-}
-
-/**
- * What the app keeps on disk by kind, with the caches (which are fetched or made again
- * when needed) clearable. Saves and the corpus are only shown.
- */
-function Usage() {
   const t = useT();
   const api = useApi();
   const actions = useActions();
-  const id = useId();
+  const dispatch = useDispatch();
+  const folder = useStore((s) => s.status?.home_dir);
+  const confirmAction = useConfirm();
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const sequence = useRef(0);
   const [usage, setUsage] = useState<StorageUsage | null>(null);
   const [off, setOff] = useState<Set<StorageKind>>(new Set());
   const [note, setNote] = useState("");
 
   const refresh = useCallback(async () => {
+    const request = ++sequence.current;
+    setBusy(true);
+    setFailed(false);
+    setNote("");
     const u = await actions.attempt(api.commands.storageUsage());
+    if (request !== sequence.current) return;
     if (u) setUsage(u);
+    else setFailed(true);
+    setBusy(false);
   }, [actions, api]);
   useEffect(() => {
     void refresh();
+    return () => { sequence.current++; };
   }, [refresh]);
 
-  const picked = useMemo(() => usage?.categories.filter((c) => c.clearable && !off.has(c.kind)) ?? [], [usage, off]);
+  const picked = useMemo(() => usage?.categories.filter((c) => c.clearable && c.kb > 0 && !off.has(c.kind)) ?? [], [usage, off]);
   const pickedKb = picked.reduce((sum, c) => sum + c.kb, 0);
-
-  if (!usage) return <Section className="storage">{null}</Section>;
+  if (!usage) return (
+    <Section>
+      <Note role="status">{t(failed ? "storage.failed" : "app.loading")}</Note>
+      {failed && <Row kind="button" icon="reset" onClick={refresh} label={t("app.retry")} />}
+    </Section>
+  );
 
   const shown = usage.categories.filter((c) => c.kb > 0);
   const total = Math.max(usage.total_kb, 1);
-  const pct = (kb: number) => Math.round((kb / total) * 100);
+  const cache = usage.categories.filter((c) => c.clearable).reduce((sum, c) => sum + c.kb, 0);
+  const pct = (kb: number) => kb && kb * 100 < total ? "<1%" : `${Math.round(kb * 100 / total)}%`;
   const kinds = (k: StorageKind) => t(`storage.kind.${k}`);
-
   const clear = async () => {
-    if (!window.confirm(t("storage.clear.confirm", { size: sizeText(t, pickedKb) }))) return;
+    if (busy || !pickedKb) return;
+    const accepted = await confirmAction(t("storage.confirmAction"), <>
+      <p>{t("storage.clear.confirm", { size: sizeText(t, pickedKb) })}</p>
+      <ul>{picked.map((c) => <li key={c.kind}>{kinds(c.kind)} · {sizeText(t, c.kb)}</li>)}</ul>
+    </>);
+    if (!accepted) return;
+    setBusy(true);
+    setNote(t("storage.clearing"));
     const next = await actions.attempt(api.commands.clearStorage(picked.map((c) => c.kind)));
-    if (!next) return;
+    setBusy(false);
+    if (!next) return setNote(t("storage.clear.failed"));
+    const remaining = next.categories.filter((c) => picked.some((p) => p.kind === c.kind)).reduce((n, c) => n + c.kb, 0);
     setUsage(next);
-    setNote(t("storage.cleared", { size: sizeText(t, pickedKb) }));
+    setNote(t("storage.cleared", { size: sizeText(t, Math.max(0, pickedKb - remaining)) }));
   };
 
   return (
     <>
-      <Section className="storage" title={t("storage.title")}>
-        <Donut
-          parts={shown.map((c) => ({ kind: c.kind, pct: (c.kb / total) * 100 }))}
-          label={t("storage.chart", { parts: shown.map((c) => `${kinds(c.kind)} ${pct(c.kb)}%`).join(", ") })}
-          centre={sizeText(t, usage.total_kb)}
-        />
-        <ul className="storage-list">
-          {usage.categories.map((c) => (
-            <li key={c.kind} className="storage-row">
-              {c.clearable ? (
-                <input
-                  type="checkbox"
-                  id={`${id}-${c.kind}`}
-                  className={`storage-check storage-k-${c.kind}`}
-                  checked={!off.has(c.kind)}
-                  onChange={(e) =>
-                    setOff((cur) => {
-                      const next = new Set(cur);
-                      if (e.target.checked) next.delete(c.kind);
-                      else next.add(c.kind);
-                      return next;
-                    })
-                  }
-                />
-              ) : (
-                <span className={`storage-swatch storage-k-${c.kind}`} aria-hidden="true" />
-              )}
-              <label htmlFor={c.clearable ? `${id}-${c.kind}` : undefined} className="storage-what">
-                <span className="storage-name">
-                  {kinds(c.kind)} <span className="storage-pct">{pct(c.kb)}%</span>
-                </span>
-                <span className="muted small">
-                  {t(`storage.note.${c.kind}`)} · {t("storage.files", { count: c.files })}
-                </span>
-              </label>
-              <span className="storage-size">{sizeText(t, c.kb)}</span>
-            </li>
-          ))}
-        </ul>
-        <Row kind="button" icon="trash" tone="danger" disabled={pickedKb === 0} label={pickedKb === 0 ? t("storage.nothing") : t("storage.clear", { size: sizeText(t, pickedKb) })} onClick={() => void clear()} />
-        <Note role="status">{note || t("storage.hint")}</Note>
+      <Section className="storage">
+        <div className="storage-overview">
+          <Donut
+            parts={shown.map((c) => ({ kind: c.kind, pct: (c.kb / total) * 100 }))}
+            label={t("storage.chart", { parts: shown.map((c) => `${kinds(c.kind)} ${pct(c.kb)}`).join(", ") || t("storage.empty") })}
+            centre={sizeText(t, usage.total_kb)}
+          />
+          <div>
+            <h3>{t("storage.usage")}</h3>
+            <p>{t("storage.cacheSize", { size: sizeText(t, cache) })}</p>
+          </div>
+          <IconButton icon="reset" label={t("storage.refresh")} disabled={busy} onClick={refresh} />
+        </div>
+        {failed && <Note role="alert">{t("storage.failed")}</Note>}
+        {[true, false].map((clearable) => (
+          <div key={String(clearable)} className="storage-group">
+            <h3 className="sx-title">{t(clearable ? "storage.manage" : "storage.kept")}</h3>
+            <ul className="storage-list">
+              {usage.categories.filter((c) => c.clearable === clearable).map((c) => {
+                const Wrap = clearable ? "label" : "div";
+                return (
+                  <li key={c.kind}>
+                    <Wrap className={`storage-row storage-k-${c.kind}`}>
+                      <span className="storage-swatch" aria-hidden="true" />
+                      <span className="storage-what">
+                        <span className="storage-name">{kinds(c.kind)} <span className="storage-pct">{pct(c.kb)}</span></span>
+                        <span className="muted small">
+                          {t(`storage.note.${c.kind}`)} · {c.files === 1 ? t("storage.file") : t("storage.files", { count: c.files })}
+                        </span>
+                      </span>
+                      <span className="storage-size">{sizeText(t, c.kb)}</span>
+                      {clearable && (
+                        <span className="storage-select">
+                          <input type="checkbox" aria-label={kinds(c.kind)} disabled={busy || !c.kb}
+                            checked={c.kb > 0 && !off.has(c.kind)}
+                            onChange={(e) => {
+                              const next = new Set(off);
+                              if (e.target.checked) next.delete(c.kind);
+                              else next.add(c.kind);
+                              setOff(next);
+                              setNote("");
+                            }} />
+                          <Icon name="check" size={16} />
+                        </span>
+                      )}
+                    </Wrap>
+                  </li>
+                );
+              })}
+            </ul>
+            {clearable && (
+              <div className="cache-actions">
+                <Button wide disabled={busy || !pickedKb} onClick={clear}>
+                  {pickedKb ? t("storage.clear", { size: sizeText(t, pickedKb) }) : t("storage.nothing")}
+                </Button>
+                <p className="muted small" role="status">{note || t("storage.hint")}</p>
+              </div>
+            )}
+          </div>
+        ))}
+      </Section>
+      <Section>
+        <Row icon="folder" label={t("settings.page.location")} hint={folder}
+          onClick={() => dispatch({ type: "drawer", drawer: { kind: "system", tab: "location" } })} />
       </Section>
 
       <Section title={t("storage.saves")}>

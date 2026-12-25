@@ -27,6 +27,13 @@ export async function applyDevView(view: string, store: Store, actions: Actions)
       return d({ type: "profile", mode: "view" });
     case "profile-edit":
       return d({ type: "profile", mode: "edit" });
+    case "favorites":
+      return actions.open("favorites");
+    case "appearance":
+    case "shortcuts":
+      return d({ type: "drawer", drawer: { kind: "system", tab: view } });
+    case "storage":
+      return d({ type: "drawer", drawer: { kind: "system", tab: "storage" } });
     case "system":
       return d({ type: "drawer", drawer: { kind: "system", tab: "root" } });
     case "settings-quiet":

@@ -293,16 +293,16 @@ test("a kept message shows its first author and the time it was first said, and 
   expect(article.querySelector("time")!.textContent).toMatch(/^\d{2}:\d{2}/);
 
   // The menu ends with Delete here, and it asks first.
-  const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
   await user.pointer({ keys: "[MouseRight]", target: article });
   let menu = await screen.findByRole("menu", { name: "Actions for this message" });
   expect(within(menu).getAllByRole("menuitem").map((i) => i.textContent)).toEqual(["Reply", "Copy text", "Forward", "Delete"]);
   await user.click(within(menu).getByRole("menuitem", { name: "Delete" }));
-  expect(confirm).toHaveBeenCalledTimes(1);
+  await user.click(within(await screen.findByRole("dialog", { name: "Delete" })).getByRole("button", { name: "Cancel" }));
   expect(within(log).getByText(/The market closes at dusk/)).toBeDefined();
   await user.pointer({ keys: "[MouseRight]", target: article });
   menu = await screen.findByRole("menu", { name: "Actions for this message" });
   await user.click(within(menu).getByRole("menuitem", { name: "Delete" }));
+  await user.click(within(await screen.findByRole("dialog", { name: "Delete" })).getByRole("button", { name: "Delete" }));
   await waitFor(() => expect(within(log).queryByText(/The market closes at dusk/)).toBeNull());
   expect(within(log).getByText(/Nothing kept yet/)).toBeDefined();
 });
@@ -349,4 +349,18 @@ test("folders filter the list and keep the open conversation", async () => {
   expect(store.getState().channel).toBe(before);
   await user.click(screen.getByRole("button", { name: "Chats" }));
   expect(within(nav).getByText("Host")).toBeDefined();
+});
+
+test("keyboard search scopes to the chat, returns focus, and can switch to global search", async () => {
+  const user = userEvent.setup();
+  renderApp();
+  await user.click(rowsOf(await list())[0]);
+  await screen.findByRole("heading", { name: "Favorites" });
+  await user.keyboard("{Meta>}f{/Meta}");
+  const field = await screen.findByRole("searchbox", { name: "Search in this chat" });
+  expect(document.activeElement).toBe(field);
+  await user.keyboard("{Escape}");
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("textbox", { name: "Message" })));
+  await user.keyboard("{Control>}f{/Control}{Control>}k{/Control}");
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("searchbox", { name: "Search" })));
 });

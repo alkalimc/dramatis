@@ -23,7 +23,15 @@ type PayloadOf<E> = E extends { listen(cb: (event: { payload: infer P }) => void
 /** One entry per generated event, so a new event fails to compile until it is handled. */
 export type Events = { [K in keyof typeof gen.events]: EventSource<PayloadOf<(typeof gen.events)[K]>> };
 
+/** Optional transport for original documents. Absent until storage and delivery are supported. */
+export interface DocumentTransport {
+  accept: readonly string[];
+  maxBytes: number;
+  send(channel: gen.ChannelId, file: File, caption: string, replyTo: gen.MessageId | null): Result<gen.MessageId>;
+}
+
 export interface Api {
+  documents?: DocumentTransport;
   commands: Commands;
   events: Events;
   /** Turn a `MediaFile.path` into something an `<img>` or `<audio>` can load. */

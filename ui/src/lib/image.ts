@@ -3,7 +3,7 @@ import type { ImagePart } from "../api";
 export function readImage(file: Blob): Promise<ImagePart> {
   return new Promise((resolve, reject) => {
     const r = new FileReader();
-    r.onerror = () => reject(r.error);
+    r.onabort = r.onerror = () => reject(r.error);
     r.onload = () => {
       const url = String(r.result);
       resolve({ mime: file.type, data_base64: url.slice(url.indexOf(",") + 1) });
@@ -31,12 +31,4 @@ export async function readAvatar(file: Blob): Promise<ImagePart> {
   } catch {
     return readImage(file);
   }
-}
-
-/** The first image on the clipboard, if any. */
-export function pastedImage(data: DataTransfer | null): File | null {
-  for (const item of Array.from(data?.items ?? [])) {
-    if (item.kind === "file" && item.type.startsWith("image/")) return item.getAsFile();
-  }
-  return null;
 }

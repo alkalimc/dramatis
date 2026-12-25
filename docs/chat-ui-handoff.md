@@ -47,3 +47,30 @@
 控件布局见 [ayu.css](../ui/src/styles/ayu.css)。新增设置页时优先组合现有 Row 和 Field；需要新的交互类型时，在控件层处理键盘、焦点和禁用态，再供页面使用。修改设计变量后运行 `cd ui && pnpm exec tsc --noEmit && pnpm exec vitest run`。重点检查 [控件行为](../ui/src/ui/ayu/controls.test.tsx)、[布局约束](../ui/src/styles/shell.test.ts) 和 [颜色对比](../ui/src/styles/contrast.test.ts)。
 
 可分别打开 [设置](http://127.0.0.1:5173/?view=system&theme=dark)、[免打扰](http://127.0.0.1:5173/?view=settings-quiet&theme=dark)、[浅色联系人](http://127.0.0.1:5173/?view=contacts&theme=light)、[个人资料编辑](http://127.0.0.1:5173/?view=profile-edit&theme=dark) 和 [群资料](http://127.0.0.1:5173/?view=group&theme=dark)。这些入口仅在开发模式模拟数据下生效。
+
+## 存储、操作与附件交接
+
+[前端独立运行与控件目录](../ui/README.md)列出了可直接访问的演示页面。以下行为以本地存档为基础。
+
+| AyuGram 中观察到的操作 | Dramatis 处理 | 仍需后端支持 |
+| --- | --- | --- |
+| 高级设置里分别管理网络、目录与缓存 | Advanced 下保留 Network 和 Data and storage，存储页里再进入 Storage folder。返回后保留勾选和滚动位置 | 现有命令足够。缓存上限沿用配置，界面只读 |
+| 聊天字号、快捷键与动效 | Chat settings 下提供外观、夜间模式、输入、快捷键及通知。字号和减少动效写入本机 ui.appearance | 无 |
+| 会话搜索、返回和确认 | Cmd 或 Ctrl 配合 F 查当前会话、K 查全部、逗号打开设置。Esc 先关最上层确认框、搜索或子页。确认框默认不聚焦危险操作 | 会话搜索目前限已加载历史，详见前面的分页建议 |
+| 收藏夹选图和文件预览 | 图片支持说明、替换、取消、重试。选择和拖放先预览，粘贴图片显示可展开缩略图。取消保留文字 | 普通文件及按原文件发送需要 DocumentTransport |
+| 自动下载、云端导出、通话及频道规则 | 当前数据保存在本地，没有对应的远程传输或通话模型，未加入空菜单 | 若引入远端媒体，先区分按需下载、本地缓存与永不自动清理的用户文件 |
+
+### 现有命令
+
+- `storageUsage()` 返回的 `total_kb` 是图表分母。只有 `clearable && kb > 0` 的类别可选，`clearStorage(kinds)` 必须重新检查白名单，返回清理后的用量。界面用勾选项清理前后的 KB 差显示释放量。失败保留原数据，可重试。目录变更继续使用 `homeLocation`、`chooseHomeFolder` 和 `setHomeLocation`，确认后才提交。
+- `sendMessage(channel, text, image, replyTo)` 接收一张不超过 8 MiB 的 PNG、JPEG、GIF 或 WebP。前端检查文件头和字节数，后端仍需独立校验。文件内容只在当前会话的编辑器里暂存，切换会话后需重新选图。读取失败或发送失败不应清掉文字。浏览器演示不接入真实收藏夹。
+
+### 普通文件适配
+
+[DocumentTransport](../ui/src/api/index.ts) 是可选的前端接口。由宿主声明 `accept` 的精确 MIME 列表、`maxBytes` 和异步 `send(channel, file, caption, replyTo)`。成功返回消息 ID，通过现有消息事件更新列表，失败返回 ApiError。未提供适配器时仅开放图片。图片 MIME 在列表内且大小满足约束时才显示按文件发送选项。
+
+生产接入还需扩展消息附件类型，区分图片和文档，文档含不透明文件标识、显示名、类型和字节数。实现受权限约束的读取与另存，禁止以显示名拼接路径。同步历史、引用、转发、收藏、删除和磁盘用量。大文件建议流式传输及取消，增加进度事件后再显示进度条。当前未实现文档收取、批量相册、图片编辑或断点续传。修改 Rust 契约后执行 `cd engine && cargo test -p dramatis --test bindings`，再更新模拟实现和测试。
+
+### 验收边界
+
+本机 AyuGram 收藏夹仅用测试 PNG 和 TXT 查看发送前行为并取消。浏览器模拟收藏夹实测选图、说明、发送和焦点恢复。拖入、拖离、粘贴、拒绝多文件和失败重试由 DOM 事件测试覆盖。桌面壳设置 `dragDropEnabled: false`，将文件拖放交给 HTML5 处理。仍需在 macOS Finder 和 Windows Explorer 上分别检查真实拖动、原生选择器取消和输入法候选状态。没有在真实存档执行清理或迁移。

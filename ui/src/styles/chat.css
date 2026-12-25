@@ -1,5 +1,6 @@
 /* The conversation: header, log, bubbles, composer. */
 .channel {
+  position: relative;
   flex: 1;
   display: flex;
   flex-direction: column;
@@ -594,7 +595,7 @@ button.source-line:hover:not(:disabled) {
   border-radius: var(--r-sm);
   border: 1px solid var(--line);
 }
-.chip-attached button {
+.chip-attached button.round {
   position: absolute;
   top: calc(var(--s-1) * -1);
   right: calc(var(--s-1) * -1);
@@ -901,3 +902,24 @@ button.pinned-first {
   .channel-header { padding-inline: var(--s-2); gap: 0; }
   .log { padding-inline: var(--s-3); }
 }
+
+.file-drop {
+  position: absolute;
+  inset: var(--s-2);
+  z-index: 10;
+  pointer-events: none;
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  text-align: center;
+  gap: var(--s-2);
+  padding: var(--gutter);
+  border: 2px dashed var(--accent);
+  border-radius: var(--r-sm);
+  background: color-mix(in srgb, var(--panel) 94%, transparent);
+}
+.file-drop svg, .attachment-review > svg { color: var(--accent); margin: auto; }
+.review-picture { display: block; width: 100%; height: auto; max-height: 38dvh; object-fit: contain; }
+.review-details { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s-3); padding: var(--gutter); }
+.review-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.review-details textarea { width: 100%; resize: vertical; }

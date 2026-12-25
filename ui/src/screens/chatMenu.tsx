@@ -1,3 +1,4 @@
+import { useConfirm } from "../ui/ayu/Confirmation";
 import { useCallback, useState } from "react";
 import type { ChannelSummary } from "../api";
 import { useT } from "../i18n";
@@ -11,6 +12,7 @@ import { Menu, type MenuItem } from "../ui/Menu";
  * command, and taking everything back is stronger than that.
  */
 export function useChatMenu() {
+  const confirmAction = useConfirm();
   const t = useT();
   const api = useApi();
   const actions = useActions();
@@ -36,7 +38,7 @@ export function useChatMenu() {
           danger: true,
           separated: true,
           onSelect: async () => {
-            if (!window.confirm(t("channel.delete.confirm"))) return;
+            if (!await confirmAction(t("channel.delete"), t("channel.delete.confirm"))) return;
             if ((await actions.attempt(api.commands.deleteGroup(c.id))) === undefined) return;
             await actions.refreshChannels();
             await actions.open(null);
@@ -45,7 +47,7 @@ export function useChatMenu() {
       }
       return out;
     },
-    [t, api, actions, pinned, unread],
+    [t, api, actions, pinned, unread, confirmAction],
   );
 
   const close = useCallback(() => setOpen(null), []);

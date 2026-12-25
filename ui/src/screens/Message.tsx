@@ -1,3 +1,4 @@
+import { useConfirm } from "../ui/ayu/Confirmation";
 import { Button } from "../ui/ayu";
 import { memo, useCallback, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
@@ -252,6 +253,7 @@ const BubbleMessage = memo(function BubbleMessage({
   first?: boolean;
   last?: boolean;
 }) {
+  const confirmAction = useConfirm();
   const t = useT();
   const api = useApi();
   const { attempt, resend, resendNow, deleteSaved, deleteMessage, regenerate } = useActions();
@@ -312,12 +314,12 @@ const BubbleMessage = memo(function BubbleMessage({
     document.querySelector<HTMLTextAreaElement>(".composer textarea")?.focus();
   };
   const forward = () => dispatch({ type: "forwarding", message });
-  const remove = () => {
-    if (!window.confirm(t("message.delete.confirm"))) return;
+  const remove = async () => {
+    if (!await confirmAction(t("message.delete"), t("message.delete.confirm"))) return;
     void deleteSaved(message.channel, message.id);
   };
-  const removeHere = () => {
-    if (!window.confirm(t("message.delete.chat.confirm"))) return;
+  const removeHere = async () => {
+    if (!await confirmAction(t("message.delete"), t("message.delete.chat.confirm"))) return;
     void deleteMessage(message.channel, message.id);
   };
   // The one home for what can be done to a message, in this order. Each has a key too, on the focused message.
@@ -336,8 +338,8 @@ const BubbleMessage = memo(function BubbleMessage({
       out.push({
         label: t("message.resend"),
         icon: "reset",
-        onSelect: () => {
-          if (after > 0 && !window.confirm(t("message.resend.confirm", { count: after }))) return;
+        onSelect: async () => {
+          if (after > 0 && !await confirmAction(t("message.resend"), t("message.resend.confirm", { count: after }))) return;
           void (now ? resendNow(message.channel, message.id) : resend(message.channel, message.id));
         },
       });

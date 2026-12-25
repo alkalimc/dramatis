@@ -1,10 +1,12 @@
 import { Button, IconButton } from "../ui/ayu";
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import type { ChannelId, ChannelSummary, ImagePart, Message, PersonRef } from "../api";
+import type { ChannelId, ChannelSummary, Message, PersonRef } from "../api";
 import { useT, useUserName } from "../i18n";
 import { channelTitle } from "../lib/chats";
 import { authorName, dayKey, dayLabel, sameAuthor, typingText } from "../lib/format";
-import { pastedImage, readImage } from "../lib/image";
+import { createPortal } from "react-dom";
+import { IMAGE_ACCEPT, transferredFiles } from "../lib/attachment";
+import { AttachmentReview, useAttachment } from "./Attachment";
 import { insertNewline, isMac, isNewlineKey, isSendKey } from "../lib/keys";
 import { filterMembers, insertMention, mentionAt } from "../lib/mention";
 import { isBlank, speechOnly } from "../lib/scene";
@@ -228,11 +230,28 @@ export function Composer({ channel }: { channel: ChannelId }) {
   const id = useId();
   const saved = useStore((s) => s.drafts[channel] ?? "");
   const [text, setText] = useState(saved);
-  const [image, setImage] = useState<ImagePart | null>(null);
+  const [originalFile, setOriginalFile] = useState<File | null>(null);
+  const [failed, setFailed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [tray, setTray] = useState(false);
   const file = useRef<HTMLInputElement>(null);
   const box = useRef<HTMLTextAreaElement>(null);
+  const form = useRef<HTMLFormElement>(null);
+  const pending = useAttachment(form, box, busy);
+  const item = pending.attachment;
+  const image = item?.kind === "picture" ? item.image : null;
+  const original = !!item && item.file === originalFile;
+  const error = pending.error ? t(`attach.${pending.error}`) : failed ? t("attach.failed") : "";
+  useEffect(() => {
+    setOriginalFile(null);
+    setFailed(false);
+  }, [item]);
+  useEffect(() => {
+    const input = file.current;
+    const cancel = () => { if (!pending.review) box.current?.focus(); };
+    input?.addEventListener("cancel", cancel);
+    return () => input?.removeEventListener("cancel", cancel);
+  }, [pending.review]);
   const restore = useStore((s) => (s.restore?.channel === channel ? s.restore : null));
   const kind = useStore((s) => s.channels.find((c) => c.id === channel)?.kind);
   const members = useStore((s) => (s.channels.find((c) => c.id === channel)?.kind === "group" ? s.channels.find((c) => c.id === channel)?.participants : undefined));
@@ -296,192 +315,222 @@ export function Composer({ channel }: { channel: ChannelId }) {
   };
 
   const send = async () => {
-    if (busy || (!text.trim() && !image)) return;
+    if (busy || pending.reading || (!text.trim() && !item)) return;
     setBusy(true);
     // Replies arrive as events; until the first one, say so. Set before the call so an
     // early event cannot be overtaken, and undone if the send itself fails. A note in
     // the favorites is answered by no one.
     if (!note) dispatch({ type: "awaiting", channel, on: true });
-    const ok = await actions.attempt(api.commands.sendMessage(channel, text.trim(), image, replyTo?.id ?? null));
+    setFailed(false);
+    const reply = replyTo?.id ?? null;
+    const ok = await actions.attempt(item && api.documents && (item.kind === "document" || original)
+      ? api.documents.send(channel, item.file, text.trim(), reply)
+      : api.commands.sendMessage(channel, text.trim(), image, reply));
     setBusy(false);
+    if (ok === undefined && item) setFailed(true);
     if (ok === undefined) return note ? undefined : dispatch({ type: "awaiting", channel, on: false });
     setText("");
-    setImage(null);
+    pending.reset();
     if (replyTo) dispatch({ type: "reply", channel, message: null });
   };
 
   const replyName = replyTo ? authorName(replyTo.author, t, names, user) : "";
 
   return (
-    <form
-      className="composer"
-      onSubmit={(e) => {
-        e.preventDefault();
-        void send();
-      }}
-    >
-      {replyTo && (
-        <div className="reply-bar" role="group" aria-label={t("composer.reply", { name: replyName })}>
-          <Icon name="reply" size={20} />
-          <div className={`reply-quote hue-${hueOf(replyTo.author)}`}>
-            <span className="quote-name">{replyName}</span>
-            <span className="quote-text">{snippetOf(replyTo, marker, t("message.quote.picture"))}</span>
-          </div>
-          <button type="button" className="round small" aria-label={t("composer.reply.cancel")} title={t("composer.reply.cancel")} onClick={() => dispatch({ type: "reply", channel, message: null })}>
-            <Icon name="close" size={16} />
-          </button>
-        </div>
-      )}
-      {image && (
-        <div className="attached chip-attached">
-          <img src={`data:${image.mime};base64,${image.data_base64}`} alt={t("composer.image.preview")} />
-          <button type="button" className="round small" aria-label={t("composer.image.remove")} title={t("composer.image.remove")} onClick={() => setImage(null)}>
-            <Icon name="close" size={16} />
-          </button>
-        </div>
-      )}
-      <div className="composer-row">
-        <input
-          ref={file}
-          type="file"
-          accept="image/png,image/jpeg,image/webp,image/gif"
-          className="sr-only"
-          tabIndex={-1}
-          aria-hidden="true"
-          onChange={async (e) => {
-            const f = e.target.files?.[0];
-            if (f) setImage(await readImage(f));
-            e.target.value = "";
-          }}
-        />
-        {/* The paperclip opens the picker at once; hovering or focusing it lists the kinds that work. */}
-        <div
-          className="attach"
-          onMouseEnter={() => setTray(true)}
-          onMouseLeave={() => setTray(false)}
-          onFocus={() => setTray(true)}
-          onBlur={(e) => {
-            if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setTray(false);
-          }}
-          onKeyDown={(e) => {
-            if (e.key === "Escape" && tray) {
-              e.stopPropagation();
-              setTray(false);
-            }
-          }}
-        >
-          <button
-            type="button"
-            className="round"
-            aria-label={t("composer.attach")}
-            title={t("composer.attach")}
-            onClick={() => {
-              setTray(false);
-              file.current?.click();
-            }}
-          >
-            <Icon name="attach" />
-          </button>
-          {tray && (
-            <div className="attach-tray">
-              <div className="menu-pop" role="menu" aria-label={t("composer.attach")}>
-                <Button
-                  role="menuitem"
-                  onClick={() => {
-                    setTray(false);
-                    file.current?.click();
-                  }}
-                >
-                  <Icon name="image" size={20} />
-                  <span>{t("composer.image")}</span>
-                </Button>
-              </div>
+    <>
+      {pending.dragging && <div className="file-drop" role="status">
+        <Icon name="attach" size={44} />
+        <strong>{t(api.documents ? "attach.drop.files" : "attach.drop")}</strong>
+        <span>{t("attach.drop.hint")}</span>
+        {!api.documents && <small>{t("attach.pictureHint")}</small>}
+      </div>}
+      {pending.review && item && createPortal(
+        <AttachmentReview item={item} caption={text} onCaption={setText} onCancel={pending.reset}
+          onReplace={() => file.current?.click()} onSend={() => void send()} busy={busy || pending.reading}
+          sendKey={sendKey} error={error} original={original} onOriginal={(on) => setOriginalFile(on ? item.file : null)} />, document.body)}
+      <form ref={form}
+        className="composer"
+        onSubmit={(e) => {
+          e.preventDefault();
+          void send();
+        }}
+      >
+        {replyTo && (
+          <div className="reply-bar" role="group" aria-label={t("composer.reply", { name: replyName })}>
+            <Icon name="reply" size={20} />
+            <div className={`reply-quote hue-${hueOf(replyTo.author)}`}>
+              <span className="quote-name">{replyName}</span>
+              <span className="quote-text">{snippetOf(replyTo, marker, t("message.quote.picture"))}</span>
             </div>
-          )}
-        </div>
-        <label htmlFor={id} className="sr-only">
-          {t("composer.label")}
-        </label>
-        <div className="composer-field">
-          {listing && (
-            <ul className="mention-pop" role="listbox" aria-label={t("composer.mention")}>
-              {options.map((m, i) => (
-                <li key={m.id} id={`${id}-m${i}`} role="option" aria-selected={i === chosen} className={i === chosen ? "on" : undefined}>
-                  <PersonRow entry={personEntry(m)} size="s" tabIndex={-1} keepFocus onPick={() => take(m)} />
-                </li>
-              ))}
-            </ul>
-          )}
-          <textarea
-            ref={box}
-            id={id}
-            rows={1}
-            aria-describedby={`${id}-hint`}
-            aria-keyshortcuts={sendKey === "enter" ? "Enter" : isMac() ? "Meta+Enter" : "Control+Enter"}
-            aria-autocomplete={members ? "list" : undefined}
-            aria-activedescendant={listing ? `${id}-m${chosen}` : undefined}
-            value={text}
-            placeholder={t(note ? "composer.note" : "composer.placeholder")}
+            <button type="button" className="round small" aria-label={t("composer.reply.cancel")} title={t("composer.reply.cancel")} onClick={() => dispatch({ type: "reply", channel, message: null })}>
+              <Icon name="close" size={16} />
+            </button>
+          </div>
+        )}
+        {pending.reading && !pending.review && <span role="status">{t("attach.reading")}</span>}
+        {error && !pending.review && <div role="alert" className="row danger">{error}
+          <button type="button" className="round small" aria-label={t("group.cancel")} onClick={() => { pending.setError(null); setFailed(false); }}><Icon name="close" size={16} /></button>
+        </div>}
+        {image && !pending.review && (
+          <div className="attached chip-attached">
+            <button type="button" disabled={busy} aria-label={t("attach.review")} onClick={() => pending.setReview(true)}>
+              <img src={`data:${image.mime};base64,${image.data_base64}`} alt={t("composer.image.preview")} />
+            </button>
+            <button type="button" className="round small" aria-label={t("composer.image.remove")} title={t("composer.image.remove")} disabled={busy} onClick={pending.reset}>
+              <Icon name="close" size={16} />
+            </button>
+          </div>
+        )}
+        <div className="composer-row">
+          <input
+            ref={file}
+            type="file"
+            accept={[IMAGE_ACCEPT, ...(api.documents?.accept ?? [])].join(",")} disabled={busy}
+            className="sr-only"
+            tabIndex={-1}
+            aria-hidden="true"
             onChange={(e) => {
-              setText(e.target.value);
-              setCaret(e.target.selectionStart);
-              setPick(0);
-              setDismissed(null);
-            }}
-            onSelect={(e) => setCaret(e.currentTarget.selectionStart)}
-            onPaste={(e) => {
-              // A picture on the clipboard becomes the attachment; plain text pastes as usual.
-              const f = pastedImage(e.clipboardData);
-              if (!f) return;
-              e.preventDefault();
-              void readImage(f).then(setImage, () => undefined);
-            }}
-            onKeyDown={(e) => {
-              // A bare Enter that sends still picks from the mention list when it is open.
-              if (isSendKey(e, sendKey) && !(listing && sendKey === "enter")) {
-                e.preventDefault();
-                void send();
-                return;
-              }
-              if (isNewlineKey(e, sendKey)) {
-                e.preventDefault();
-                insertNewline(e.currentTarget, (value, at) => {
-                  after.current = at;
-                  setText(value);
-                });
-                return;
-              }
-              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-              if (listing) {
-                if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-                  e.preventDefault();
-                  setPick((chosen + (e.key === "ArrowDown" ? 1 : options.length - 1)) % options.length);
-                } else if ((e.key === "Enter" || e.key === "Tab") && !e.shiftKey) {
-                  e.preventDefault();
-                  take(options[chosen]);
-                } else if (e.key === "Escape") {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  setDismissed(typed?.start ?? null);
-                }
-                return;
-              }
-              // Escape drops the reply being written.
-              if (e.key === "Escape" && replyTo) {
-                e.stopPropagation();
-                dispatch({ type: "reply", channel, message: null });
-              }
+              const files = Array.from(e.currentTarget.files ?? []);
+              e.currentTarget.value = "";
+              void pending.stage(files);
             }}
           />
+          {/* The paperclip opens the picker at once; hovering or focusing it lists the kinds that work. */}
+          <div
+            className="attach"
+            onMouseEnter={() => setTray(true)}
+            onMouseLeave={() => setTray(false)}
+            onFocus={() => setTray(true)}
+            onBlur={(e) => {
+              if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setTray(false);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Escape" && tray) {
+                e.stopPropagation();
+                setTray(false);
+              }
+            }}
+          >
+            <button
+              type="button"
+              className="round"
+              disabled={busy}
+              aria-label={t("composer.attach")}
+              title={t("composer.attach")}
+              onClick={() => {
+                setTray(false);
+                file.current?.click();
+              }}
+            >
+              <Icon name="attach" />
+            </button>
+            {tray && (
+              <div className="attach-tray">
+                <div className="menu-pop" role="menu" aria-label={t("composer.attach")}>
+                  <Button
+                    role="menuitem"
+                    onClick={() => {
+                      setTray(false);
+                      file.current?.click();
+                    }}
+                  >
+                    <Icon name="image" size={20} />
+                    <span>{t(api.documents ? "attach.pick" : "composer.image")}</span>
+                  </Button>
+                </div>
+              </div>
+            )}
+          </div>
+          <label htmlFor={id} className="sr-only">
+            {t("composer.label")}
+          </label>
+          <div className="composer-field">
+            {listing && (
+              <ul className="mention-pop" role="listbox" aria-label={t("composer.mention")}>
+                {options.map((m, i) => (
+                  <li key={m.id} id={`${id}-m${i}`} role="option" aria-selected={i === chosen} className={i === chosen ? "on" : undefined}>
+                    <PersonRow entry={personEntry(m)} size="s" tabIndex={-1} keepFocus onPick={() => take(m)} />
+                  </li>
+                ))}
+              </ul>
+            )}
+            <textarea
+              ref={box}
+              id={id}
+              rows={1}
+              aria-describedby={`${id}-hint`}
+              aria-keyshortcuts={sendKey === "enter" ? "Enter" : isMac() ? "Meta+Enter" : "Control+Enter"}
+              aria-autocomplete={members ? "list" : undefined}
+              aria-activedescendant={listing ? `${id}-m${chosen}` : undefined}
+              value={text}
+              placeholder={t(note ? "composer.note" : "composer.placeholder")}
+              onChange={(e) => {
+                setText(e.target.value);
+                setCaret(e.target.selectionStart);
+                setPick(0);
+                setDismissed(null);
+              }}
+              onSelect={(e) => setCaret(e.currentTarget.selectionStart)}
+              readOnly={busy}
+              onPaste={(e) => {
+                // A picture on the clipboard becomes the attachment; plain text pastes as usual.
+                const files = transferredFiles(e.clipboardData);
+                if (!files.length) return;
+                e.preventDefault();
+                void pending.stage(files, false);
+              }}
+              onKeyDown={(e) => {
+                // A bare Enter that sends still picks from the mention list when it is open.
+                if (isSendKey(e, sendKey) && !(listing && sendKey === "enter")) {
+                  e.preventDefault();
+                  void send();
+                  return;
+                }
+                if (isNewlineKey(e, sendKey)) {
+                  e.preventDefault();
+                  insertNewline(e.currentTarget, (value, at) => {
+                    after.current = at;
+                    setText(value);
+                  });
+                  return;
+                }
+                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                if (e.key === "Escape" && !listing && item && !busy) {
+                  e.stopPropagation();
+                  pending.reset();
+                  return;
+                }
+                if (listing) {
+                  if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+                    e.preventDefault();
+                    setPick((chosen + (e.key === "ArrowDown" ? 1 : options.length - 1)) % options.length);
+                  } else if ((e.key === "Enter" || e.key === "Tab") && !e.shiftKey) {
+                    e.preventDefault();
+                    take(options[chosen]);
+                  } else if (e.key === "Escape") {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setDismissed(typed?.start ?? null);
+                  }
+                  return;
+                }
+                // Escape drops the reply being written.
+                if (e.key === "Escape" && replyTo) {
+                  e.stopPropagation();
+                  dispatch({ type: "reply", channel, message: null });
+                }
+              }}
+            />
+          </div>
+          <button type="submit" className="round send" aria-label={t("composer.send")} title={t("composer.send")} disabled={busy || pending.reading || (!text.trim() && !item)} aria-busy={busy}>
+            <Icon name="send" />
+          </button>
         </div>
-        <button type="submit" className="round send" aria-label={t("composer.send")} title={t("composer.send")} disabled={busy || (!text.trim() && !image)} aria-busy={busy}>
-          <Icon name="send" />
-        </button>
-      </div>
-      <p id={`${id}-hint`} className="sr-only">
-        {t(`composer.hint.${sendKey === "enter" ? "enter." : ""}${isMac() ? "mac" : "other"}` as const)}
-      </p>
-    </form>
+        <p id={`${id}-hint`} className="sr-only">
+          {t(`composer.hint.${sendKey === "enter" ? "enter." : ""}${isMac() ? "mac" : "other"}` as const)}
+        </p>
+      </form>
+    </>
   );
 }
 

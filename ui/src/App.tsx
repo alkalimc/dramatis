@@ -1,4 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { ConfirmationProvider } from "./ui/ayu/Confirmation";
+import { AppearanceContext, useAppearance } from "./lib/appearance";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { api as defaultApi, type Api } from "./api";
 import { useT } from "./i18n";
 import { createActions, createStore, Provider, subscribe, useActions, useDispatch, useStore, type Drawer, type Page, type Store } from "./store";
@@ -28,6 +30,8 @@ import { AvatarStep, CorpusSetup, SavePicker, UpdateStep } from "./screens/Welco
 import { ConnectStep } from "./screens/Connect";
 import { needsSetup } from "./screens/EndpointEditor";
 
+const Gallery = import.meta.env.DEV ? lazy(() => import("./Gallery")) : null;
+
 /** Wire a store and actions to an api, subscribe to its events, and render the app. */
 export function App({ api = defaultApi, store: given }: { api?: Api; store?: Store }) {
   const store = useMemo(() => given ?? createStore(), [given]);
@@ -51,7 +55,9 @@ export function App({ api = defaultApi, store: given }: { api?: Api; store?: Sto
 
   return (
     <Provider store={store} api={api} actions={actions}>
-      <Guarded />
+      <ConfirmationProvider><Guarded /></ConfirmationProvider>
+      {Gallery && api.mock && new URLSearchParams(location.search).get("view") === "controls" &&
+        <Suspense fallback={null}><Gallery /></Suspense>}
     </Provider>
   );
 }
@@ -67,6 +73,11 @@ function Guarded() {
 }
 
 function Shell() {
+  const appearance = useAppearance();
+  return <AppearanceContext.Provider value={appearance}><Workspace /></AppearanceContext.Provider>;
+}
+
+function Workspace() {
   const dispatch = useDispatch();
   const listOnly = useStore((s) => s.singlePane && (s.browsing || s.find !== null));
   useEffect(() => {

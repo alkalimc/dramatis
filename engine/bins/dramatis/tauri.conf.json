@@ -13,6 +13,7 @@
         "title": "dramatis",
         "width": 1100,
         "height": 760,
+        "dragDropEnabled": false,
         "minWidth": 420,
         "minHeight": 480
       }

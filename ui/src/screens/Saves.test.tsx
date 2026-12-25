@@ -136,13 +136,12 @@ test("new, copy and rename go through the engine's naming rules", async () => {
 
 test("delete asks first", async () => {
   const { user } = await open();
-  const ask = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
   await user.click(within(row("second try")).getByRole("button", { name: "Delete" }));
-  expect(ask).toHaveBeenCalledOnce();
+  await user.click(within(await screen.findByRole("dialog", { name: "Delete" })).getByRole("button", { name: "Cancel" }));
   expect(screen.getByText("second try")).toBeDefined();
   await user.click(within(row("second try")).getByRole("button", { name: "Delete" }));
+  await user.click(within(await screen.findByRole("dialog", { name: "Delete" })).getByRole("button", { name: "Delete" }));
   await waitFor(() => expect(screen.queryByText("second try")).toBeNull());
-  ask.mockRestore();
 });
 
 test("export names the file; import adds a save", async () => {

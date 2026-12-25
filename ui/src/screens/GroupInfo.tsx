@@ -1,3 +1,4 @@
+import { useConfirm } from "../ui/ayu/Confirmation";
 import { Button } from "../ui/ayu";
 import { useId, useState } from "react";
 import type { PersonRef } from "../api";
@@ -15,6 +16,7 @@ import { PictureButtons } from "./Profile";
 
 /** The right-hand panel of a group: picture, name, mode, what it is about, who is in it. */
 export function GroupInfo({ id }: { id: string }) {
+  const confirmAction = useConfirm();
   const t = useT();
   const api = useApi();
   const actions = useActions();
@@ -52,7 +54,7 @@ export function GroupInfo({ id }: { id: string }) {
     await actions.refreshChannels();
   };
   const takeOut = async (p: PersonRef) => {
-    if (!window.confirm(t("group.members.remove.confirm", { name: p.name }))) return;
+    if (!await confirmAction(t("group.members.remove", { name: p.name }), t("group.members.remove.confirm", { name: p.name }))) return;
     if ((await actions.attempt(api.commands.removeMember(id, p.id))) === undefined) return;
     await actions.refreshChannels();
   };

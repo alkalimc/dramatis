@@ -54,7 +54,7 @@ export type ProfileMode = "view" | "edit";
  * "advanced" list sub-pages of their own (night mode, typing and sending, quiet hours;
  * data and storage, network). `screens/Settings.tsx` holds the tree.
  */
-export type SystemPage = "root" | "chats" | "night" | "input" | "quiet" | "endpoints" | "quota" | "saves" | "privacy" | "plugins" | "advanced" | "storage" | "network" | "language" | "about";
+export type SystemPage = "root" | "appearance" | "shortcuts" | "chats" | "night" | "input" | "quiet" | "endpoints" | "quota" | "saves" | "privacy" | "plugins" | "advanced" | "storage" | "location" | "network" | "language" | "about";
 
 export type Theme = "system" | "light" | "dark";
 

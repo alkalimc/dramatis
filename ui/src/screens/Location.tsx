@@ -1,3 +1,4 @@
+import { useConfirm } from "../ui/ayu/Confirmation";
 import { Body, Button, Choices, Note, Row, Section } from "../ui/ayu";
 import { useEffect, useId, useState } from "react";
 import { settle, type Failure, type HomeData, type HomeLocation } from "../api";
@@ -12,9 +13,12 @@ import { InlineError } from "../ui/ErrorBar";
  * cards share it.
  */
 export function LocationForm({ compact = false }: { compact?: boolean }) {
+  const confirmAction = useConfirm();
   const t = useT();
   const api = useApi();
   const id = useId();
+  const [loadError, setLoadError] = useState<Failure | null>(null);
+  const [attempt, setAttempt] = useState(0);
   const [where, setWhere] = useState<HomeLocation | null>(null);
   const [path, setPath] = useState("");
   const [data, setData] = useState<HomeData>("copy");
@@ -26,12 +30,16 @@ export function LocationForm({ compact = false }: { compact?: boolean }) {
   useEffect(() => {
     let live = true;
     void settle(api.commands.homeLocation()).then((r) => {
-      if (live && r.ok) setWhere(r.data);
+      if (!live) return;
+      if (r.ok) setWhere(r.data);
+      else setLoadError(r.error);
     });
     return () => {
       live = false;
     };
-  }, [api]);
+  }, [api, attempt]);
+
+  if (loadError) return <Body><InlineError error={loadError} onRetry={() => { setLoadError(null); setAttempt(attempt + 1); }} /></Body>;
 
   if (!where) return <p className="muted" role="status">{t("app.loading")}</p>;
 
@@ -43,7 +51,7 @@ export function LocationForm({ compact = false }: { compact?: boolean }) {
   };
 
   const move = async (to: string | null) => {
-    if (!window.confirm(to === null ? t("location.confirm.default") : t("location.confirm", { path: to }))) return;
+    if (!await confirmAction(t(to === null ? "location.default" : "location.use"), to === null ? t("location.confirm.default") : t("location.confirm", { path: to }), false)) return;
     setBusy(true);
     setError(null);
     const r = await settle(api.commands.setHomeLocation(to, data));

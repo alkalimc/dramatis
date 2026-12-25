@@ -19,6 +19,7 @@ export function Dialog({ title, onClose, children, className = "", hideTitle = f
   }, []);
 
   const onKeyDown = (e: React.KeyboardEvent) => {
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
     if (e.key === "Escape") {
       e.stopPropagation();
       onClose();
@@ -26,11 +27,11 @@ export function Dialog({ title, onClose, children, className = "", hideTitle = f
     }
     if (e.key !== "Tab" || !ref.current) return;
     const items = [...ref.current.querySelectorAll<HTMLElement>("input:not([type=file]), textarea, select, button, a[href], summary")].filter(
-      (el) => !el.hasAttribute("disabled"),
+      (el) => !el.hasAttribute("disabled") && el.tabIndex >= 0 && !el.closest("[hidden], [inert]"),
     );
     if (items.length === 0) return;
     const [first, last] = [items[0], items[items.length - 1]];
-    if (e.shiftKey && document.activeElement === first) {
+    if (e.shiftKey && (document.activeElement === first || document.activeElement === ref.current)) {
       e.preventDefault();
       last.focus();
     } else if (!e.shiftKey && document.activeElement === last) {

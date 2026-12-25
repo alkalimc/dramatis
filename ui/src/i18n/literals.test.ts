@@ -7,7 +7,7 @@ import { parseAst } from "vite";
 
 const sources = import.meta.glob<string>("../**/*.{ts,tsx}", { query: "?raw", import: "default", eager: true });
 /** Not user-facing: the wording table itself, fixtures, the dev entry and generated code. */
-const SKIP = [/^i18n\//, /^api\/mock\//, /^test\//, /^dev\.ts$/, /^api\.gen\.ts$/, /\.test\.tsx?$/];
+const SKIP = [/^i18n\//, /^api\/mock\//, /^test\//, /^dev\.ts$/, /^Gallery\.tsx$/, /^api\.gen\.ts$/, /\.test\.tsx?$/];
 /** Props whose text a person reads or hears. */
 const TEXT_PROPS = new Set(["aria-label", "aria-description", "aria-placeholder", "aria-roledescription", "aria-valuetext", "title", "placeholder", "alt", "label"]);
 const DIALOGS = new Set(["alert", "confirm", "prompt"]);

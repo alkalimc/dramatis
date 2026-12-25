@@ -174,25 +174,25 @@ test("group menu: deleting asks first and removes the group", async () => {
   const user = userEvent.setup();
   const title = await openGroup(user);
   const header = title.closest("header")!;
-  const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
   await user.click(within(header).getByRole("button", { name: "More" }));
   await user.click(await screen.findByRole("menuitem", { name: "Delete group" }));
+  await user.click(within(await screen.findByRole("dialog", { name: "Delete group" })).getByRole("button", { name: "Cancel" }));
   expect(screen.getByRole("heading", { name: TITLE })).toBeDefined();
   await user.click(within(header).getByRole("button", { name: "More" }));
   await user.click(await screen.findByRole("menuitem", { name: "Delete group" }));
+  await user.click(within(await screen.findByRole("dialog", { name: "Delete group" })).getByRole("button", { name: "Delete group" }));
   await waitFor(() => expect(screen.queryByRole("heading", { name: TITLE })).toBeNull());
-  expect(confirm).toHaveBeenCalledTimes(2);
 });
 
 test("a member is taken out after asking, the title follows, and the group says so", async () => {
   const user = userEvent.setup();
   await openGroup(user);
   const panel = await openInfo(user);
-  const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
   await user.click(within(panel).getByRole("button", { name: "Take Tess Arden out" }));
+  await user.click(within(await screen.findByRole("dialog", { name: "Take Tess Arden out" })).getByRole("button", { name: "Cancel" }));
   expect(within(panel).getByText("4 members")).toBeDefined();
   await user.click(within(panel).getByRole("button", { name: "Take Tess Arden out" }));
-  expect(confirm).toHaveBeenCalledTimes(2);
+  await user.click(within(await screen.findByRole("dialog", { name: "Take Tess Arden out" })).getByRole("button", { name: "Take Tess Arden out" }));
   await waitFor(() => expect(within(panel).getByText("3 members")).toBeDefined());
   // No custom name: the title is the remaining members' names, in the list and the header.
   await waitFor(() => expect(screen.getAllByRole("heading", { name: "Rowan, Oren Lark, Mira Vale" }).length).toBeGreaterThan(0));
