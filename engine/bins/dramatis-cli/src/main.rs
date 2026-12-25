@@ -908,7 +908,7 @@ fn evaluate(
     };
 
     let progress = |done: usize, total: usize| {
-        if done > 0 && done % 5000 == 0 {
+        if done > 0 && done.is_multiple_of(5000) {
             println!("  {done}/{total}");
         }
     };

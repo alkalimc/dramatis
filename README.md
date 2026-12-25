@@ -12,9 +12,12 @@ Build a character chat app from a MediaWiki site. The Python forge syncs revisio
 
 ## Requirements
 
-- **Rust 1.85+** (`engine/`), plus `perl` and `make` to build vendored OpenSSL for SQLCipher save encryption.
-- **Node 24.15+** and **pnpm 12.3.4** (`ui/`, required only to build or develop the desktop UI).
-- **Python 3.13** with [uv](https://docs.astral.sh/uv/) (`forge/`, required only to build or update corpora).
+On macOS, run `brew bundle --file=Brewfile` at the repository root. Use the Homebrew Rust compiler or a rustup toolchain linked to it. The UI uses Node 26 LTS. If a newer Node major is already installed, select the LTS version for this project. The lockfiles pin the tested dependency sets.
+
+
+- **Rust 1.100+** (`engine/`), plus `perl` and `make` to build vendored OpenSSL for SQLCipher save encryption.
+- **Node 26 LTS (26.15.1+)** and **pnpm 12.30.1** (`ui/`, required only to build or develop the desktop UI).
+- **Python 3.15** with [uv](https://docs.astral.sh/uv/) (`forge/`, required only to build or update corpora).
 - **Platforms**: the desktop app runs on **macOS 13+** (Apple Silicon) and **Windows 10/11** (x64, WebView2). `forge`, `dramatis-cli`, and `dramatis-migrate` are cross-platform.
 - **Chat** requires a `.folio` and an LLM API endpoint. Search and inspection need only the corpus.
 
@@ -127,7 +130,7 @@ Omitting `--in-place` writes `<save>.v2.sqlite` next to the original (or `--out 
 
 ```sh
 cd forge
-make install                               # Python 3.13 venv + .[zh,tokens]
+make install                               # Python 3.15 venv + .[zh,tokens]
 export DRAMATIS_PACKS=/path/to/rules       # parent directory containing packs/<name>/
 export DRAMATIS_PACK=<name>
 

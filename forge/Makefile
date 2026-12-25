@@ -11,8 +11,7 @@ CONTRACT_FOLIO := $(CURDIR)/.contract/toy.folio
 .PHONY: install sync build test lint contract clean
 
 install:
-	uv venv --python 3.13
-	uv pip install -e '.[zh,tokens]' --group dev
+	uv sync --locked --all-extras
 	@# Use ./forge rather than the installed console script. On some machines every .pth
 	@# written into site-packages is flagged hidden and CPython's `site` skips it, so an
 	@# editable install succeeds and is then invisible to imports. The wrapper sets
