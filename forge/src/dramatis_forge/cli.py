@@ -20,7 +20,7 @@ import os
 import sys
 import time
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 
 import typer
 from rich.console import Console
@@ -53,6 +53,10 @@ report_app = typer.Typer(no_args_is_help=True)
 app.add_typer(baseline_app, name="baseline", help="Accept or compare the guards' expected counts.")
 app.add_typer(report_app, name="report", help="Regenerate one report, or inspect a page.")
 
+SegmenterOpt = Annotated[
+    Literal["auto", "jieba", "char-bigram"],
+    typer.Option("--segmenter", help="FTS tokenizer. Auto uses Jieba when installed."),
+]
 #: No default. This repository ships no pack, so a default would name someone else's rules.
 PackOpt = Annotated[str, typer.Option("--pack", "-p", help="Pack to use (or set DRAMATIS_PACK).")]
 HomeOpt = Annotated[Path | None, typer.Option(
@@ -150,6 +154,7 @@ def sync(
         "--rescope/--no-rescope",
         help="Re-enumerate the seed sets on an incremental sync (the slow part).")] = True,
     rate: Annotated[float | None, typer.Option("--rate", help="Max requests per second.")] = None,
+    segmenter: SegmenterOpt = "auto",
     samples: Annotated[bool, typer.Option("--samples/--no-samples")] = True,
 ) -> None:
     """Bring the archive level with the site, then run `build`.
@@ -206,7 +211,7 @@ def sync(
                       f"{wiki.requests:,}")
         if p.full:
             _stamp(archive, "sync_full", time.monotonic() - started)
-    _build(pk, paths, samples=samples)
+    _build(pk, paths, samples=samples, segmenter=segmenter)
 
 
 # --------------------------------------------------------------------------- #
@@ -218,6 +223,7 @@ def sync(
 def build(
     pack: PackOpt = "",
     home: HomeOpt = None,
+    segmenter: SegmenterOpt = "auto",
     samples: Annotated[bool, typer.Option("--samples/--no-samples")] = True,
 ) -> None:
     """Offline: normalize → samples → folio → evals → reports. No network access.
@@ -227,7 +233,7 @@ def build(
     """
     pk, paths = _resolve(pack, home)
     _need(paths.archive, "archive")
-    _build(pk, paths, samples=samples)
+    _build(pk, paths, samples=samples, segmenter=segmenter)
 
 
 def _stamp(archive: Archive, stage: str, seconds: float) -> None:
@@ -243,7 +249,7 @@ def _params(paths: Paths) -> Params:
     return Params.load(paths.home / "params.toml")
 
 
-def _build(pk: Pack, paths: Paths, *, samples: bool) -> None:
+def _build(pk: Pack, paths: Paths, *, samples: bool, segmenter: str) -> None:
     started = time.monotonic()
     console.rule("[bold]normalize")
     with Archive(paths.archive) as archive:
@@ -262,7 +268,7 @@ def _build(pk: Pack, paths: Paths, *, samples: bool) -> None:
     console.rule("[bold]folio")
     with Archive(paths.archive) as archive:
         crep = corpus_mod.run(archive, pk, paths.folio, params=_params(paths),
-                              progress=_tick("folio"))
+                              segmenter=segmenter, progress=_tick("folio"))
     console.print(f"units [bold]{crep.chunks:,}[/bold] · "
                   + " · ".join(f"{t} {n:,}" for t, n in sorted(crep.by_template.items()))
                   + f" · segmenter {crep.segmenter}")

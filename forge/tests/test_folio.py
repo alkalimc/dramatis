@@ -225,3 +225,23 @@ def test_absent_optional_parts_are_named(built):
         assert "persons" not in absent and "wording" not in absent
         # The toy writes no personas and no credits.
         assert "personas" in absent and "credits" in absent
+
+
+def test_build_selects_index_tokenizer(wiki, pack, paths):
+    from conftest import sync
+    from typer.testing import CliRunner
+
+    from dramatis_forge.cli import app
+
+    wiki.edit("Silent", "Bob: Hello.", story=True, log=False)
+    sync(wiki, pack, paths)
+    runner = CliRunner()
+    args = ["build", "--pack", "toy", "--home", str(paths.home), "--no-samples", "--segmenter"]
+    result = runner.invoke(app, [*args, "char-bigram"])
+    assert result.exit_code == 0, result.output
+    assert manifest(paths.folio)["segmenter"] == "char-bigram/1"
+    assert runner.invoke(app, [*args, "typo"]).exit_code == 2
+    pytest.importorskip("jieba")
+    result = runner.invoke(app, [*args, "jieba"])
+    assert result.exit_code == 0, result.output
+    assert manifest(paths.folio)["segmenter"].startswith("jieba/")
