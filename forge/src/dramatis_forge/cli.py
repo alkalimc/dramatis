@@ -1,21 +1,19 @@
-"""`dramatis-forge`: one command per job.
+"""Shared compiler: one command per job.
 
     sync       network: bring the archive level with the site, then `build`
     build      offline: normalize, samples, folio, evals, reports
-    wording    offline: stamp wording, credits, holidays and host avatar into an existing folio
     baseline   accept or show the counts the guards compare against
     report     regenerate one report, or inspect a page
-    persona    network: generate, gate and write personas (maintainer only)
 
-`sync` is the only command that talks to the wiki; `persona` is the only one that calls a
-model endpoint. The first run (no watermark) and
+`sync` is the only command that talks to the wiki. The first run (no watermark) and
 `--full` enumerate and fetch everything; later runs read the change feed from the
 watermark. Both are resumable: pages already held are never fetched twice.
 """
 
 from __future__ import annotations
 
-import json
+from . import host
+
 import os
 import sys
 import time
@@ -37,7 +35,6 @@ from .folio import Folio
 from .guards import HIGH
 from .params import Params
 from .pack import Pack, load_pack, pack_dir
-from .persona import cli as persona_cli
 from .report import attribution as attribution_mod
 from .report import coverage as coverage_mod
 from .report import figures as figures_mod
@@ -47,16 +44,15 @@ from .wiki import Wiki
 
 console = Console()
 app = typer.Typer(add_completion=False, no_args_is_help=True,
-                  help="Turn a collaborative wiki into a retrieval-grounded character corpus.")
+                  help=host.DESCRIPTION)
 baseline_app = typer.Typer(no_args_is_help=True)
 report_app = typer.Typer(no_args_is_help=True)
 app.add_typer(baseline_app, name="baseline", help="Accept or compare the guards' expected counts.")
 app.add_typer(report_app, name="report", help="Regenerate one report, or inspect a page.")
 
-#: No default. This repository ships no pack, so a default would name someone else's rules.
-PackOpt = Annotated[str, typer.Option("--pack", "-p", help="Pack to use (or set DRAMATIS_PACK).")]
+PackOpt = Annotated[str, typer.Option("--pack", "-p", help=f"Pack to use (or set {host.ENV_PACK}).")]
 HomeOpt = Annotated[Path | None, typer.Option(
-    "--home", help="Artifact root (default: <workspace>/dramatis-artifacts).")]
+    "--home", help=f"Artifact root (default: <workspace>/{host.ARTIFACTS_DIR}).")]
 
 
 # --------------------------------------------------------------------------- #
@@ -65,19 +61,20 @@ HomeOpt = Annotated[Path | None, typer.Option(
 
 
 def _resolve(pack_name: str, home: Path | None) -> tuple[Pack, Paths]:
-    name = pack_name or os.environ.get("DRAMATIS_PACK", "")
+    name = pack_name or os.environ.get(host.ENV_PACK, "")
     if not name:
-        _die("no pack selected", "pass --pack <name> or set DRAMATIS_PACK; the directory "
-             "holding packs/<name>/ must be on DRAMATIS_PACKS or PYTHONPATH")
-    # `./forge` already adds DRAMATIS_PACKS to PYTHONPATH; `python -m dramatis_forge` does not.
-    for root in reversed(os.environ.get("DRAMATIS_PACKS", "").split(os.pathsep)):
+        _die("no pack selected", f"pass --pack <name> or set {host.ENV_PACK}; the directory "
+             f"holding packs/<name>/ must be on {host.ENV_PACK}S or PYTHONPATH")
+    if host.BUILTIN_ROOT and str(host.BUILTIN_ROOT) not in sys.path:
+        sys.path.insert(0, str(host.BUILTIN_ROOT))
+    for root in reversed(os.environ.get(host.ENV_PACK + "S", "").split(os.pathsep)):
         if root and root not in sys.path:
             sys.path.insert(0, root)
     try:
         pack = load_pack(name)
     except ModuleNotFoundError as exc:
         _die(f"pack {name!r} not found ({exc})",
-             f"Set DRAMATIS_PACKS (or PYTHONPATH) to the directory that contains packs/{name}/, "
+             f"Set {host.ENV_PACK}S (or PYTHONPATH) to the directory that contains packs/{name}/, "
              f"i.e. the one where packs/{name}/__init__.py exists, then run again.")
     except TypeError as exc:
         _die(f"pack {name!r} is malformed", str(exc))
@@ -93,7 +90,7 @@ def _die(message: str, hint: str = "") -> None:
 
 def _need(path: Path, what: str) -> None:
     if not path.exists():
-        _die(f"no {what} at {path}", "run `forge sync` first")
+        _die(f"no {what} at {path}", f"run `{host.COMMAND} sync` first")
 
 
 def _tick(label: str):
@@ -324,7 +321,7 @@ def _attribution(pk: Pack, paths: Paths) -> None:
     missing = data.page_count - data.editors_resolved
     if missing:
         console.print(f"[yellow]{missing:,} page(s) without a cached editor[/yellow] "
-                      "[dim]run `forge report attribution --editors` or `forge sync`[/dim]")
+                      f"[dim]run `{host.COMMAND} report attribution --editors` or `{host.COMMAND} sync`[/dim]")
 
 
 def _figures(pk: Pack, paths: Paths, *, show: bool) -> list:
@@ -392,7 +389,7 @@ def baseline_show(pack: PackOpt = "", home: HomeOpt = None) -> None:
         accepted = baseline_mod.load(archive.path)
     console.print(_baseline_table(current, accepted))
     if accepted is None:
-        console.print("[yellow]no accepted baseline[/yellow] — run `forge baseline accept`")
+        console.print(f"[yellow]no accepted baseline[/yellow] — run `{host.COMMAND} baseline accept`")
 
 
 # --------------------------------------------------------------------------- #
@@ -460,39 +457,6 @@ def report_figures(
         raise typer.Exit(1)
 
 
-@app.command()
-def wording(pack: PackOpt = "", home: HomeOpt = None) -> None:
-    """Stamp the pack's current wording (and its credits, holidays and host picture) into the existing folio, without a rebuild.
-
-    A rebuild empties the persona table; wording is only text, so it can be refreshed in
-    place. The fingerprint is recomputed because the manifest is part of what it covers.
-    """
-    pk, paths = _resolve(pack, home)
-    _need(paths.folio, "folio")
-    with Folio(paths.folio) as folio:
-        folio.set_meta("wording", dict(pk.wording))
-        if credits := pk.publication.credits():
-            folio.set_meta("credits", credits)
-        if pk.holidays:
-            folio.set_meta("holidays", [h.as_json() for h in pk.holidays])
-        folio.set_meta("host_avatar_url", pk.wiki.host_avatar_url)
-        folio.set_meta("build_fingerprint", corpus_mod._fingerprint(folio))
-    console.print(f"[green]{paths.folio}[/green]  {len(pk.wording)} wording keys")
-
-
-@report_app.command("wording")
-def report_wording(
-    out: Annotated[Path, typer.Argument(help="JSON file to write.")],
-    pack: PackOpt = "",
-    home: HomeOpt = None,
-) -> None:
-    """Export the pack's wording as JSON, for the UI's browser preview (dev only)."""
-    pk, _ = _resolve(pack, home)
-    out.write_text(json.dumps(dict(pk.wording), ensure_ascii=False, indent=1, sort_keys=True)
-                   + "\n", encoding="utf-8")
-    console.print(f"[green]{out}[/green]  {len(pk.wording)} keys")
-
-
 @report_app.command("coverage")
 def report_coverage(pack: PackOpt = "", home: HomeOpt = None) -> None:
     """Rewrite COVERAGE.md: the source's table of contents, what was taken and why not."""
@@ -522,7 +486,7 @@ def report_attribution(
     _attribution(pk, paths)
 
 
-persona_cli.register(app, resolve=_resolve, die=_die, console=console)
+host.register(sys.modules[__name__])
 
 
 def main() -> None:  # pragma: no cover - entry point

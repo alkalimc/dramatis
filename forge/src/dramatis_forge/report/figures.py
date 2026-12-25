@@ -34,6 +34,7 @@ from pathlib import Path
 
 from ..chunk import engine_meta_test
 from ..config import Paths
+from ..host import WORDING_KEYS
 from ..guards import GUARDS, HIGH
 from ..pack import FigureSpec, Pack, pack_dir
 from ..text import table_head
@@ -397,13 +398,11 @@ def _d_pack_lines(src: _Sources, _m: str | None):
 
 
 def wording_keys() -> list[str]:
-    """Every key the client, the agent harness and the tool list read from the wording."""
-    path = Path(__file__).resolve().parent.parent / "wording_keys.txt"
-    return [k for k in path.read_text(encoding="utf-8").split() if k]
+    """Return the host UI contract, if this compiler has one."""
+    return WORDING_KEYS.read_text(encoding="utf-8").split() if WORDING_KEYS else []
 
 
 def _d_wording_missing(src: _Sources, _m: str | None):
-    """Keys the pack's wording leaves to the neutral English fallback."""
     return _count(sum(1 for k in wording_keys() if k not in src.pack.wording))
 
 

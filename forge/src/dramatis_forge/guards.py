@@ -19,10 +19,12 @@ The artifact cannot disagree with itself about any of this, because every count 
 shows is read from the table that holds it rather than from a copy written beside it.
 
 Expected sizes (G1 seed counts, G4 identity counts) are never declared in code. They are
-measured, accepted into a baseline file with `forge baseline accept`, and compared here.
+measured, accepted into a baseline file with `baseline accept`, and compared here.
 """
 
 from __future__ import annotations
+
+from . import host
 
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
@@ -103,7 +105,7 @@ def check_drift(
     * **equal** — nothing to say.
     """
     if baselines is None:
-        return [Finding(guard, LOW, "no accepted baseline — run `forge baseline accept` "
+        return [Finding(guard, LOW, f"no accepted baseline — run `{host.COMMAND} baseline accept` "
                                     "once the current counts have been reviewed")]
     out: list[Finding] = []
     for key, base in baselines.items():

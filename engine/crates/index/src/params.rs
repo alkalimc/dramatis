@@ -54,7 +54,7 @@ impl Default for Retrieve {
 /// as peaked as `high_entropy`; `Medium` otherwise.
 ///
 /// `top1` is a raw BM25 score, so its scale belongs to the corpus the bands were fitted
-/// on; a rebuilt or different corpus needs a new `dramatis-cli calibrate` run.
+/// on; a rebuilt or different corpus needs a new `calibrate` run.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct ConfidenceBands {
@@ -71,7 +71,7 @@ pub struct ConfidenceBands {
 
 impl Default for ConfidenceBands {
     /// Fitted on the structural suite by
-    /// `dramatis-cli calibrate --per-family 1000 --holdout 1000 --family voice --family section`
+    /// `calibrate --per-family 1000 --holdout 1000 --family voice --family section`
     /// (`--high-precision 0.95`): up to 1000 queries per family fitted, a disjoint 1000 per
     /// family held out, families weighted equally. Only those two families are used because
     /// the alias families are answered by construction once the alias stage filters to the

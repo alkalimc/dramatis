@@ -1,0 +1,21 @@
+[package]
+name = "retrieval-cli"
+description = "Lexical retrieval, evaluation, calibration, and benchmarking CLI for .folio archives"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+folio = { path = "../folio" }
+index = { path = "../index" }
+eval = { path = "../eval" }
+anyhow.workspace = true
+clap.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+# Memory counters for `bench`, and a UTF-8 console with escape sequences on.
+windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_System_Console", "Win32_System_ProcessStatus", "Win32_System_Threading"] }

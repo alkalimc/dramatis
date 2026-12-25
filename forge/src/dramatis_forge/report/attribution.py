@@ -61,7 +61,7 @@ def collect(archive: Archive, folio: Folio, pack: Pack | None = None) -> Attribu
 
     Reads the folio rather than the archive for unit counts, because the folio is what
     ships: attributing what was built is the point, not attributing what was parsed.
-    Editors are cached per revision by `forge sync` (`harvest.refresh_editors`), so this
+    Editors are cached per revision by `sync` (`harvest.refresh_editors`), so this
     never needs the network. A page that only supplies names (a route marked `names`) has
     no units and is listed with none.
     """

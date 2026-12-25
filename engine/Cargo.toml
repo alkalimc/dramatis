@@ -4,6 +4,7 @@ members = [
     "crates/folio",
     "crates/index",
     "crates/eval",
+    "crates/retrieval-cli",
     "crates/world",
     "crates/agent",
     "crates/plugin",

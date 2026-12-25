@@ -18,6 +18,8 @@ packing, the benchmark builders, generated reports and sampling.
 
 from __future__ import annotations
 
+from . import host
+
 import importlib
 import re
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
@@ -70,7 +72,7 @@ class SeedSet:
     """A closed, reproducibly countable set of page titles.
 
     Its expected size is not declared here. It is *measured* and accepted with
-    `forge baseline accept`, and guard G1 compares every later run against the accepted
+    `baseline accept`, and guard G1 compares every later run against the accepted
     file: growth is normal and reported, shrinkage is suspicious and reported louder.
 
     `fetch = False` marks a set whose *titles* are the payload; alias sets are the
@@ -798,7 +800,7 @@ class Publication:
     #: Where that person can be found (their own page, not the project's).
     credit_url: str = ""
     #: The project the corpus was built with (its source and its issues).
-    project_url: str = ""
+    project_url: str = host.PROJECT_URL
     #: The terms the project's own part of the corpus is released under.
     licence: str = ""
 
@@ -940,7 +942,7 @@ class Pack:
 # Loading
 # --------------------------------------------------------------------------- #
 
-_SEARCH: Sequence[str] = ("packs.{name}", "dramatis_packs.{name}", "{name}")
+_SEARCH: Sequence[str] = ("packs.{name}", host.PACK_NAMESPACE + ".{name}", "{name}")
 
 
 def pack_dir(name: str) -> Path:

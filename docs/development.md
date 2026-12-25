@@ -9,6 +9,12 @@ Start each check at the repository root. Install the [required toolchains](../RE
 | Commands and events | Rust binding tests, TypeScript and UI tests |
 | Extension behavior | [Plugin protocol](plugins.md) and [pack tests](corpus-packs.md) |
 
+## Module ownership
+
+This checkout includes the complete source needed to build the product. The compiler pipeline reads distribution settings from `forge/src/dramatis_forge/host.py`. Add application-specific commands in `product_commands.py`. Keep parsing and folio generation independent of the desktop client.
+
+The [retrieval CLI library](../engine/crates/retrieval-cli/) implements inspection, search, evaluation, calibration and benchmarking on top of `folio`, `index` and `eval`. The terminal binary supplies its environment keys and handles chat and visibility checks. The [UI](../ui/README.md) can run independently using its browser fixtures.
+
 ## Development and checks
 
 - **Forge**: `cd forge && make test lint && make contract`

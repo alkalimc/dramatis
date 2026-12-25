@@ -192,7 +192,7 @@ CREATE TABLE IF NOT EXISTS guard_findings (
 );
 CREATE INDEX IF NOT EXISTS idx_findings ON guard_findings(stage, guard, severity);
 
--- Author of each held page's revision, for attribution. Filled by `forge sync`, so only
+-- Author of each held page's revision, for attribution. Filled by `sync`, so only
 -- revisions new since the last sync cost a request.
 -- Keyed by revision, not title: a unit filed under one page can carry another page's
 -- revision (a transcluded body), so one title may need several.

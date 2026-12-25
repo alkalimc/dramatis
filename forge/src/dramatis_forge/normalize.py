@@ -102,7 +102,7 @@ def run(archive: Archive, pack: Pack, *, progress=None) -> Report:
 
     # ---- seed-set drift, from the stored sets against the accepted baseline ----
     # Here rather than in `sync`, so the finding always reflects the current baseline:
-    # `forge baseline accept` followed by `forge build` clears a reviewed shrink.
+    # `baseline accept` followed by `build` clears a reviewed shrink.
     accepted = baseline_mod.load(archive.path)
     rep.ledger.extend(guards.check_drift(
         archive.seed_counts(), accepted.seeds if accepted else None,

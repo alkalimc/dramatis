@@ -1,7 +1,7 @@
 """Accepted baselines: the sizes guards G1 and G4 compare against.
 
 Expected counts are measurements, so they are never written into code. A person reviews
-a run, then `forge baseline accept` records what that run measured — seed-set sizes, the
+a run, then `baseline accept` records what that run measured — seed-set sizes, the
 person count, pages per form kind — together with the watermark and time it was taken.
 Later runs compare against the file: growth is reported low (accept again once reviewed),
 shrinkage high. With no file there is exactly one low finding per guard saying so.

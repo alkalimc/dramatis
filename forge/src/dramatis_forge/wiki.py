@@ -15,6 +15,8 @@ response plus a warning that is easy to miss.
 
 from __future__ import annotations
 
+from . import host
+
 import contextlib
 import time
 from collections.abc import Iterable, Iterator, Sequence
@@ -57,7 +59,7 @@ class Wiki:
         self._min_interval = 1.0 / max(rate, 0.01)
         self._last = 0.0
         self.requests = 0
-        ua = user_agent or f"dramatis-forge (+{contact})"
+        ua = user_agent or f"{host.USER_AGENT} (+{contact})"
         self._c = httpx.Client(
             headers={"User-Agent": ua, "Accept-Encoding": "gzip"},
             timeout=timeout,

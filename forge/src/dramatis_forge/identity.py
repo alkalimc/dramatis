@@ -20,7 +20,7 @@ a persona generator that can see "this is how they sound now" can use it. Flatte
 averages that away.
 
 Form kinds other than `canonical` are the pack's own strings and are never interpreted
-here. Expected counts are measured and accepted (`forge baseline accept`), not declared.
+here. Expected counts are measured and accepted (`baseline accept`), not declared.
 """
 
 from __future__ import annotations

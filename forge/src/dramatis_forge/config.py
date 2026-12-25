@@ -1,14 +1,15 @@
 """Where things live, and the build stamp.
 
 Artifacts are kept **outside the source tree** by default. They are large, and a
-working tree that contains them makes every `git status` a lie and every clone a
-hazard. The default resolves to a sibling
-`dramatis-artifacts/` directory of the workspace (its own repository, one folder per
-pack), which is the same place whether you run the CLI from the repo root, from
-`forge/`, or from a scratch directory.
+working tree that contains them makes every `git status` noisy and every clone a
+hazard. The default resolves to a sibling artifact directory
+(one folder per pack), which is the same place whether you run the CLI from the repo
+root, from the compiler directory, or from a scratch directory.
 """
 
 from __future__ import annotations
+
+from . import host
 
 import datetime as dt
 import os
@@ -20,15 +21,15 @@ from pathlib import Path
 
 from . import __version__
 
-ENV_HOME = "DRAMATIS_FORGE_HOME"
+ENV_HOME = host.ENV_HOME
 BASELINES_FILE = "BASELINES.json"
-ARTIFACTS_DIR = "dramatis-artifacts"
+ARTIFACTS_DIR = host.ARTIFACTS_DIR
 
 
 def workspace_root(start: Path | None = None) -> Path:
-    """The directory whose `dramatis-artifacts/` child is the artifact store.
+    """Find the parent of the configured artifact store.
 
-    An existing `dramatis-artifacts/` in an ancestor wins, so that a repo checked out
+    An existing artifact directory in an ancestor wins, so that a repo checked out
     inside a configured workspace still writes to the workspace's artifact store rather
     than starting a second one. Otherwise it is the parent of the repository root (the
     nearest ancestor holding `.git`), so a fresh clone never writes inside itself. With
@@ -97,7 +98,7 @@ class Paths:
     @property
     def reports(self) -> Path:
         """Generated Markdown: FIGURES, COVERAGE, ATTRIBUTION, NOTICE (and the engine's
-        RESULTS, when `dramatis-cli evaluate --markdown` is pointed here)."""
+        RESULTS, when `CLI evaluate --markdown` is pointed here)."""
         return self.pack_dir / "reports"
 
     @property
