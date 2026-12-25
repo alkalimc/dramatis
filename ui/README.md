@@ -15,6 +15,7 @@ pnpm dev
 
 | 开发入口 | 可以检查的内容 |
 | --- | --- |
+| [消息引用](http://127.0.0.1:5173/?view=direct&theme=dark) | 左滑回复、键盘切换引用、原消息定位 |
 | [消息来源](http://127.0.0.1:5173/?view=sources&theme=dark) | 展开引用、原始版本、逐层 Esc 返回 |
 | [模拟文件上传](http://127.0.0.1:5173/?view=favorites&documents=1) | 拖入 TXT 或 PDF，查看进度、中断与重试。只模拟文件名和说明 |
 | [控件目录](http://127.0.0.1:5173/?view=controls&theme=light) | 昼夜主题、选择行、按钮状态、文本框与可搜索的图标目录 |
@@ -73,6 +74,24 @@ export default function Gallery() {
 
 Dramatis 的主导航使用 [frontend.config.ts](src/frontend.config.ts)，设置使用 [Settings.tsx](src/screens/Settings.tsx)。聊天、存储图表、模型编辑器等复杂区块继续由专用组件处理。上述配置是编译期的 TypeScript 数据，可以使用回调和 JSX，不涉及运行时脚本解析。控件仍位于本项目内，尚未发布为独立包。
 
-### 引用交互
+## 组合页面
 
-消息气泡支持触屏左滑、触控板水平滑动和鼠标向左拖动。鼠标从气泡留白或时间开始拖动，正文默认用于选字，按住 Alt 或 Option 可直接拖正文。达到 64 像素后松手引用，拖回或按 Esc 取消。输入框内用 ⌘↑ / ↓（其他系统 Ctrl + ↑ / ↓）沿已加载的消息选择引用，按 Esc 退出。点击引用可定位原消息。消息气泡和输入框共同使用 QuoteBlock。
+同一个交互在不同页面出现时，优先复用已有组件。页面传入内容和回调，控件负责布局、焦点和反馈。
+
+| 需要实现的内容 | 复用方式 |
+| --- | --- |
+| 表单和弹窗 | 从 [Ayu 控件入口](src/ui/ayu/index.tsx) 引入 `ActionRow` 组合操作按钮，次要操作在前，主操作在后。用 `FieldNotice` 显示提示，需要即时播报时传 `urgent` |
+| 聊天与搜索 | [ChatHeading 和 SearchResult](src/screens/ChatList.tsx) 统一标题、时间、作者头像和高亮摘要。全局搜索可以额外传入群名 |
+| 引用和预览 | [QuoteBlock](src/screens/Message.tsx) 同时接受原消息和引用快照。它与聊天列表共用 [previewOf](src/lib/chats.ts)，引用模式只取首行 |
+| 消息菜单 | 在 [frontend.config.ts](src/frontend.config.ts) 的 `messageMenu` 调整已有命令的顺序和显示。右键和 Shift+F10 共用菜单，独立快捷键仍然有效 |
+
+## 回复消息
+
+在[私聊预览](http://127.0.0.1:5173/?view=direct&theme=dark)里先写一段草稿，再试以下操作。选择引用会保留草稿，焦点回到输入框。
+
+- **鼠标** 从气泡留白或时间向左拖。正文默认支持选字，按住 Option 或 Alt 可直接拖正文。
+- **触屏和触控板** 在消息上向左滑，回复图标亮起后松开。拖回可取消。触控板允许途中短暂停顿。
+- **键盘** 在输入框按 ⌘↑ 或 ⌘↓，其他系统用 Ctrl + ↑ 或 ↓，在已加载且有内容的消息间切换。越过最新消息或按 Esc 退出引用。
+- **定位** 点击引用摘要跳回原消息。连续切换时只有当前目标高亮。
+
+手势参数、联调步骤和普通文件上传接口见[前后端交接文档](../docs/chat-ui-handoff.md)。
