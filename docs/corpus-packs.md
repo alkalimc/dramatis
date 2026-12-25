@@ -28,7 +28,7 @@ Point `DRAMATIS_PACKS` (or `PYTHONPATH`) at the parent directory containing `pac
 
 ```sh
 cd forge
-make install                              # Python 3.13 venv + editable install
+make install                              # Python 3.15 venv + editable install
 export DRAMATIS_PACKS=/path/to/my-packs
 export DRAMATIS_PACK=mywiki               # or pass --pack mywiki per command
 ./forge --help

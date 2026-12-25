@@ -9,11 +9,14 @@ use std::path::PathBuf;
 fn export_bindings() {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../ui/src/api/gen.ts");
     api::export_bindings(&path).expect("export TypeScript bindings");
-    let first = std::fs::read(&path).unwrap();
+    let first = std::fs::read_to_string(&path).unwrap();
     api::export_bindings(&path).unwrap();
     assert_eq!(
         first,
-        std::fs::read(&path).unwrap(),
+        std::fs::read_to_string(&path).unwrap(),
         "export is not deterministic"
     );
+    // Specta inserts trailing spaces before inline field documentation.
+    let lines: Vec<_> = first.lines().map(str::trim_end).collect();
+    std::fs::write(path, lines.join("\n") + "\n").unwrap();
 }

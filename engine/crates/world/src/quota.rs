@@ -303,7 +303,7 @@ pub fn cache_hit(conn: &Connection, now: i64, span_ms: i64) -> Result<Option<f64
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
     let (u, c) = (uncached.unwrap_or(0) as f64, cached.unwrap_or(0) as f64);
-    Ok((u + c > 0.0).then(|| c / (u + c)))
+    Ok(if u + c > 0.0 { Some(c / (u + c)) } else { None })
 }
 
 #[cfg(test)]

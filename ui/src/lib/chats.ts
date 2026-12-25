@@ -30,7 +30,7 @@ export function channelTitle(c: ChannelSummary, t: T, user: string): string {
 /** When a channel last saw something: the newer of the engine's stamp and the loaded log. */
 export function lastActivity(c: ChannelSummary, loaded: Message[] | undefined): string | null {
   const tail = loaded?.[loaded.length - 1]?.at ?? null;
-  if (!tail || !c.last_at) return tail ?? c.last_at;
+  if (!tail || !c.last_at) return tail ?? c.last_at ?? null;
   return Date.parse(tail) > Date.parse(c.last_at) ? tail : c.last_at;
 }
 

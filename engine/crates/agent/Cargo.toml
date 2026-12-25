@@ -7,7 +7,6 @@ rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
-homepage.workspace = true
 
 [dependencies]
 api = { path = "../api" }
@@ -20,11 +19,11 @@ serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 llm = { path = "../llm" }
-futures = "=0.3.34"
-tokio = { version = "=1.53.1", features = ["sync", "time"] }
-image = { version = "=0.25.9", default-features = false, features = ["png", "jpeg"] }
+futures = "0.3.34"
+tokio = { version = "~1.53.4", features = ["sync", "time"] }
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
 
 [dev-dependencies]
 async-trait.workspace = true
 folio = { path = "../folio", features = ["fixture"] }
-tokio = { version = "=1.53.1", features = ["rt-multi-thread", "macros", "net", "io-util", "sync"] }
+tokio = { version = "~1.53.4", features = ["rt-multi-thread", "macros", "net", "io-util", "sync"] }

@@ -1174,8 +1174,8 @@ export function createMock(params: URLSearchParams, opts: MockOptions = {}): { c
     },
     settings: () => ok({ ...settings }),
     updateSettings: (next) => {
-      if (next.user_name !== null && !next.user_name.trim()) return fail({ code: "invalid", field: "user_name" });
-      if (next.bio !== null && Array.from(next.bio.trim()).length > 200) return fail({ code: "invalid", field: "bio" });
+      if (next.user_name != null && !next.user_name.trim()) return fail({ code: "invalid", field: "user_name" });
+      if (next.bio != null && Array.from(next.bio.trim()).length > 200) return fail({ code: "invalid", field: "bio" });
       settings = { ...next, bio: next.bio?.trim() || null };
       introduced = true;
       return ok(null);

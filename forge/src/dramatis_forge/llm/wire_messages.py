@@ -100,7 +100,10 @@ def once(model: str, base_url: str, key: str, req: Request,
     if transport is not None:
         inner = transport if isinstance(transport, httpx2.BaseTransport) else _Bridge(transport)
         http = httpx2.Client(transport=inner, timeout=timeout)
+    # Messages-compatible gateways require x-api-key. Suppress the SDK v2 Bearer default.
     client = anthropic.Anthropic(api_key=key, base_url=sdk_base_url(base_url), max_retries=0,
+                                 default_headers={"x-api-key": key, "Authorization": anthropic.omit,
+                                                  "anthropic-version": "2023-06-01"},
                                  http_client=http, timeout=timeout)
     try:
         with client:

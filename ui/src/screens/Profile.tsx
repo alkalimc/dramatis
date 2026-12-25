@@ -93,7 +93,7 @@ export function ProfileCard({ mode }: { mode: "view" | "edit" }) {
   const settings = useStore((s) => s.settings);
   const save = useCurrentSave();
   if (!settings) return null;
-  const status = statusLine(t, settings.user_name);
+  const status = statusLine(t, settings.user_name ?? null);
   const avatarId = "profile-avatar";
   return (
     <Dialog title={t("profile.title")} onClose={close} className="profile-card" hideTitle>

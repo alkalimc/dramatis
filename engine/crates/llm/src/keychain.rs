@@ -3,8 +3,8 @@
 //!
 //! Each read of a legacy keychain item can raise a macOS password prompt, so a key is
 //! read at most once per process: the first `get` keeps it in memory, `set` and `delete`
-//! keep the copy in step. Asking whether a key exists (`has`) reads attributes only and
-//! never prompts.
+//! keep the copy in step. Asking whether a key exists (`has`) requests only attributes.
+//! A locked desktop credential store may still prompt for an unlock.
 
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
@@ -120,10 +120,14 @@ impl Store for System {
         }
     }
 
-    /// Elsewhere keyring is its in-memory mock, which never prompts.
+    /// Ask for metadata only, including on Secret Service and Credential Manager.
     #[cfg(not(target_os = "macos"))]
     fn exists(&self, profile: &str) -> Result<bool> {
-        Ok(self.read(profile)?.is_some())
+        match Self::entry(profile)?.inner.get_attributes() {
+            Ok(_) => Ok(true),
+            Err(keyring::Error::NoEntry) => Ok(false),
+            Err(e) => Err(failed(e)),
+        }
     }
 
     fn write(&self, profile: &str, key: &str) -> Result<()> {
@@ -149,7 +153,7 @@ pub fn get(profile: &str) -> Result<Option<Secret>> {
     system().get(profile)
 }
 
-/// Whether the profile has a stored key. Never reads the key, so never prompts.
+/// Whether the profile has a stored key. A locked store may require unlocking.
 pub fn has(profile: &str) -> Result<bool> {
     system().has(profile)
 }

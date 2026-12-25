@@ -159,7 +159,7 @@ export function PersonDrawer({ id, card = false }: { id: PersonId; card?: boolea
           <strong>{t("person.unavailable")}</strong> {t("person.unavailable.hint", pronounOf(t, page.person))}
         </p>
       )}
-      {tts && <VoicePicker person={id} voice={page.voice} />}
+      {tts && <VoicePicker person={id} voice={page.voice ?? null} />}
     </div>
   );
 }

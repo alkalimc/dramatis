@@ -65,7 +65,6 @@ macro_rules! commands {
             $(
                 $(#[$doc])*
                 #[tauri::command]
-                #[specta::specta]
                 async fn $name(api: tauri::State<'_, Handle>, $($arg: $ty),*) -> ApiResult<$ret> {
                     api.current().$name($($arg),*).await
                 }

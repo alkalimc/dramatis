@@ -130,15 +130,10 @@ impl Segmenter {
             } => normalise(text, |run| {
                 dict.cut_for_search(run, true)
                     .into_iter()
-                    .map(str::to_string)
+                    .map(|token| token.word.to_owned())
                     .collect()
             }),
-            Kind::Jieba { dict, .. } => dict
-                .cut_for_search(text, true)
-                .into_iter()
-                .map(str::to_string)
-                .filter(|token| !token.trim().is_empty())
-                .collect(),
+            Kind::Jieba { dict, .. } => legacy_search(dict, text),
             Kind::CharBigram => bigrams(text),
         }
     }
@@ -178,6 +173,32 @@ impl Segmenter {
             .collect();
         Some(quoted.join(" OR "))
     }
+}
+
+/// Older indexes include dictionary bigrams and trigrams, but never the extra
+/// connector fragments that Jieba 0.12 search mode emits for codes such as UR-6.
+fn legacy_search(dict: &Jieba, text: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    for token in dict.cut(text, true) {
+        let word = token.word;
+        if word.trim().is_empty() {
+            continue;
+        }
+        let mut bounds: Vec<_> = word.char_indices().map(|(i, _)| i).collect();
+        bounds.push(word.len());
+        for size in [2, 3] {
+            if bounds.len() > size + 1 {
+                for window in bounds.windows(size + 1) {
+                    let part = &word[window[0]..window[size]];
+                    if dict.has_word(part) {
+                        words.push(part.to_owned());
+                    }
+                }
+            }
+        }
+        words.push(word.to_owned());
+    }
+    words
 }
 
 /// The normalisation both sides apply before dictionary segmentation, so a mixed token such

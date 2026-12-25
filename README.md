@@ -12,9 +12,14 @@ Build a character chat app from a MediaWiki site. The Python forge syncs revisio
 
 ## Requirements
 
-- **Rust 1.85+** (`engine/`), plus `perl` and `make` to build vendored OpenSSL for SQLCipher save encryption.
-- **Node 24.15+** and **pnpm 12.3.4** (`ui/`, required only to build or develop the desktop UI).
-- **Python 3.13** with [uv](https://docs.astral.sh/uv/) (`forge/`, required only to build or update corpora).
+On macOS run `brew bundle` at the repository root. Check `node -v` against
+`ui/.node-version` before building. If Homebrew moves beyond Node 26, use
+the Node 26 formula for this checkout. The Rust compiler follows Homebrew stable.
+Keep Tokio on its 1.53 LTS patch series until the next LTS review.
+
+- **Rust 1.100+** (`engine/`), plus `perl` and `make` to build vendored OpenSSL for SQLCipher save encryption.
+- **Node 26 LTS (26.15.1+)** and **pnpm 12.30.1** (`ui/`, required only to build or develop the desktop UI).
+- **Python 3.15** with [uv](https://docs.astral.sh/uv/) (`forge/`, required only to build or update corpora).
 - **Platforms**: the desktop app runs on **macOS 13+** (Apple Silicon) and **Windows 10/11** (x64, WebView2). `forge`, `dramatis-cli`, and `dramatis-migrate` are cross-platform.
 - **Chat** requires a `.folio` and an LLM API endpoint. Search and inspection need only the corpus.
 
@@ -59,7 +64,7 @@ The corpus is resolved in order: `--folio <path>` (CLI) â†’ `$DRAMATIS_FOLIO` â†
 ### Desktop app
 
 ```sh
-cd ui && pnpm i                      # once
+cd ui && pnpm i --frozen-lockfile    # once
 pnpm dev                             # terminal 1: Vite dev server on 127.0.0.1:5173
 cd engine && cargo run -p dramatis   # terminal 2: debug desktop app
 ```
@@ -127,7 +132,7 @@ Omitting `--in-place` writes `<save>.v2.sqlite` next to the original (or `--out 
 
 ```sh
 cd forge
-make install                               # Python 3.13 venv + .[zh,tokens]
+make install                               # Python 3.15 venv + .[zh,tokens]
 export DRAMATIS_PACKS=/path/to/rules       # parent directory containing packs/<name>/
 export DRAMATIS_PACK=<name>
 

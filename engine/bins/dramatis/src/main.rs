@@ -43,7 +43,7 @@ fn main() {
             _ => {}
         })
         .setup(move |app| {
-            bindings.mount_events(app);
+            bindings.mount_events(app)?;
             shell::start(app)
         })
         .build(tauri::generate_context!())

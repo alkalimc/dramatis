@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ToSql, ToSqlOutput, ValueRef};
+use rusqlite::types::{Assign, FromSql, FromSqlError, FromSqlResult, ToSql, ValueRef};
 use serde::{Deserialize, Serialize};
 
 macro_rules! row_id {
@@ -13,8 +13,8 @@ macro_rules! row_id {
         pub struct $name(pub i64);
 
         impl ToSql for $name {
-            fn to_sql(&self) -> rusqlite::Result<ToSqlOutput<'_>> {
-                self.0.to_sql()
+            fn to_sql(&self, target: Assign<'_>) -> rusqlite::Result<()> {
+                self.0.to_sql(target)
             }
         }
 
@@ -63,8 +63,8 @@ impl fmt::Display for PersonId {
 }
 
 impl ToSql for PersonId {
-    fn to_sql(&self) -> rusqlite::Result<ToSqlOutput<'_>> {
-        self.0.to_sql()
+    fn to_sql(&self, target: Assign<'_>) -> rusqlite::Result<()> {
+        self.0.to_sql(target)
     }
 }
 
@@ -114,8 +114,8 @@ impl From<PersonId> for Actor {
 }
 
 impl ToSql for Actor {
-    fn to_sql(&self) -> rusqlite::Result<ToSqlOutput<'_>> {
-        Ok(ToSqlOutput::from(self.as_str()))
+    fn to_sql(&self, target: Assign<'_>) -> rusqlite::Result<()> {
+        self.as_str().to_sql(target)
     }
 }
 
@@ -153,8 +153,8 @@ macro_rules! text_enum {
         }
 
         impl ToSql for $name {
-            fn to_sql(&self) -> rusqlite::Result<ToSqlOutput<'_>> {
-                Ok(ToSqlOutput::from(self.as_str()))
+            fn to_sql(&self, target: Assign<'_>) -> rusqlite::Result<()> {
+                self.as_str().to_sql(target)
             }
         }
 

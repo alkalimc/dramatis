@@ -66,6 +66,8 @@ impl Handle {
 pub fn builder() -> tauri_specta::Builder<tauri::Wry> {
     tauri_specta::Builder::<tauri::Wry>::new()
         .commands(commands::handlers::collect())
+        // The UI and mock both consume tagged success and failure values.
+        .error_handling(tauri_specta::ErrorHandlingMode::Result)
         .events(events::collect())
         // Types here serialize and deserialize alike; one TS name per type, not three.
         .disable_serde_phases()

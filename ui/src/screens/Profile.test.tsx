@@ -26,6 +26,7 @@ test("the hamburger opens the drawer: the user, the places to go, night mode, th
 });
 
 test("night mode switches the theme and the choice is kept", async () => {
+  localStorage.setItem("ui.prefs", JSON.stringify({ theme: "dark" }));
   const user = userEvent.setup();
   const { store } = renderApp();
   const drawer = await openMenu(user);

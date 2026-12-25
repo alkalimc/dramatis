@@ -11,8 +11,7 @@ CONTRACT_FOLIO := $(CURDIR)/.contract/toy.folio
 .PHONY: install sync build test lint contract clean
 
 install:
-	uv venv --python 3.13
-	uv pip install -e '.[zh,tokens]' --group dev
+	uv sync --locked --all-extras --inexact
 	@# Use ./forge rather than the installed console script. On some machines every .pth
 	@# written into site-packages is flagged hidden and CPython's `site` skips it, so an
 	@# editable install succeeds and is then invisible to imports. The wrapper sets
@@ -30,7 +29,7 @@ contract:
 	DRAMATIS_CONTRACT_OUT=$(CONTRACT_FOLIO) $(PY) -m pytest -p no:cacheprovider \
 		tests/test_folio.py::test_contract_folio
 	cd ../engine && DRAMATIS_CONTRACT_FOLIO=$(CONTRACT_FOLIO) DRAMATIS_REQUIRE_CONTRACT=1 \
-		$(CARGO) test -p folio -p index --test contract
+		$(CARGO) test --locked -p folio -p index --test contract
 
 clean:
 	rm -rf .contract
