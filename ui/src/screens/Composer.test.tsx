@@ -378,7 +378,7 @@ test("a document adapter enables review and routes the original file to the adap
   const user = userEvent.setup();
   await user.type(within(dialog).getByLabelText("Add a caption"), "label");
   await user.click(within(dialog).getByRole("button", { name: "Send" }));
-  expect(send).toHaveBeenCalledWith("host", file, "label", null);
+  expect(send).toHaveBeenCalledWith("host", file, "label", null, expect.objectContaining({ signal: expect.any(AbortSignal), onProgress: expect.any(Function) }));
 });
 
 test("the keyboard can enter and dismiss the attachment tray without opening the picker", async () => {
@@ -393,4 +393,33 @@ test("the keyboard can enter and dismiss the attachment tray without opening the
   expect(document.activeElement).toBe(trigger);
   expect(trigger.getAttribute("aria-expanded")).toBe("false");
   expect(picker).not.toHaveBeenCalled();
+});
+
+test("document progress, cancellation and retry keep the file and caption together", async () => {
+  const send = vi.fn<import("../api").DocumentTransport["send"]>()
+    .mockImplementationOnce((_channel, _file, _caption, _reply, { signal, onProgress }) => {
+      onProgress(2);
+      return new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason)));
+    })
+    .mockRejectedValueOnce(new Error("offline"))
+    .mockResolvedValueOnce({ status: "ok", data: "done" });
+  const { actions } = renderWith(<ChannelView channel="host" />, {
+    patch: api => ({ ...api, documents: { accept: ["text/plain"], maxBytes: 100, send } }),
+  });
+  await act(() => actions.loadHistory("host"));
+  const file = new File(["note"], "note.txt", { type: "text/plain" });
+  fireEvent.drop(box(), { dataTransfer: { files: [file] } });
+  const dialog = within(await screen.findByRole("dialog", { name: "Send file" }));
+  const user = userEvent.setup();
+  await user.type(dialog.getByLabelText("Add a caption"), "draft");
+  const submit = dialog.getByRole("button", { name: "Send" });
+  await user.click(submit);
+  expect((await dialog.findByRole("progressbar") as HTMLProgressElement).position).toBe(0.5);
+  await user.click(dialog.getByRole("button", { name: "Stop upload" }));
+  expect(dialog.queryByRole("alert")).toBeNull();
+  await user.click(submit);
+  expect(await dialog.findByRole("alert")).toBeDefined();
+  await user.click(submit);
+  expect(send).toHaveBeenLastCalledWith("host", file, "draft", null, expect.anything());
+  expect(screen.queryByRole("dialog")).toBeNull();
 });

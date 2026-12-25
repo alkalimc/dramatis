@@ -15,6 +15,8 @@ pnpm dev
 
 | 开发入口 | 可以检查的内容 |
 | --- | --- |
+| [消息来源](http://127.0.0.1:5173/?view=sources&theme=dark) | 展开引用、原始版本、逐层 Esc 返回 |
+| [模拟文件上传](http://127.0.0.1:5173/?view=favorites&documents=1) | 拖入 TXT 或 PDF，查看进度、中断与重试。只模拟文件名和说明 |
 | [控件目录](http://127.0.0.1:5173/?view=controls&theme=light) | 昼夜主题、选择行、按钮状态、文本框与可搜索的图标目录 |
 | [模拟解锁](http://127.0.0.1:5173/?locked=1&view=unlock&theme=dark) | 浮动标签、错误提示、焦点恢复和返回存档选择器。只用测试数据 |
 | [设置](http://127.0.0.1:5173/?view=system&theme=dark) | 多级返回、搜索、焦点和滚动位置 |

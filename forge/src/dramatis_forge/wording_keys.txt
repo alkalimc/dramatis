@@ -70,7 +70,11 @@ attach.read
 attach.reading
 attach.replace
 attach.review
+attach.simulated
+attach.stop
 attach.unsupported
+attach.unsupported_file
+attach.uploading
 boilerplate.any
 boilerplate.start
 boilerplate.whole

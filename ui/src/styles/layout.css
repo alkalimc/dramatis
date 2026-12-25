@@ -548,7 +548,7 @@ button.drawer-item:hover,
   max-height: calc(100dvh - 8px);
   padding: var(--s-1);
   background: var(--raised);
-  border-radius: var(--r-md);
+  border-radius: calc(var(--r-xs) + var(--s-1) + 1px);
   box-shadow: var(--shadow-menu);
   border: 1px solid var(--line);
   overflow: auto;

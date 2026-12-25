@@ -11,6 +11,7 @@ import { highlightMentions } from "../lib/mention";
 import { bubbles, isBlank, speechOnly } from "../lib/scene";
 import { deliveryOf } from "../lib/ticks";
 import { useActions, useApi, useDispatch, useStore } from "../store";
+import { messageMenu, type MessageCommand } from "../frontend.config";
 import { SourcesPanel } from "./Citation";
 import { Avatar, HOST_ID, UserAvatar } from "../ui/Avatar";
 import { Dialog } from "../ui/Dialog";
@@ -266,6 +267,7 @@ const BubbleMessage = memo(function BubbleMessage({
   const members = useStore((s) => s.channels.find((c) => c.id === message.channel)?.participants);
   const mentions = useMemo(() => (kind === "group" && members ? members.map((p) => p.name) : NO_NAMES), [kind, members]);
   const parts = useMemo(() => bubbles(message.text, marker), [message.text, marker]);
+  const sourceButton = useRef<HTMLButtonElement>(null);
   const sourcesOpen = useStore((s) => Boolean(s.sourcesOpen[message.id]));
   const dispatch = useDispatch();
   const after = useStore((s) => {
@@ -320,38 +322,39 @@ const BubbleMessage = memo(function BubbleMessage({
     if (!await confirmAction(t("message.delete"), t("message.delete.chat.confirm"))) return;
     void deleteMessage(message.channel, message.id);
   };
-  // The one home for what can be done to a message, in this order. Each has a key too, on the focused message.
+  // Order is configurable. Availability belongs to the message and current turn.
   const menuItems = (): MenuItem[] => {
-    const out: MenuItem[] = [];
-    out.push({ label: t("message.reply"), icon: "reply", onSelect: reply });
+    const out: Partial<Record<MessageCommand, MenuItem>> = {};
+    out.reply = { label: t("message.reply"), icon: "reply", onSelect: reply };
     // A selection inside this message is what the user means to copy; otherwise the spoken text.
     const text = menuAt?.selection || speech;
-    if (text) out.push({ label: t("message.copy"), icon: "copy", onSelect: () => void navigator.clipboard?.writeText(text).catch(() => undefined) });
-    out.push({ label: t("message.forward"), icon: "forward", onSelect: forward });
-    if (playable && !playing) out.push({ label: t("message.play"), icon: "play", onSelect: play });
+    if (text) out.copy = { label: t("message.copy"), icon: "copy", onSelect: () => void navigator.clipboard?.writeText(text).catch(() => undefined) };
+    out.forward = { label: t("message.forward"), icon: "forward", onSelect: forward };
+    if (playable && !playing) out.play = { label: t("message.play"), icon: "play", onSelect: play };
     // Taking back in the favorites would take the saved messages after it too. While a reply
     // is expected only the latest message can go again: the engine abandons the reply first.
     if (mine && !favorites && (!inFlight || latestMine)) {
       const now = latestMine && (inFlight || failed);
-      out.push({
+      out.resend = {
         label: t("message.resend"),
         icon: "reset",
         onSelect: async () => {
           if (after > 0 && !await confirmAction(t("message.resend"), t("message.resend.confirm", { count: after }))) return;
           void (now ? resendNow(message.channel, message.id) : resend(message.channel, message.id));
         },
-      });
+      };
     }
     // Only the latest words of a person or the host can be written again.
     if (!mine && !favorites && !message.service && after === 0 && !inFlight) {
-      out.push({ label: t("message.regenerate"), icon: "reset", onSelect: () => void regenerate(message.channel, message.id) });
+      out.regenerate = { label: t("message.regenerate"), icon: "reset", onSelect: () => void regenerate(message.channel, message.id) };
     }
     if (message.cites.length > 0) {
-      out.push({ label: t("message.sources", { count: message.cites.length }), icon: "info", onSelect: () => dispatch({ type: "sources", message: message.id }) });
+      out.sources = { label: sourcesOpen ? t("sources.collapse") : t("message.sources", { count: message.cites.length }), icon: "info", onSelect: () => dispatch({ type: "sources", message: message.id }) };
     }
-    if (favorites) out.push({ label: t("message.delete"), icon: "trash", danger: true, separated: true, onSelect: remove });
-    else if (!inFlight) out.push({ label: t("message.delete"), icon: "trash", danger: true, separated: true, onSelect: removeHere });
-    return out;
+    if (favorites || !inFlight) {
+      out.delete = { label: t("message.delete"), icon: "trash", danger: true, separated: true, onSelect: favorites ? remove : removeHere };
+    }
+    return messageMenu.map((key) => out[key]).filter((item): item is MenuItem => !!item);
   };
   // Keys on the message itself, when it has the focus: R reply, F forward, Delete remove (favorites),
   // the menu key or Shift+F10 the whole menu.
@@ -362,6 +365,7 @@ const BubbleMessage = memo(function BubbleMessage({
     else if (e.key === "Delete" && favorites) remove();
     else if (e.key === "Delete" && !inFlight) removeHere();
     else if (e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey)) {
+      if (!menuItems().length) return;
       const r = (body.current ?? e.currentTarget).getBoundingClientRect();
       setMenuAt({ x: r.left + 24, y: r.top + 24 });
     } else return;
@@ -404,7 +408,7 @@ const BubbleMessage = memo(function BubbleMessage({
   const foot = (
     <div className="message-foot">
       {message.cites.length > 0 && (
-        <button type="button" className="link sources-toggle" aria-expanded={sourcesOpen} onClick={() => dispatch({ type: "sources", message: message.id })}>
+        <button type="button" ref={sourceButton} className="link sources-toggle" aria-expanded={sourcesOpen} onClick={() => dispatch({ type: "sources", message: message.id })}>
           {t("message.sources", { count: message.cites.length })}
         </button>
       )}
@@ -423,7 +427,7 @@ const BubbleMessage = memo(function BubbleMessage({
   // The sources unfold inside the bubble, above its foot.
   const withSources = (f: ReactNode) => (
     <>
-      {sourcesOpen && <SourcesPanel cites={message.cites} onClose={() => dispatch({ type: "sources", message: message.id })} />}
+      {sourcesOpen && <SourcesPanel cites={message.cites} onClose={() => { dispatch({ type: "sources", message: message.id }); sourceButton.current?.focus(); }} />}
       {f}
     </>
   );
@@ -445,7 +449,7 @@ const BubbleMessage = memo(function BubbleMessage({
     <article id={`m-${message.id}`} className={`message ${mine ? "from-user" : "from-other"}${first ? " first" : ""}${last ? " last" : ""}`} aria-label={name} tabIndex={0} aria-haspopup="menu" aria-expanded={!!menuAt} aria-keyshortcuts="Shift+F10"
       onKeyDown={onKeyDown}
       onContextMenu={(e) => {
-        if (e.defaultPrevented || !e.currentTarget.contains(e.target as Node)) return;
+        if (e.defaultPrevented || !e.currentTarget.contains(e.target as Node) || !menuItems().length) return;
         e.preventDefault();
         // Menu focus may collapse the browser selection. Capture only text in this bubble.
         const range = window.getSelection();

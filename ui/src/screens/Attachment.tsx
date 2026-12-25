@@ -94,6 +94,8 @@ type ReviewProps = {
   item: Attachment;
   caption: string;
   onCaption: (value: string) => void;
+  upload: { bytes?: number } | null;
+  onStop: () => void;
   onCancel: () => void;
   onReplace: () => void;
   onSend: () => void;
@@ -104,11 +106,11 @@ type ReviewProps = {
   onOriginal: (value: boolean) => void;
 };
 
-export function AttachmentReview({ item, caption, onCaption, onCancel, onReplace, onSend, busy, sendKey, error, original, onOriginal }: ReviewProps) {
+export function AttachmentReview({ upload, onStop, item, caption, onCaption, onCancel, onReplace, onSend, busy, sendKey, error, original, onOriginal }: ReviewProps) {
   const t = useT();
-  const { documents } = useApi();
+  const { documents, mock } = useApi();
   const title = t(item.kind === "picture" ? "attach.review" : "attach.document");
-  const close = () => { if (!busy) onCancel(); };
+  const close = () => { if (upload) onStop(); else if (!busy) onCancel(); };
   return (
     <Card title={title} onClose={close} className="attachment-review">
       <CardBar title={title} onClose={close} />
@@ -135,9 +137,11 @@ export function AttachmentReview({ item, caption, onCaption, onCancel, onReplace
               insertNewline(e.currentTarget, onCaption);
             }
           }} />
+        {mock && documents && (original || item.kind === "document") && <small className="muted">{t("attach.simulated")}</small>}
+        {upload && <progress aria-label={t("attach.uploading")} max={item.file.size} value={upload.bytes} />}
         {error && <p role="alert" className="danger">{error}</p>}
         <div className="row end">
-          <Button variant="text" onClick={close} disabled={busy}>{t("group.cancel")}</Button>
+          <Button variant="text" onClick={close} disabled={busy && !upload}>{t(upload ? "attach.stop" : "group.cancel")}</Button>
           <Button onClick={onSend} disabled={busy}><Icon name="send" size={18} />{t("composer.send")}</Button>
         </div>
       </div>

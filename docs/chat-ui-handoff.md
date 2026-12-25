@@ -67,9 +67,17 @@
 
 ### 普通文件适配
 
-[DocumentTransport](../ui/src/api/index.ts) 是可选的前端接口。由宿主声明 `accept` 的精确 MIME 列表、`maxBytes` 和异步 `send(channel, file, caption, replyTo)`。成功返回消息 ID，通过现有消息事件更新列表，失败返回 ApiError。未提供适配器时仅开放图片。图片 MIME 在列表内且大小满足约束时才显示按文件发送选项。
+[DocumentTransport](../ui/src/api/index.ts) 是可选的前端接口。由宿主声明 `accept` 的精确 MIME 列表、`maxBytes` 和异步 `send(channel, file, caption, replyTo, { signal, onProgress })`。成功返回消息 ID，通过现有消息事件更新列表，失败返回 ApiError。未提供适配器时仅开放图片。图片 MIME 在列表内且大小满足约束时才显示按文件发送选项。
 
-生产接入还需扩展消息附件类型，区分图片和文档，文档含不透明文件标识、显示名、类型和字节数。实现受权限约束的读取与另存，禁止以显示名拼接路径。同步历史、引用、转发、收藏、删除和磁盘用量。大文件建议流式传输及取消，增加进度事件后再显示进度条。当前未实现文档收取、批量相册、图片编辑或断点续传。修改 Rust 契约后执行 `cd engine && cargo test -p dramatis --test bindings`，再更新模拟实现和测试。
+上传过程中按累计字节数调用 `onProgress(bytes)`，不报告时显示不定进度。收到 `signal.abort` 时应中止传输、释放临时文件并尽快结束 Promise。若已经提交成功，仍返回成功 ID，避免重试产生重复消息。切换会话卸载输入框时也会触发中止。停留在当前会话时，中止和失败都保留文件、说明与引用目标。后端需重新校验内容和大小。开发预览 `?view=favorites&documents=1` 允许 TXT、PDF、PNG、JPEG，模拟文件上限 16 MiB，图片预览仍限 8 MiB。演示仅把文件名和说明写入内存聊天记录。
+
+生产接入还需扩展消息附件类型，区分图片和文档，文档含不透明文件标识、显示名、类型和字节数。实现受权限约束的读取与另存，禁止以显示名拼接路径。同步历史、引用、转发、收藏、删除和磁盘用量。大文件建议流式传输。当前未实现文档收取、批量相册、图片编辑或断点续传。修改 Rust 契约后执行 `cd engine && cargo test -p dramatis --test bindings`，再更新模拟实现和测试。
+
+### 消息命令与来源
+
+[配置文件](../ui/src/frontend.config.ts) 的 `messageMenu` 控制右键和 Shift+F10 菜单顺序，恢复已有命令只需加入对应键。省略菜单项不会禁用独立快捷键。新增业务能力需要在 [MessageView](../ui/src/screens/Message.tsx) 绑定处理器、可用条件、文案和必要的确认。重发仅限自己的非收藏消息，等待回复时只允许最近一次发送。重写仅限非收藏会话末尾的普通回复，生成中不可用。复制优先取本条选区。朗读要求有人物语音和可读内容。删除会检查生成状态与收藏夹语义。
+
+`resolveCitation` 应按页面、版本、片段和起止范围返回对应原文及链接。来源面板按上述字段和 API 实例缓存，失败可以重试。切换存档时应替换 API 实例。Esc 先折叠原文，再收起来源并将焦点还给消息。
 
 ### 验收边界
 

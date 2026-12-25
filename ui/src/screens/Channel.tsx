@@ -1,6 +1,7 @@
 import { MenuEntries } from "../ui/Menu";
 import { IconButton } from "../ui/ayu";
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { settle } from "../api";
 import type { ChannelId, ChannelSummary, Message, PersonRef } from "../api";
 import { useT, useUserName } from "../i18n";
 import { channelTitle } from "../lib/chats";
@@ -231,6 +232,9 @@ export function Composer({ channel }: { channel: ChannelId }) {
   const id = useId();
   const saved = useStore((s) => s.drafts[channel] ?? "");
   const [text, setText] = useState(saved);
+  const transfer = useRef<AbortController | null>(null);
+  const [upload, setUpload] = useState<{ bytes?: number } | null>(null);
+  useEffect(() => () => transfer.current?.abort(), []);
   const [originalFile, setOriginalFile] = useState<File | null>(null);
   const [failed, setFailed] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -242,7 +246,7 @@ export function Composer({ channel }: { channel: ChannelId }) {
   const item = pending.attachment;
   const image = item?.kind === "picture" ? item.image : null;
   const original = !!item && item.file === originalFile;
-  const error = pending.error ? t(`attach.${pending.error}`) : failed ? t("attach.failed") : "";
+  const error = pending.error ? t(pending.error === "unsupported" && api.documents ? "attach.unsupported_file" : `attach.${pending.error}`) : failed ? t("attach.failed") : "";
   useEffect(() => {
     setOriginalFile(null);
     setFailed(false);
@@ -317,6 +321,8 @@ export function Composer({ channel }: { channel: ChannelId }) {
 
   const send = async () => {
     if (busy || pending.reading || (!text.trim() && !item)) return;
+    const document = item && (item.kind === "document" || original) ? item.file : null;
+    if (document && !api.documents) return setFailed(true);
     setBusy(true);
     // Replies arrive as events; until the first one, say so. Set before the call so an
     // early event cannot be overtaken, and undone if the send itself fails. A note in
@@ -324,12 +330,33 @@ export function Composer({ channel }: { channel: ChannelId }) {
     if (!note) dispatch({ type: "awaiting", channel, on: true });
     setFailed(false);
     const reply = replyTo?.id ?? null;
-    const ok = await actions.attempt(item && api.documents && (item.kind === "document" || original)
-      ? api.documents.send(channel, item.file, text.trim(), reply)
-      : api.commands.sendMessage(channel, text.trim(), image, reply));
+    let sent: boolean;
+    let stopped = false;
+    if (document && api.documents) {
+      const controller = new AbortController();
+      transfer.current = controller;
+      setUpload({});
+      const transport = api.documents;
+      const result = await settle(Promise.resolve().then(() => transport.send(channel, document, text.trim(), reply, {
+        signal: controller.signal,
+        onProgress(bytes) {
+          if (transfer.current !== controller || controller.signal.aborted || !Number.isFinite(bytes)) return;
+          setUpload((prev) => ({ bytes: Math.min(document.size, Math.max(prev?.bytes ?? 0, bytes)) }));
+        },
+      })));
+      sent = result.ok;
+      stopped = controller.signal.aborted;
+      transfer.current = null;
+      setUpload(null);
+    } else {
+      sent = await actions.attempt(api.commands.sendMessage(channel, text.trim(), image, reply)) !== undefined;
+    }
     setBusy(false);
-    if (ok === undefined && item) setFailed(true);
-    if (ok === undefined) return note ? undefined : dispatch({ type: "awaiting", channel, on: false });
+    if (!sent) {
+      if (item && !stopped) setFailed(true);
+      if (!note) dispatch({ type: "awaiting", channel, on: false });
+      return;
+    }
     setText("");
     pending.reset();
     if (replyTo) dispatch({ type: "reply", channel, message: null });
@@ -346,7 +373,7 @@ export function Composer({ channel }: { channel: ChannelId }) {
         {!api.documents && <small>{t("attach.pictureHint")}</small>}
       </div>}
       {pending.review && item && createPortal(
-        <AttachmentReview item={item} caption={text} onCaption={setText} onCancel={pending.reset}
+        <AttachmentReview item={item} caption={text} onCaption={setText} onCancel={pending.reset} upload={upload} onStop={() => transfer.current?.abort()}
           onReplace={() => file.current?.click()} onSend={() => void send()} busy={busy || pending.reading}
           sendKey={sendKey} error={error} original={original} onOriginal={(on) => setOriginalFile(on ? item.file : null)} />, document.body)}
       <form ref={form}

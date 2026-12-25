@@ -319,6 +319,8 @@ test("no footer menu button; context and keyboard menus remain available with so
   article.focus();
   await user.keyboard("{Shift>}{F10}{/Shift}");
   expect(await screen.findByRole("menuitem", { name: "Copy text" })).toBeDefined();
+  await user.click(screen.getByRole("menuitem", { name: "Fold the sources" }));
+  expect(container.querySelector(".sources-panel")).toBeNull();
 });
 
 test("the user's message shows one tick while a reply is under way and two when it is done", async () => {
@@ -569,4 +571,23 @@ test("copy from a message menu preserves the selection even after focus moves", 
   await user.click(await screen.findByRole("menuitem", { name: "Copy text" }));
   expect(write).toHaveBeenCalledWith("ledger");
   write.mockRestore();
+});
+
+test("distinct spans resolve separately and Escape folds one source level at a time", async () => {
+  const user = userEvent.setup();
+  const message = { ...base, text: "Two passages", cites: [cites[0], { ...cites[0], span_from: 6, span_to: 12 }] };
+  const { api } = renderWith(<MessageView message={message} showPlay={false} />);
+  const lookup = vi.spyOn(api.commands, "resolveCitation");
+  const trigger = screen.getByRole("button", { name: "Sources (2)" });
+  await user.click(trigger);
+  expect(lookup).toHaveBeenCalledTimes(2);
+  const panel = screen.getByRole("complementary", { name: "Sources" });
+  const [entry] = within(panel).getAllByRole("button", { expanded: false });
+  await user.click(entry);
+  await user.keyboard("{Escape}");
+  expect(entry.getAttribute("aria-expanded")).toBe("false");
+  expect(document.activeElement).toBe(entry);
+  await user.keyboard("{Escape}");
+  expect(document.activeElement).toBe(trigger);
+  expect(trigger.getAttribute("aria-expanded")).toBe("false");
 });

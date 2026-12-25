@@ -10,3 +10,9 @@ export const destinations = {
   roster: { icon: "people", screen: RosterPage },
   world: { icon: "world", screen: WorldPage },
 } satisfies Record<Page, { icon: IconName; screen: ComponentType }>;
+
+/** Order or omit existing commands here. MessageView enforces availability and confirmation. */
+export type MessageCommand = "reply" | "copy" | "forward" | "play" | "resend" | "regenerate" | "sources" | "delete";
+export const messageMenu: readonly MessageCommand[] = [
+  "reply", "copy", "forward", "play", "resend", "regenerate", "sources", "delete",
+];

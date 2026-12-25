@@ -23,11 +23,17 @@ type PayloadOf<E> = E extends { listen(cb: (event: { payload: infer P }) => void
 /** One entry per generated event, so a new event fails to compile until it is handled. */
 export type Events = { [K in keyof typeof gen.events]: EventSource<PayloadOf<(typeof gen.events)[K]>> };
 
+export interface UploadOptions {
+  signal: AbortSignal;
+  /** Bytes accepted so far. Omit for an indeterminate progress bar. */
+  onProgress(bytes: number): void;
+}
+
 /** Optional transport for original documents. Absent until storage and delivery are supported. */
 export interface DocumentTransport {
   accept: readonly string[];
   maxBytes: number;
-  send(channel: gen.ChannelId, file: File, caption: string, replyTo: gen.MessageId | null): Result<gen.MessageId>;
+  send(channel: gen.ChannelId, file: File, caption: string, replyTo: gen.MessageId | null, options: UploadOptions): Result<gen.MessageId>;
 }
 
 export interface Api {
@@ -46,7 +52,22 @@ export function tauriApi(): Api {
 
 export function mockApi(params: URLSearchParams, opts?: MockOptions): Api {
   const mock = createMock(params, opts);
-  return { ...mock, mediaUrl: (p) => p, mock: true };
+  const api: Api = { ...mock, mediaUrl: (p) => p, mock: true };
+  if (import.meta.env.DEV && params.get("documents") === "1") {
+    api.documents = {
+      accept: ["text/plain", "application/pdf", "image/png", "image/jpeg"],
+      maxBytes: 16 * 1024 * 1024,
+      async send(channel, file, caption, reply, { signal, onProgress }) {
+        for (let step = 1; step <= 20; step++) {
+          await new Promise((resolve) => setTimeout(resolve, 150));
+          signal.throwIfAborted();
+          onProgress(Math.floor(file.size * step / 20));
+        }
+        return mock.commands.sendMessage(channel, [file.name, caption].filter(Boolean).join("\n"), null, reply);
+      },
+    };
+  }
+  return api;
 }
 
 function inTauri(): boolean {
