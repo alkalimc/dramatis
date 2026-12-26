@@ -293,6 +293,14 @@ pub fn tidy(text: &str, names: &[&str], marks: &[&str]) -> String {
             out.push(line.to_owned());
             continue;
         }
+        // Some models omit the brackets around a trailing internal memory tag.
+        if trimmed
+            .trim_end()
+            .strip_prefix("#m")
+            .is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
+        {
+            continue;
+        }
         let line = strip_name(line, names);
         let (clean, had) = strip_tags(&line);
         if had && clean.trim().is_empty() {

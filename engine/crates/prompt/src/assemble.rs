@@ -7,7 +7,7 @@
 use std::collections::HashSet;
 
 use folio::Unit;
-use index::{Hit, Item, Level, SearchResponse};
+use index::{Hit, Item, Level, SearchResponse, Source};
 use world::fact::Fact;
 use world::trust::Tone;
 use world::{FactKind, Outcome, Owner};
@@ -45,7 +45,11 @@ fn block_a_with(ctx: &Ctx<'_>, rules: &str, group: bool, proposing: bool) -> Str
         parts.push(ctx.fill("harness.about", &[("about", about)]));
     }
     parts.push(ctx.fill(
-        "harness.output",
+        if rules == "harness.rules.host" {
+            "harness.output.host"
+        } else {
+            "harness.output"
+        },
         &[("open", ctx.scene.0), ("close", ctx.scene.1)],
     ));
     parts.push(ctx.fill("harness.citation", &[]));
@@ -67,10 +71,10 @@ fn block_a_with(ctx: &Ctx<'_>, rules: &str, group: bool, proposing: bool) -> Str
             "harness.propose",
             &[("find", marks.find), ("group", marks.group)],
         ));
-        // Only a direct chat can reach into a group; inside one the person is already there.
-        if !group {
-            parts.push(ctx.fill("harness.say", &[("say", marks.say)]));
-        }
+    }
+    if !group && rules == "harness.rules" {
+        let mark = closing_marks(ctx.wording, false, true).say;
+        parts.push(ctx.fill("harness.say", &[("say", mark)]));
     }
     parts.join("\n\n")
 }
@@ -409,6 +413,7 @@ pub fn material(
     seen: &mut HashSet<String>,
     low_hits: usize,
     note_low: bool,
+    speaker: Option<&str>,
 ) -> Material {
     let level = resp.confidence.level;
     let low = level == Level::Low;
@@ -427,16 +432,23 @@ pub fn material(
     if low && note_low {
         blocks.push(low_note(ctx));
     }
-    let push_unit =
-        |u: &Unit, out: &mut Material, blocks: &mut Vec<String>, seen: &mut HashSet<String>| {
-            out.shown.push(u.id.clone());
-            if seen.insert(u.id.clone()) {
-                out.new.push(u.id.clone());
-                blocks.push(unit_block(ctx, u));
-            } else {
-                blocks.push(format!("[#{}]", u.id));
-            }
-        };
+    let push_unit = |u: &Unit,
+                     label: Option<&str>,
+                     out: &mut Material,
+                     blocks: &mut Vec<String>,
+                     seen: &mut HashSet<String>| {
+        out.shown.push(u.id.clone());
+        if seen.insert(u.id.clone()) {
+            out.new.push(u.id.clone());
+            let block = unit_block(ctx, u);
+            blocks.push(match (speaker, label) {
+                (Some(name), Some(key)) => format!("{}\n{block}", ctx.fill(key, &[("name", name)])),
+                _ => block,
+            });
+        } else {
+            blocks.push(format!("[#{}]", u.id));
+        }
+    };
     // Excluded ids ranked inside the window come first: they are the best matches.
     for id in &resp.excluded {
         out.shown.push(id.clone());
@@ -444,21 +456,41 @@ pub fn material(
     }
     let shown = if low { low_hits } else { resp.hits.len() };
     for Hit {
-        item, neighbours, ..
+        item,
+        neighbours,
+        source,
+        ..
     } in resp.hits.iter().take(shown)
     {
         match item {
             Item::Unit(u) => {
-                push_unit(u, &mut out, &mut blocks, seen);
+                let label = source.as_ref().map(|s| match s {
+                    Source::Own => "harness.source.own",
+                    Source::Lived => "harness.source.lived",
+                    Source::InScope => "harness.source.scope",
+                    Source::OutOfScope => "harness.source.other",
+                    Source::Memory => "harness.source.memory",
+                });
+                push_unit(u, label, &mut out, &mut blocks, seen);
                 for n in neighbours.iter().filter(|_| !low) {
-                    push_unit(n, &mut out, &mut blocks, seen);
+                    push_unit(
+                        n,
+                        Some("harness.source.context"),
+                        &mut out,
+                        &mut blocks,
+                        seen,
+                    );
                 }
             }
             Item::Memory { id, text } => {
                 out.shown.push(id.clone());
                 if seen.insert(id.clone()) {
                     out.new.push(id.clone());
-                    blocks.push(format!("[#{id}] {}", ctx.names.sub(text.trim())));
+                    blocks.push(format!(
+                        "{}\n[#{id}] {}",
+                        ctx.fill("harness.source.memory", &[]),
+                        ctx.names.sub(text.trim())
+                    ));
                 } else {
                     blocks.push(format!("[#{id}]"));
                 }
@@ -857,18 +889,18 @@ pub fn text_call(raw: &str) -> Option<(String, String, String)> {
     if !(before.is_empty() || before.ends_with('\n')) {
         return None;
     }
-    let tail = &raw[at + "tool_call".len()..];
-    let json = &tail[tail.find('{')?..];
-    let value = serde_json::Deserializer::from_str(json)
-        .into_iter::<serde_json::Value>()
-        .next()?
-        .ok()?;
+    let tail = raw[at + "tool_call".len()..].trim();
+    let json = tail.strip_suffix("```").unwrap_or(tail).trim();
+    let value: serde_json::Value = serde_json::from_str(json).ok()?;
+    if value.as_object()?.len() != 2 {
+        return None;
+    }
     let name = value.get("name")?.as_str()?.to_owned();
-    let args = match value.get("arguments") {
-        Some(serde_json::Value::String(s)) => s.clone(),
-        Some(v) => v.to_string(),
-        None => "{}".to_owned(),
+    let args = match value.get("arguments")? {
+        serde_json::Value::String(s) => serde_json::from_str::<serde_json::Value>(s).ok()?,
+        v => v.clone(),
     };
+    let args = args.as_object().map(|_| args.to_string())?;
     Some((name, args, before.trim_end().to_owned()))
 }
 

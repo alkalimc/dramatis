@@ -23,26 +23,55 @@ use crate::types::Mode;
 
 // ---- shared ----
 
-/// Search the archive for passages about something.
+/// Some transports quote numeric fields. Accept only unsigned decimal
+/// integers and keep the same range checks in both dispatch paths.
+fn optional_count<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u8>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Count {
+        Number(u8),
+        Text(String),
+    }
+    Option::<Count>::deserialize(d)?
+        .map(|n| match n {
+            Count::Number(n) => Ok(n),
+            Count::Text(s) if s.bytes().all(|b| b.is_ascii_digit()) => {
+                s.parse().map_err(serde::de::Error::custom)
+            }
+            Count::Text(_) => Err(serde::de::Error::custom("expected a nonnegative integer")),
+        })
+        .transpose()
+}
+
+/// Search local sources by keyword. Results have a title, source, snippet and id.
+/// Use get_chunk with that id for exact wording or context. Memories are already complete.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Search {
     /// What to look for, in plain words.
+    #[serde(alias = "q")]
     pub query: String,
     /// Only passages about these people (roster ids).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub persons: Option<Vec<String>>,
+    /// Maximum results, from 1 to 8. Defaults to 4.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "optional_count")]
+    #[schemars(with = "Option<u8>", range(min = 1, max = 8))]
+    pub limit: Option<u8>,
 }
 
-/// Read one passage in full, optionally with its neighbours.
+/// Open one local search result by id. Returns full text and optional adjacent passages in reading order.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct GetChunk {
-    /// The passage id, as shown in `[#id]`.
+    /// The exact id from a search result, or the id inside [#id].
+    #[serde(alias = "ref_id")]
     pub id: String,
     /// How many adjacent passages to include on each side.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(range(min = 0, max = 3))]
+    #[serde(deserialize_with = "optional_count")]
+    #[schemars(with = "Option<u8>", range(min = 0, max = 3))]
     pub neighbours: Option<u8>,
 }
 
@@ -192,6 +221,7 @@ pub struct Digest {}
 #[serde(deny_unknown_fields)]
 pub struct FindPeople {
     /// The subject, in plain words. The one the user picks is told it as the reason.
+    #[serde(rename = "query", alias = "topic", alias = "q")]
     pub topic: String,
 }
 
@@ -230,22 +260,14 @@ pub enum TargetKind {
     Group,
 }
 
-/// Search the whole archive. Sees every passage and no memories.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct HostSearch {
-    /// What to look for, in plain words.
-    pub query: String,
-    /// Only passages about these people (roster ids).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub persons: Option<Vec<String>>,
-}
+/// Same input contract. The host searches the archive without private memories.
+pub type HostSearch = Search;
 
-/// Write down one thing for the user. Only when the user asks.
+/// Save a note visible to everyone only when the user asks. Copy their exact words from this message.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct HostRemember {
-    /// The thing to remember, as one short sentence.
+    /// A verbatim excerpt of the current user message.
     pub text: String,
 }
 

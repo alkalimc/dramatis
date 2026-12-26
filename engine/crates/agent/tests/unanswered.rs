@@ -22,7 +22,7 @@ async fn a_failed_tool_does_not_break_the_next_turn() {
     let ch = direct(&e, "ann");
     e.agent.with_world(|w| {
         w.execute_batch(
-            "CREATE TRIGGER no_facts BEFORE INSERT ON channel_participant
+            "CREATE TRIGGER refuse_join BEFORE INSERT ON session WHEN NEW.cause = 'join'
              BEGIN SELECT RAISE(ABORT, 'disk'); END",
         )
         .unwrap();
@@ -30,7 +30,7 @@ async fn a_failed_tool_does_not_break_the_next_turn() {
     e.fake.push([call("request_join", json!({"person": "bo"}))]);
     e.agent.send(ch, "note this", None).await.unwrap_err();
     e.agent
-        .with_world(|w| w.execute_batch("DROP TRIGGER no_facts").unwrap());
+        .with_world(|w| w.execute_batch("DROP TRIGGER refuse_join").unwrap());
 
     e.fake.push([say("Back again.")]);
     e.agent.send(ch, "hello?", None).await.unwrap();
@@ -40,6 +40,52 @@ async fn a_failed_tool_does_not_break_the_next_turn() {
     assert!(mentions(&bodies, 1, "The tool did not finish."));
     assert!(mentions(&bodies, 1, "tool_result"));
     assert_prefix_chain(&bodies);
+}
+
+#[tokio::test]
+async fn a_cancelled_or_failed_visit_does_not_leave_the_guest_present() {
+    for cancel in [true, false] {
+        let e = env(WireApi::Chat);
+        let ch = direct(&e, "ann");
+        let guest_present = || {
+            e.agent.with_world(|w| {
+                world::channel::get(w, ch)
+                    .unwrap()
+                    .has(&world::Actor::Person(p("bo")))
+            })
+        };
+        e.fake.push([
+            call("request_join", json!({"person": "bo"})),
+            if cancel {
+                Reply::Pending
+            } else {
+                Reply::Fail("offline".into())
+            },
+        ]);
+        if cancel {
+            let mut visit = Box::pin(e.agent.send(ch, "who knows about blades?", None));
+            assert!(futures::poll!(&mut visit).is_pending());
+            assert_eq!(e.fake.left(), 0);
+            assert!(guest_present());
+            drop(visit);
+        } else {
+            e.agent
+                .send(ch, "who knows about blades?", None)
+                .await
+                .unwrap_err();
+        }
+        assert!(!guest_present());
+        assert!(
+            !e.agent
+                .with_world(|w| world::session::is_thawed(w, &p("bo")).unwrap())
+        );
+        e.fake.push([say("Back again.")]);
+        e.agent.send(ch, "hello?", None).await.unwrap();
+        let requests = e.fake.bodies();
+        assert_eq!(requests.len(), 3);
+        assert!(mentions(&requests, 2, "You are ann."));
+        assert!(!mentions(&requests, 2, "You are bo."));
+    }
 }
 
 #[tokio::test]

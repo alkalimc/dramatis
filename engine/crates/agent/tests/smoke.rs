@@ -1,5 +1,10 @@
 //! Manual smoke test against a real endpoint. Never run in CI (`#[ignore]`): it makes
-//! three real model calls and spends real quota.
+//! real model calls and spends real quota.
+//! SERMO_SMOKE_MODE=native or text temporarily uses the chat role for both
+//! kinds of conversation. This tests the transport instead of cache billing.
+//! SERMO_SMOKE_EXPECT checks the saved facts for a substring after wrap-up.
+//! SERMO_SMOKE_RECALL asks a final question in a fresh segment with zero
+//! prior messages. It also checks the reply for that substring, if supplied.
 //!
 //! ```sh
 //! SERMO_SMOKE_FOLIO=/path/to/corpus.folio \
@@ -103,8 +108,32 @@ impl Transport for ShowUsage {
 async fn two_turns_and_a_wrapup_hit_the_cache() {
     let folio = std::env::var("SERMO_SMOKE_FOLIO").expect("SERMO_SMOKE_FOLIO");
     let endpoints = std::env::var("SERMO_SMOKE_ENDPOINTS").expect("SERMO_SMOKE_ENDPOINTS");
-    let endpoints =
+    let mut endpoints =
         api::endpoints::Endpoints::from_toml(&std::fs::read_to_string(endpoints).unwrap()).unwrap();
+    let mode = std::env::var("SERMO_SMOKE_MODE").ok();
+    if let Some(mode) = &mode {
+        assert!(matches!(mode.as_str(), "native" | "text"));
+        let roles = endpoints.roles.as_mut().unwrap();
+        roles.host = None;
+        let chat = &roles.chat;
+        let profile = endpoints
+            .profiles
+            .iter_mut()
+            .find(|p| p.name == chat.profile)
+            .unwrap();
+        if !profile.models.iter().any(|m| m.id == chat.model) {
+            profile.models.push(api::endpoints::Model {
+                id: chat.model.clone(),
+                ..Default::default()
+            });
+        }
+        profile
+            .models
+            .iter_mut()
+            .find(|m| m.id == chat.model)
+            .unwrap()
+            .native_tools = Some(mode == "native");
+    }
     let per_request_chat = {
         let chat = &endpoints.roles.as_ref().expect("no chat role").chat;
         endpoints
@@ -112,10 +141,15 @@ async fn two_turns_and_a_wrapup_hit_the_cache() {
             .and_then(|p| p.models.iter().find(|m| m.id == chat.model))
             .is_some_and(|m| m.per_request())
     };
+    let recall = std::env::var("SERMO_SMOKE_RECALL").ok();
+    let mut config = Config::default();
+    if recall.is_some() {
+        config.agent.roll.tail = 0;
+    }
     let agent = Agent::new(Parts {
         world: world::World::in_memory().unwrap(),
         index: index::Index::open(&folio, Default::default()).unwrap(),
-        config: Config::default(),
+        config,
         endpoints,
         keys: Arc::new(Keys),
         llm: if std::env::var_os("SERMO_SMOKE_USAGE").is_some()
@@ -154,6 +188,11 @@ async fn two_turns_and_a_wrapup_hit_the_cache() {
     }
     if !is_host {
         agent.wrapup(ch).await.unwrap();
+        if let Some(ref question) = recall {
+            // This entire world lives only for the duration of this test.
+            agent.with_world(|w| world::log::discard_stale(w, "new test segment").unwrap());
+            agent.send(ch, question, None).await.unwrap();
+        }
     }
     for m in agent.history(ch, None, 50).unwrap() {
         println!("{:?}: {}", m.author, m.text);
@@ -187,7 +226,14 @@ async fn two_turns_and_a_wrapup_hit_the_cache() {
     for r in &rows {
         println!("{} {} {} {}", r.0, r.1, r.2, r.3);
     }
-    if is_host {
+    if let Ok(expected) = std::env::var("SERMO_SMOKE_EXPECT") {
+        assert!(facts.iter().any(|(_, text, _, _)| text.contains(&expected)));
+        if recall.is_some() && !is_host {
+            let reply = agent.history(ch, None, 1).unwrap().pop().unwrap();
+            assert!(reply.text.contains(&expected), "recall failed");
+        }
+    }
+    if is_host || mode.is_some() {
         return;
     }
     assert!(rows.len() >= 2, "{rows:?}");

@@ -254,19 +254,57 @@ async fn wrapup_is_refused_in_an_ordinary_turn() {
 }
 
 #[tokio::test]
-async fn wrapup_is_skipped_without_a_forced_tool() {
-    let e = env_with(endpoints(WireApi::Responses, false, None), |_| {});
-    let ch = direct(&e, "ann");
-    e.fake.push([say("hi")]);
-    e.agent.send(ch, "hello", None).await.unwrap();
-    e.agent.wrapup(ch).await.unwrap();
-    assert_eq!(e.fake.bodies().len(), 1, "no wrap-up call");
+async fn wrapup_uses_json_when_a_native_tool_cannot_be_forced() {
+    for wire in [WireApi::Responses, WireApi::Chat] {
+        let e = env_with(endpoints(wire, false, None), |_| {});
+        let ch = direct(&e, "ann");
+        let doc = json!({
+            "facts": [{"kind": "fact", "text": "Prefers jasmine tea", "due": null}],
+            "hurt": null,
+            "summary": null,
+        });
+        e.fake.push([say("Noted."), say(&doc.to_string())]);
+        e.agent
+            .send(ch, "I prefer jasmine tea", None)
+            .await
+            .unwrap();
+        e.agent.wrapup(ch).await.unwrap();
+        let sent = e.fake.json();
+        assert_eq!(sent.len(), 2, "{wire:?}");
+        assert!(
+            sent[0]["tools"].is_array(),
+            "normal turns keep native tools"
+        );
+        assert!(!sent[0]["tools"].to_string().contains("wrapup"));
+        let close = &sent[1];
+        assert!(close.get("stream").is_none());
+        assert!(close.get("tools").is_none() && close.get("tool_choice").is_none());
+        let schema = match wire {
+            WireApi::Responses => &close["text"]["format"]["schema"],
+            WireApi::Chat => &close["response_format"]["json_schema"]["schema"],
+            WireApi::Messages => unreachable!(),
+        };
+        assert!(
+            schema["properties"]["facts"].is_object(),
+            "{wire:?}: {close}"
+        );
+        assert!(
+            list(close)
+                .last()
+                .unwrap()
+                .to_string()
+                .contains("JSON object")
+        );
+        let facts = e.agent.with_world(|w| fact::all(w, false).unwrap());
+        assert_eq!(facts.len(), 1);
+        assert_eq!(facts[0].kind, FactKind::Fact);
+        assert_eq!(facts[0].text, "Prefers jasmine tea");
+    }
 }
 
 #[tokio::test]
 async fn on_the_messages_protocol_the_wrapup_is_asked_in_words() {
-    // `tool_choice` stays `auto` whatever the model can do; a reply without the call is no
-    // wrap-up, exactly as for a model that cannot be forced.
+    // Messages keeps `tool_choice` at `auto`. A reply without the call writes nothing.
     let e = env_with(endpoints(WireApi::Messages, false, None), |_| {});
     let ch = direct(&e, "ann");
     e.fake.push([say("hi"), say("Nothing to add.")]);
@@ -432,7 +470,7 @@ async fn emulated_tools_are_left_out_of_every_turn() {
     assert!(json[0].get("tools").is_none() && json[0].get("tool_choice").is_none());
     // The wrap-up asks for structured output instead.
     assert!(json[1].get("tools").is_none() && json[1].get("tool_choice").is_none());
-    assert_eq!(json[1]["response_format"]["type"], "json_schema");
+    assert!(json[1].get("response_format").is_none());
 }
 
 #[tokio::test]
@@ -481,12 +519,11 @@ async fn an_emulated_wrapup_asks_for_json_and_applies_it() {
     e.agent.wrapup(ch).await.unwrap();
     let mut sent = e.fake.json();
     let last = sent.pop().unwrap();
-    // A structured-output request is one whole reply; the turn before it streamed.
+    // Text transports only require ordinary completion support.
     assert_eq!(sent[0]["stream"], true);
-    assert!(last.get("stream").is_none());
+    assert_eq!(last["stream"], true);
     assert!(last.get("tools").is_none() && last.get("tool_choice").is_none());
-    assert_eq!(last["response_format"]["type"], "json_schema");
-    assert!(last["response_format"]["json_schema"]["schema"]["properties"]["facts"].is_object());
+    assert!(last.get("response_format").is_none());
     // The closing line asks out of character and names no note-taking.
     let ask = list(&last).last().unwrap().to_string();
     assert!(ask.contains("JSON object") && !ask.contains("note") && !ask.contains("save"));
@@ -497,7 +534,7 @@ async fn an_emulated_wrapup_asks_for_json_and_applies_it() {
 }
 
 #[tokio::test]
-async fn a_structured_wrapup_is_not_streamed_on_any_wire() {
+async fn a_text_wrapup_needs_only_a_plain_completion_on_every_wire() {
     for wire in WIRES {
         let mut ep = endpoints(wire, true, None);
         ep.profiles[0].models[0].native_tools = Some(false);
@@ -511,7 +548,7 @@ async fn a_structured_wrapup_is_not_streamed_on_any_wire() {
         e.agent.wrapup(ch).await.unwrap();
         let sent = e.fake.json();
         assert_eq!(sent[0].get("stream"), Some(&json!(true)), "{wire:?}");
-        assert!(sent[1].get("stream").is_none(), "{wire:?}");
+        assert_eq!(sent[1]["stream"], true, "{wire:?}");
         assert_eq!(
             e.agent.with_world(|w| fact::all(w, false).unwrap()).len(),
             1,
@@ -1195,28 +1232,73 @@ async fn an_unusable_audience_answer_falls_back_to_the_plain_rule() {
 }
 
 #[tokio::test]
-async fn a_colleague_pulled_in_joins_the_log_as_an_entry() {
-    let e = env(WireApi::Chat);
-    let ch = direct(&e, "ann");
-    e.fake.push([
-        call("request_join", json!({"topic": "forge blade steel"})),
-        say("Bo here: northern steel."),
-    ]);
-    e.agent
-        .send(ch, "who knows about blades?", None)
-        .await
-        .unwrap();
-    assert_prefix_chain(&e.fake.bodies());
-    let json = e.fake.json();
-    let joined = list(&json[1]).last().unwrap().to_string();
-    assert!(joined.contains("You are bo.") && joined.contains("bo joins the conversation."));
-    let segs = segments(&e.agent, ch);
-    assert!(
-        !body_text(&segs[0].prefix_b).contains("You are bo."),
-        "prefix untouched"
-    );
-    let ch_now = e.agent.with_world(|w| channel::get(w, ch).unwrap());
-    assert!(ch_now.has(&Actor::Person(p("bo"))));
+async fn a_colleague_gets_one_isolated_question_and_leaves_the_roster_unchanged() {
+    for wire in WIRES {
+        for group in [false, true] {
+            let e = env(wire);
+            let ch = if group {
+                e.agent.create_group(&[p("ann"), p("dee")], None).unwrap()
+            } else {
+                direct(&e, "ann")
+            };
+            let members = || {
+                e.agent
+                    .with_world(|w| channel::get(w, ch).unwrap().participants)
+            };
+            let before = members();
+            e.fake.push([
+                say("EARLIER_ANSWER"),
+                call("request_join", json!({"topic": "forge blade steel"})),
+                say("Bo here: northern steel."),
+            ]);
+            e.agent
+                .send(ch, "ann, EARLIER_QUESTION", None)
+                .await
+                .unwrap();
+            let question = "ann, who knows about blades?";
+            e.agent.send(ch, question, None).await.unwrap();
+            let bodies = e.fake.bodies();
+            assert_eq!(bodies.len(), 3, "{wire:?}, group={group}");
+            assert_prefix_chain(&bodies[..2]);
+            let requests = e.fake.json();
+            let owner = requests[1].to_string();
+            assert!(owner.contains("EARLIER_QUESTION") && owner.contains("EARLIER_ANSWER"));
+            assert_guest_request(&requests[2], question);
+            let segs = segments(&e.agent, ch);
+            assert_eq!(segs.len(), 1);
+            assert!(!body_text(&segs[0].prefix_b).contains("You are bo."));
+            let log = log_bytes(&e.agent, ch);
+            assert!(log.contains("Bo here: northern steel."));
+            assert!(!log.contains("You are bo."));
+            assert_eq!(members(), before);
+            assert!(
+                e.agent
+                    .with_world(|w| world::session::current(w, ch, &p("bo")).unwrap().is_none())
+            );
+        }
+    }
+}
+
+fn assert_guest_request(request: &Value, question: &str) {
+    let body = request.to_string();
+    assert!(body.contains("You are bo."), "{body}");
+    assert!(request.get("tools").is_none() && request.get("tool_choice").is_none());
+    let turns: Vec<_> = list(request)
+        .iter()
+        .filter(|m| m["role"] != "system")
+        .collect();
+    assert_eq!(turns.len(), 1, "{body}");
+    assert_eq!(turns[0]["role"], "user");
+    assert!(turns[0].to_string().contains(question), "{body}");
+    for denied in [
+        "You are ann.",
+        "You are dee.",
+        "EARLIER_QUESTION",
+        "EARLIER_ANSWER",
+        "request_join",
+    ] {
+        assert!(!body.contains(denied), "{body}");
+    }
 }
 
 #[tokio::test]
@@ -1951,30 +2033,46 @@ async fn a_colleague_never_reads_memories_he_was_not_there_for() {
         );
         fact::write(w, &new, T0).unwrap();
     });
-    e.fake.push([say("Mm.")]);
-    e.agent.send(ch, "jasmine tea", None).await.unwrap();
+    e.fake.push([
+        say("EARLIER_ANSWER"),
+        call("request_join", json!({"person": "bo"})),
+        say("Bo: GUEST_ANSWER"),
+        say("Ann: back to tea."),
+    ]);
+    e.agent
+        .send(ch, "jasmine tea EARLIER_QUESTION", None)
+        .await
+        .unwrap();
     assert!(
         log_bytes(&e.agent, ch).contains("secret"),
         "alone with ann it is hers"
     );
-    e.fake.push([
-        call("request_join", json!({"person": "bo"})),
-        call("wrapup", json!({"facts": []})),
-        say("Bo: hello."),
-    ]);
-    e.agent
-        .send(ch, "ask bo about the forge blade", None)
-        .await
-        .unwrap();
+    let question = "ask bo about the forge blade";
+    e.agent.send(ch, question, None).await.unwrap();
+    assert!(
+        !e.agent
+            .with_world(|w| channel::get(w, ch).unwrap().has(&Actor::Person(p("bo"))))
+    );
+    e.agent.send(ch, "and the tea?", None).await.unwrap();
     let segs = segments(&e.agent, ch);
-    assert_eq!(segs.len(), 2, "rolled before bo spoke");
-    let bodies = e.fake.bodies();
-    let bo = body_text(bodies.last().unwrap());
-    assert!(bo.contains("You are bo.") && !bo.contains("secret"), "{bo}");
-    assert!(!body_text(&segs[1].prefix_c).contains("secret"));
-    assert!(body_text(&segs[1].prefix_c).contains("ask bo about the forge blade"));
+    assert_eq!(segs.len(), 1, "a guest does not roll the owner's segment");
+    let requests = e.fake.json();
+    assert_eq!(requests.len(), 4);
+    assert_guest_request(&requests[2], question);
+    assert!(!requests[2].to_string().contains("secret"));
+    let owner = requests[3].to_string();
+    assert!(owner.contains("secret"));
+    assert!(
+        list(&requests[3])
+            .iter()
+            .any(|m| m["role"] == "assistant" && m["content"] == "GUEST_ANSWER")
+    );
+    assert!(!owner.contains("You are bo."));
+    let mut bodies = e.fake.bodies();
+    bodies.remove(2);
+    assert_prefix_chain(&bodies);
     let shapes: Vec<String> = meter(&e.agent).into_iter().map(|r| r.0).collect();
-    assert_eq!(shapes, ["direct", "direct", "wrapup", "direct"]);
+    assert_eq!(shapes, ["direct", "direct", "direct", "direct"]);
 }
 
 #[tokio::test]
@@ -3245,7 +3343,10 @@ async fn a_proposal_carries_a_short_purpose_on_both_paths() {
     assert_eq!(purpose_of(&turn_events(&e).1), Some(None));
     // The model is told how to write it.
     let body = String::from_utf8(e.fake.bodies()[0].clone()).unwrap();
-    assert!(body.contains("then a bar and the purpose in"), "{body}");
+    assert!(
+        body.contains("ask_host") && body.contains("purpose"),
+        "{body}"
+    );
 }
 
 #[tokio::test]
@@ -3387,8 +3488,7 @@ async fn an_emulated_person_proposes_with_a_closing_line() {
     assert_eq!(group_count(&e), 0);
     // No tool list is sent; the protocol is explained instead.
     let body = String::from_utf8(e.fake.bodies()[0].clone()).unwrap();
-    assert!(body.contains(FIND) && body.contains(GROUP), "{body}");
-    assert!(body.contains("nothing happens until"));
+    assert!(body.contains("ask_host") && body.contains("action"));
 }
 
 #[tokio::test]
@@ -3623,7 +3723,7 @@ async fn a_malformed_proposal_line_is_speech_and_a_well_formed_one_never_stays_i
 }
 
 #[tokio::test]
-async fn the_host_keeps_its_tools_on_an_emulated_endpoint_and_reads_a_fenced_call() {
+async fn the_host_uses_text_only_and_reads_a_fenced_call() {
     use api::views::ToolAction;
     let (e, _) = emulated_env();
     let host = e.agent.with_world(|w| channel::host(w).unwrap());
@@ -3633,9 +3733,8 @@ async fn the_host_keeps_its_tools_on_an_emulated_endpoint_and_reads_a_fenced_cal
         say("Bo knows it."),
     ]);
     e.agent.send(host, "find me a smith", None).await.unwrap();
-    // The request carries the host's tools (the endpoint emulates them or the text block
-    // is read), unlike a person's.
-    assert!(e.fake.json()[0].get("tools").is_some());
+    assert!(e.fake.json()[0].get("tools").is_none());
+    assert!(e.fake.json()[0].to_string().contains("find_people"));
     let (_, actions) = turn_events(&e);
     assert!(
         actions
@@ -4405,7 +4504,8 @@ async fn a_wrapup_plan_in_the_world_calendar_is_stored_in_the_real_one() {
 
 #[tokio::test]
 async fn a_turn_that_ends_without_words_stores_no_message() {
-    let e = env_with(endpoints(WireApi::Chat, true, None), |c| {
+    // This wire keeps automatic tool selection even at the final step.
+    let e = env_with(endpoints(WireApi::Messages, true, None), |c| {
         c.agent.turn_loop.max_steps = 1;
     });
     let host = e.agent.with_world(|w| channel::host(w).unwrap());
@@ -4430,7 +4530,8 @@ async fn a_turn_that_ends_without_words_stores_no_message() {
 
 #[tokio::test]
 async fn an_offer_with_no_words_gets_the_fixed_line() {
-    let e = env_with(endpoints(WireApi::Chat, true, None), |c| {
+    // This wire keeps automatic tool selection even at the final step.
+    let e = env_with(endpoints(WireApi::Messages, true, None), |c| {
         c.agent.turn_loop.max_steps = 1;
     });
     let host = e.agent.with_world(|w| channel::host(w).unwrap());

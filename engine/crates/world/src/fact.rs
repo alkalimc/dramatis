@@ -208,7 +208,13 @@ pub fn find_duplicate(conn: &Connection, new: &NewFact) -> Result<Option<Fact>> 
         "kind = ?1 AND audience_kind = ?2 AND audience_ref IS ?3",
         (new.kind, kind, reference),
     )?;
-    Ok(same.into_iter().find(|f| normalize(&f.text) == key))
+    // Repeating a plan on another day or with another owner is a new promise.
+    // Retractions still suppress an identical extraction of the same occurrence.
+    Ok(same.into_iter().find(|f| {
+        (new.kind != FactKind::Plan
+            || (f.due == new.due && f.owner == new.owner && f.subject == new.subject))
+            && normalize(&f.text) == key
+    }))
 }
 
 /// The share of two texts' character pairs (after [`normalize`]) that they have in
@@ -366,7 +372,7 @@ pub fn audience_persons(conn: &Connection, audience: &Audience) -> Result<Option
     Ok(match audience {
         Audience::World => None,
         Audience::Own(p) => Some(vec![p.clone()]),
-        Audience::Participants(c) => Some(channel::get(conn, *c)?.persons()),
+        Audience::Participants(c) => Some(channel::roster(conn, *c)?.persons()),
     })
 }
 
@@ -390,6 +396,7 @@ pub fn participant_audiences(
     let mut stmt = conn.prepare_cached(
         "SELECT c.id, p.participant FROM channel c
          LEFT JOIN channel_participant p ON p.channel = c.id AND p.participant <> 'host'
+              AND (c.direct_with IS NULL OR c.direct_with = p.participant)
          WHERE c.id IN (SELECT value FROM json_each(?1)) ORDER BY c.id, p.participant",
     )?;
     let mut rows = stmt.query([serde_json::to_string(&ids)?])?;
@@ -410,14 +417,19 @@ const REACHES_PERSON: &str = "(
     audience_kind = 'world'
     OR (audience_kind = 'self' AND audience_ref = ?1)
     OR (audience_kind = 'participants' AND EXISTS (
-        SELECT 1 FROM channel_participant cp
-        WHERE cp.channel = CAST(fact.audience_ref AS INTEGER) AND cp.participant = ?1)))";
+        SELECT 1 FROM channel_participant cp JOIN channel c ON c.id = cp.channel
+        WHERE cp.channel = CAST(fact.audience_ref AS INTEGER) AND cp.participant = ?1
+          AND (c.direct_with IS NULL OR c.direct_with = cp.participant))))";
+
+/// Ended plans remain inspectable in the drawer. Only a kept promise is a memory.
+const RECALLABLE: &str =
+    "retracted = 0 AND (outcome IS NULL OR outcome NOT IN ('dropped','lapsed'))";
 
 /// Everything a person may recall, anywhere.
 pub fn visible_to_person(conn: &Connection, person: &PersonId) -> Result<Vec<Fact>> {
     query(
         conn,
-        &format!("retracted = 0 AND {REACHES_PERSON}"),
+        &format!("{RECALLABLE} AND {REACHES_PERSON}"),
         [person],
     )
 }
@@ -425,7 +437,7 @@ pub fn visible_to_person(conn: &Connection, person: &PersonId) -> Result<Vec<Fac
 pub fn can_see(conn: &Connection, person: &PersonId, id: FactId) -> Result<bool> {
     Ok(conn
         .query_row(
-            &format!("SELECT 1 FROM fact WHERE id = ?2 AND retracted = 0 AND {REACHES_PERSON}"),
+            &format!("SELECT 1 FROM fact WHERE id = ?2 AND {RECALLABLE} AND {REACHES_PERSON}"),
             (person, id),
             |_| Ok(()),
         )
@@ -440,7 +452,11 @@ pub fn can_see(conn: &Connection, person: &PersonId, id: FactId) -> Result<bool>
 pub fn shared_visible(conn: &Connection, channel: ChannelId) -> Result<Vec<Fact>> {
     let persons = channel::get(conn, channel)?.persons();
     let Some((first, rest)) = persons.split_first() else {
-        return query(conn, "retracted = 0 AND audience_kind = 'world'", []);
+        return query(
+            conn,
+            &format!("{RECALLABLE} AND audience_kind = 'world'"),
+            [],
+        );
     };
     let mut keep: BTreeSet<FactId> = visible_to_person(conn, first)?
         .iter()
@@ -680,6 +696,31 @@ mod tests {
     }
 
     #[test]
+    fn a_legacy_visitor_row_does_not_grant_a_direct_channels_audience() {
+        let w = world();
+        let ch = channel::direct(&w, &p("zed")).unwrap();
+        w.execute(
+            "INSERT INTO channel_participant(channel,participant) VALUES (?1,'amy')",
+            [ch],
+        )
+        .unwrap();
+        let aud = Audience::Participants(ch);
+        let id = write(&w, &note(aud.clone(), "private"), 1).unwrap().id();
+        let f = get(&w, id).unwrap();
+        assert_eq!(channel::get(&w, ch).unwrap().persons(), [p("zed")]);
+        assert_eq!(audience_persons(&w, &aud).unwrap().unwrap(), [p("zed")]);
+        assert_eq!(participant_audiences(&w, &[f]).unwrap()[&ch], [p("zed")]);
+        assert!(!can_see(&w, &p("amy"), id).unwrap());
+        assert!(list(&w, Scope::All, Some(&p("amy"))).unwrap().is_empty());
+        crate::message::append(&w, ch, &Actor::User, "private", None, None, 1).unwrap();
+        assert!(
+            crate::message::user_words_seen_by(&w, &p("amy"), 0, 10)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
     fn channel_audiences_keep_deleted_groups_and_skip_the_host() {
         let w = world();
         let group = channel::create_group(&w, &[p("bob"), p("amy")], None, Origin::User).unwrap();
@@ -820,6 +861,49 @@ mod tests {
         assert_eq!(due_plans(&w, 10).unwrap()[0].id, f);
         mark_delivered(&w, f).unwrap();
         assert!(due_plans(&w, 99).unwrap().is_empty());
+    }
+
+    #[test]
+    fn repeated_plans_keep_their_own_due_date_and_owner() {
+        let w = world();
+        let make = |owner, due| {
+            let plan = NewFact::plan(Actor::User, Audience::Own(p("amy")), owner, due, "练琴");
+            write(&w, &plan, 0).unwrap().id()
+        };
+        let today = make(Owner::User, 10);
+        close(&w, today, Outcome::Done).unwrap();
+        let tomorrow = make(Owner::User, 20);
+        assert_ne!(today, tomorrow);
+        assert_eq!(make(Owner::User, 20), tomorrow);
+        assert_ne!(make(Owner::Both, 20), tomorrow);
+        assert_eq!(due_plans(&w, 20).unwrap().len(), 2);
+        retract(&w, tomorrow).unwrap();
+        assert_eq!(make(Owner::User, 20), tomorrow);
+        assert_eq!(due_plans(&w, 20).unwrap().len(), 1);
+        assert_ne!(make(Owner::User, 30), tomorrow);
+    }
+
+    #[test]
+    fn dropped_and_lapsed_plans_remain_in_the_drawer_only() {
+        let w = world();
+        let a = p("a");
+        let g = channel::create_group(&w, &[a.clone(), p("b")], None, Origin::User).unwrap();
+        for (text, state) in [
+            ("done", Outcome::Done),
+            ("raised", Outcome::Raised),
+            ("dropped", Outcome::Dropped),
+            ("lapsed", Outcome::Lapsed),
+        ] {
+            let id = plan(&w, Actor::User, Audience::Participants(g), text, 10);
+            close(&w, id, state).unwrap();
+            assert_eq!(
+                can_see(&w, &a, id).unwrap(),
+                matches!(state, Outcome::Done | Outcome::Raised)
+            );
+        }
+        assert_eq!(visible_to_person(&w, &a).unwrap().len(), 2);
+        assert_eq!(shared_visible(&w, g).unwrap().len(), 2);
+        assert_eq!(list(&w, Scope::Plan, Some(&a)).unwrap().len(), 4);
     }
 
     #[test]

@@ -283,7 +283,8 @@ pub fn request_join(
                 channel,
             });
         }
-        channel::add_participant(conn, channel, &Actor::Person(candidate.clone()))?;
+        // A guest can speak only while this session is open. A permanent roster
+        // entry would also grant access to the channel's past and future memories.
         open(
             conn,
             channel,
@@ -379,6 +380,67 @@ mod tests {
             open(&w, c, &p("a"), Budget::User, Cause::Addressed, T0),
             Err(Error::Disabled(_))
         ));
+    }
+
+    #[test]
+    fn guests_may_speak_without_inheriting_the_room_or_its_memories() {
+        use crate::{
+            FactKind,
+            fact::{self, Audience, NewFact},
+            message, trust,
+        };
+        let w = world();
+        let owner = p("a");
+        let guest = p("b");
+        let actor = Actor::Person(guest.clone());
+        let dm = channel::direct(&w, &owner).unwrap();
+        let group =
+            channel::create_group(&w, &[owner.clone(), p("c")], None, Origin::User).unwrap();
+        for ch in [dm, group] {
+            let aud = Audience::Participants(ch);
+            let note = |text, t| {
+                fact::write(
+                    &w,
+                    &NewFact::new(Actor::User, aud.clone(), FactKind::Fact, text),
+                    t,
+                )
+                .unwrap()
+                .id()
+            };
+            let original = channel::get(&w, ch).unwrap();
+            let before = note("before", T0);
+            request_join(&w, ch, &owner, &guest, T0 + 1).unwrap();
+            assert!(channel::get(&w, ch).unwrap().has(&actor));
+            assert_eq!(
+                channel::as_person(&w, ch, &actor).unwrap(),
+                Some(guest.clone())
+            );
+            assert_eq!(
+                fact::audience_persons(&w, &aud).unwrap(),
+                Some(original.persons())
+            );
+            assert!(!fact::can_see(&w, &guest, before).unwrap());
+            assert!(fact::visible_to(&w, Some(&guest), ch).unwrap().is_empty());
+            let during = note("during", T0 + 2);
+            message::append(&w, ch, &actor, "answer", None, None, T0 + 3).unwrap();
+            trust::shared_turn(&w, ch, &guest, &Default::default()).unwrap();
+            replied(&w, ch, &guest, T0 + 3).unwrap();
+            assert_eq!(
+                channel::get(&w, ch).unwrap().participants,
+                original.participants
+            );
+            assert!(message::append(&w, ch, &actor, "another", None, None, T0 + 4).is_err());
+            let after = note("after", T0 + 4);
+            for id in [before, during, after] {
+                assert!(!fact::can_see(&w, &guest, id).unwrap());
+                assert!(fact::can_see(&w, &owner, id).unwrap());
+            }
+            assert!(fact::visible_to_person(&w, &guest).unwrap().is_empty());
+        }
+        // A regular group member keeps their seat after being asked to answer.
+        request_join(&w, group, &owner, &p("c"), T0 + 5).unwrap();
+        replied(&w, group, &p("c"), T0 + 6).unwrap();
+        assert!(channel::get(&w, group).unwrap().has(&Actor::Person(p("c"))));
     }
 
     #[test]

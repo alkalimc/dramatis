@@ -94,6 +94,8 @@ pub enum Skipped {
     NoTarget {
         quote: String,
     },
+    /// No matching original user message in this conversation.
+    UnverifiedQuote,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -235,17 +237,23 @@ pub fn apply(
             if fact::normalize(quote).is_empty() {
                 out.skipped.push(Skipped::Empty);
             } else if let Some(person) = valid {
-                let new = NewFact::new(Actor::User, audience.clone(), FactKind::Hurt, quote)
-                    .subject(Subject::Person(person));
-                match fact::write(conn, &new, now.ms)? {
-                    Written::New(id) => {
-                        trust::take_hurt(conn, &fact::get(conn, id)?, trust_params)?;
-                        out.hurt = Some(id);
+                if !crate::message::user_said(conn, channel, quote)? {
+                    out.skipped.push(Skipped::UnverifiedQuote);
+                } else {
+                    let new = NewFact::new(Actor::User, audience.clone(), FactKind::Hurt, quote)
+                        .subject(Subject::Person(person));
+                    match fact::write(conn, &new, now.ms)? {
+                        Written::New(id) => {
+                            trust::take_hurt(conn, &fact::get(conn, id)?, trust_params)?;
+                            out.hurt = Some(id);
+                        }
+                        Written::Duplicate { existing, .. } => {
+                            out.skipped.push(Skipped::Duplicate {
+                                text: quote.into(),
+                                existing,
+                            })
+                        }
                     }
-                    Written::Duplicate { existing, .. } => out.skipped.push(Skipped::Duplicate {
-                        text: quote.into(),
-                        existing,
-                    }),
                 }
             } else {
                 out.skipped.push(Skipped::NoTarget {
@@ -462,6 +470,48 @@ mod tests {
     }
 
     #[test]
+    fn a_hurt_requires_the_users_actual_words_in_this_channel() {
+        use crate::message;
+        let w = world();
+        let a = p("a");
+        let who = Actor::Person(a.clone());
+        let c = channel::direct(&w, &a).unwrap();
+        let other = channel::direct(&w, &p("b")).unwrap();
+        message::append(&w, other, &Actor::User, "other words", None, None, T0).unwrap();
+        message::append(&w, c, &who, "a reply", None, None, T0).unwrap();
+        message::append(&w, c, &Actor::User, "good morning", None, None, T0).unwrap();
+        for (text, meta) in [
+            ("forward", serde_json::json!({"forwarded_from":"b"})),
+            ("service", serde_json::json!({"service":true})),
+        ] {
+            message::append(&w, c, &Actor::User, text, None, Some(&meta), T0).unwrap();
+        }
+        for quote in ["fabricated", "other words", "a reply", "forward", "service"] {
+            let args = Args {
+                hurt: Some(Hurt {
+                    person: None,
+                    quote: quote.into(),
+                }),
+                ..Args::default()
+            };
+            let out = apply(
+                &w,
+                c,
+                &who,
+                &args,
+                at(T0),
+                &Default::default(),
+                &Default::default(),
+            )
+            .unwrap();
+            assert!(out.hurt.is_none());
+            assert_eq!(out.skipped, [Skipped::UnverifiedQuote]);
+        }
+        assert!(fact::all(&w, true).unwrap().is_empty());
+        assert_eq!(bond::user_bond(&w, &a).unwrap().trust, 100);
+    }
+
+    #[test]
     fn one_hurt_aimed_at_someone_present() {
         let w = world();
         let g = channel::create_group(&w, &[p("a"), p("b")], None, Origin::User).unwrap();
@@ -473,6 +523,7 @@ mod tests {
             }),
             ..Args::default()
         };
+        crate::message::append(&w, g, &Actor::User, "you are useless", None, None, T0).unwrap();
         let params = (WrapupParams::default(), Trust::default());
         let out = apply(
             &w,
@@ -519,6 +570,7 @@ mod tests {
         assert_eq!(bond::user_bond(&w, &p("b")).unwrap().trust, 100);
         // In a direct channel the target is its person.
         let c = channel::direct(&w, &p("c")).unwrap();
+        crate::message::append(&w, c, &Actor::User, "cruel", None, None, T0).unwrap();
         let out = apply(
             &w,
             c,

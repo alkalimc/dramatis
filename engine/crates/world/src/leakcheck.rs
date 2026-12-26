@@ -183,12 +183,12 @@ fn shared_log(s: &Scene) -> Result<(), String> {
         shared,
     )?;
     // A direct channel with a colleague pulled in is shared too.
-    channel::add_participant(&s.w, s.direct_a, &Actor::Person(p("c"))).map_err(err)?;
+    crate::session::request_join(&s.w, s.direct_a, &p("a"), &p("c"), 42).map_err(err)?;
     let shared_dm = ids(fact::shared_visible(&s.w, s.direct_a).map_err(err)?);
     expect(
         "shared in the direct channel",
         shared_dm.clone(),
-        vec![s.world_fact, s.direct_fact],
+        vec![s.world_fact],
     )?;
     require(
         "a private observation reached the shared log",

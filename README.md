@@ -95,7 +95,7 @@ wire_api = "chat"                # "chat" | "responses" | "messages" (Anthropic-
 id = "model-a"
 context_window = 128000          # token ceiling before rolling a conversation segment
 forced_tool = true               # honours forced tool_choice
-native_tools = true              # false when the endpoint emulates function calling
+native_tools = true              # false for a model that only reads text
 billing = "token"                # "token" (default) | "request" (flat fee per call)
 price_in = 1.0                   # relative cost weights
 price_out = 4.0
@@ -109,6 +109,41 @@ host = { profile = "example", model = "model-a" }       # optional; defaults to 
 persona = { profile = "example", model = "model-a" }    # required for `forge persona`
 # tts = { profile = "example", model = "tts-1", voice = "alloy" }
 ```
+
+### Choosing a tool mode
+
+Set **Native** or **Text** on each model in Settings → Endpoints. The desktop and terminal clients read the same `native_tools` option. An omitted setting defaults to Native. The endpoint's connection test checks a plain reply. Test a tool by asking the host to find someone by topic, then open the source for one recommendation.
+
+| Mode | Request | Result |
+| --- | --- | --- |
+| Native | Provider tool definitions and typed calls | Provider tool result messages |
+| Text | A compact menu generated from the same schemas and one `action` JSON object per step | A `tool_result` message that carries data in ordinary text |
+
+Both modes use the same argument validation, permissions, plugins, action cards and conversation log. Switching modes replays existing calls in the selected format. Text mode checks each complete reply before displaying it. A failed call never triggers an automatic switch. `forced_tool` independently describes whether the endpoint can force a particular tool during wrap-up. With Text, the model can write a plain JSON summary without a structured-output API.
+
+The local `search` tool takes a `query`, an optional list of `persons` and an optional `limit` from 1 to 8. Results include a title, source, snippet and stable passage `id`. Use `get_chunk` with that id and optionally `neighbours` to read the passage in context. `find_people` accepts a `query` and keeps the previous `topic` spelling for compatibility. These searches use the installed corpus. A character's search can also return memories visible in that conversation.
+
+For example, the same lookup uses the following arguments in either mode. Native mode passes the name and arguments to the provider. Text mode sends one complete action at a time.
+
+```text
+action
+{"name":"search","arguments":{"query":"harbour lights","limit":2}}
+```
+
+After reading the previews, use the actual passage id from the selected result. Here it is `log:42`.
+
+```text
+action
+{"name":"get_chunk","arguments":{"id":"log:42","neighbours":1}}
+```
+
+Use the passage's `citation` such as `[#log:42]` in the answer. An `in_context` result means the body is already in this conversation. Personal memories have no openable passage id. To ask who might know more, the host can call `find_people` with the same query.
+
+### Conversations and sources
+
+In the desktop app, select a passage to start a question about its topic. You can also ask another person independently from the forward panel. The new draft carries only your question. Review the attributed copy before sending a forward. Open someone's profile to revisit a shared event or a pending plan.
+
+In a group, explicit mentions choose the first speakers in order. A quoted reply selects its author when there are no explicit mentions. A guest invited for a single answer receives the current question, their role and general context. The guest leaves after that answer. A group host keeps its tool work separate from the conversation and cannot browse private chats there.
 
 - **Network settings** control remote connections. Choose direct, system proxy or custom proxy in **Settings → Network**. Connections to `localhost`, `127.0.0.1` and `::1` bypass proxies.
 - **Usage quotas** apply over a rolling one-hour window according to the active intensity tier. Select a tier with `/tier` or the app's system drawer. The `ultra` tier disables the window. User-initiated turns wait when the window is full.

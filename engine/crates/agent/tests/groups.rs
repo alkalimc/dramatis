@@ -314,10 +314,10 @@ async fn the_host_answers_in_a_group_when_called_by_name_with_its_own_tools() {
     let sent = e.fake.json();
     assert_eq!(sent.len(), 1);
     let tools = tool_names(&sent[0]);
-    assert!(
-        tools.contains(&"create_group".to_owned()) && tools.contains(&"list_channels".to_owned()),
-        "{tools:?}"
-    );
+    assert!(tools.contains(&"create_group".to_owned()), "{tools:?}");
+    for sensitive in ["recent", "list_channels", "digest"] {
+        assert!(!tools.iter().any(|tool| tool == sensitive), "{tools:?}");
+    }
     assert!(!tools.contains(&"ask_host".to_owned()), "{tools:?}");
     let last = e.agent.history(g, None, 5).unwrap().pop().unwrap();
     assert_eq!(
@@ -404,8 +404,29 @@ async fn a_host_tool_runs_in_a_group_on_the_users_say_so() {
         world::Mode::Enabled
     );
     let log = log_bytes(&e.agent, g);
-    assert!(log.contains("tea at five"), "{log}");
-    assert!(log.contains("That is this conversation"), "{log}");
+    let calls = e.fake.json();
+    assert_eq!(calls.len(), 4);
+    assert!(calls[0].to_string().contains("Your voice is warm"));
+    assert!(
+        calls[3]
+            .to_string()
+            .contains("Nobody suitable is available")
+    );
+    assert!(!calls[3].to_string().contains("tea at five"));
+    assert!(log.contains("Done."), "{log}");
+    e.fake.push([say("I see.")]);
+    e.agent.send(g, "ann, did that work?", None).await.unwrap();
+    let next = e.fake.json().last().unwrap().to_string();
+    assert!(next.contains("Done."), "{next}");
+    for secret in [
+        "tea at five",
+        "Your voice is warm",
+        "Nobody suitable is available",
+        "target_kind",
+    ] {
+        assert!(!log.contains(secret), "{log}");
+        assert!(!next.contains(secret), "{next}");
+    }
 }
 
 #[tokio::test]
@@ -472,8 +493,9 @@ async fn an_emulated_host_in_a_group_still_calls_tools_by_fenced_block() {
         .send(g, "Hostess, enable this group", None)
         .await
         .unwrap();
-    // Its tools are listed in the request even though the people's are left out.
-    assert!(tool_names(&e.fake.json()[0]).contains(&"set_mode".to_owned()));
+    // The emulated host sees its tool instructions in text only.
+    assert!(e.fake.json()[0].get("tools").is_none());
+    assert!(e.fake.json()[0].to_string().contains("set_mode"));
     assert_eq!(
         e.agent.with_world(|w| channel::get(w, g).unwrap().mode),
         world::Mode::Enabled
@@ -565,4 +587,98 @@ async fn an_enabled_quiet_group_gets_a_members_opening_in_its_channel_and_the_ne
         .expect("the next group opening");
     assert_eq!(ch, g);
     assert_ne!(first, second, "one word a day per member and group");
+}
+
+#[tokio::test]
+async fn explicit_mentions_override_replies_which_override_plain_text() {
+    let e = env_with(endpoints(WireApi::Chat, true, None), |c| {
+        c.agent.group.classify = true
+    });
+    let g = e
+        .agent
+        .create_group(&[p("ann"), p("bo"), p("dee")], None)
+        .unwrap();
+    host_joined(&e, g).await;
+    e.fake.push([
+        say("My note."),
+        say("I can explain."),
+        say("First."),
+        say("Second."),
+        say("Third."),
+    ]);
+    e.agent.send(g, "@bo, status?", None).await.unwrap();
+    let line = e.agent.history(g, None, 1).unwrap().pop().unwrap();
+    let id = world::MessageId(line.id.0.parse().unwrap());
+    let reply = e
+        .agent
+        .post_reply(g, "Did ann and Hostess tell everyone?", None, Some(id))
+        .unwrap();
+    e.agent.respond(reply).await.unwrap();
+    assert_eq!(authors(&e, g).last(), Some(&line.author));
+
+    let text = "＠ＤＥＥ @Hostess @ann @dee, what about bo?";
+    let reply = e.agent.post_reply(g, text, None, Some(id)).unwrap();
+    e.agent.respond(reply).await.unwrap();
+    let names = authors(&e, g);
+    assert_eq!(
+        &names[names.len() - 3..],
+        &[
+            agent::view::author(&world::Actor::Person(p("dee"))),
+            api::types::Author::Host,
+            agent::view::author(&world::Actor::Person(p("ann"))),
+        ]
+    );
+    assert_eq!(
+        e.fake.json().len(),
+        5,
+        "neither classification nor duplicate entries"
+    );
+    assert_eq!(log_bytes(&e.agent, g).matches(text).count(), 1);
+}
+
+#[tokio::test]
+async fn a_mention_list_keeps_order_and_caps_the_enabled_personas() {
+    let e = env_with(endpoints(WireApi::Chat, true, None), |c| {
+        c.agent.group.classify = true;
+        c.agent.group.collective_max = 2;
+    });
+    let g = e
+        .agent
+        .create_group(&[p("ann"), p("bo"), p("dee")], None)
+        .unwrap();
+    e.fake
+        .push([say("One."), say("Two."), say("Three."), say("Four.")]);
+    e.agent.send(g, "@dee @bo @ann", None).await.unwrap();
+    let person = |who| agent::view::author(&world::Actor::Person(p(who)));
+    assert_eq!(&authors(&e, g)[1..], &[person("dee"), person("bo")]);
+    e.agent
+        .with_world(|w| world::bond::set_mode(w, &p("bo"), world::Mode::Disabled).unwrap());
+    e.agent.send(g, "@bo @dee @ann @dee", None).await.unwrap();
+    assert_eq!(&authors(&e, g)[4..], &[person("dee"), person("ann")]);
+    assert_eq!(e.fake.json().len(), 4);
+}
+
+#[tokio::test]
+async fn the_classifier_labels_host_lines_and_ignores_names_inside_words() {
+    let e = env_with(endpoints(WireApi::Chat, true, None), |c| {
+        c.agent.group.classify = true
+    });
+    let g = e.agent.create_group(&[p("ann"), p("bo")], None).unwrap();
+    host_joined(&e, g).await;
+    e.fake.push([
+        say("Blue folder."),
+        say(r#"{"addressed":["ann"]}"#),
+        say("Here."),
+    ]);
+    e.agent.send(g, "@Hostess, which one?", None).await.unwrap();
+    e.agent.send(g, "What about tomorrow?", None).await.unwrap();
+    let calls = e.fake.json();
+    assert_eq!(calls.len(), 3);
+    let asked = calls[1].to_string();
+    assert!(asked.contains("Hostess: Blue folder."), "{asked}");
+    assert!(!asked.contains("Doc: Blue folder."), "{asked}");
+    assert_eq!(
+        authors(&e, g).last(),
+        Some(&agent::view::author(&world::Actor::Person(p("ann"))))
+    );
 }

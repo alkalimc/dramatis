@@ -58,6 +58,8 @@ pub(crate) struct Turn {
     /// Host only: the user wrote this turn, so the actions that need the user's say-so
     /// may run.
     pub authorized: bool,
+    /// Only an original message to the host can supply a world-visible note.
+    pub note_source: Option<String>,
     /// The harness's wrap-up turn: the only place `wrapup` may be called.
     pub wrapup: bool,
     pub message: Option<MessageId>,
@@ -89,6 +91,11 @@ pub(crate) struct Turn {
     /// A reminder of the host's own started this turn: it may post in a group, as the user
     /// asked for when setting it.
     pub reminder: bool,
+    /// Only the host sees these directions and its intermediate tool exchanges.
+    pub private_instructions: Option<String>,
+    private_items: Vec<Message>,
+    /// A visiting colleague receives only their persona and this question.
+    pub guest_context: Option<(String, String)>,
 }
 
 impl Turn {
@@ -99,6 +106,7 @@ impl Turn {
             speaker,
             shape,
             authorized: false,
+            note_source: None,
             wrapup: false,
             message: None,
             text: String::new(),
@@ -115,7 +123,14 @@ impl Turn {
             model: String::new(),
             promise: false,
             reminder: false,
+            private_instructions: None,
+            private_items: Vec::new(),
+            guest_context: None,
         }
+    }
+
+    fn private_request(&self) -> bool {
+        self.private_instructions.is_some() || self.guest_context.is_some()
     }
 
     /// Whether the user started this turn: a reply to their own message. Openings,
@@ -287,10 +302,8 @@ impl Agent {
             );
             return Ok([a, String::new(), c_block]);
         }
-        // Where the persons' tools are emulated they get no tool list, so proposals to the
-        // host are a closing line, explained here.
-        let proposing = self.role_for(LogKind::Person)?.0.model.emulated_tools();
-        let a = assemble::block_a(&ctx, c.kind == ChannelKind::Group, proposing);
+        // The character and its choices survive switching tool transports.
+        let a = assemble::block_a(&ctx, c.kind == ChannelKind::Group, false);
         let folio_guard = self.ix();
         let folio = folio_guard.folio();
         // Owner first, then everyone else in id order.
@@ -340,11 +353,6 @@ impl Agent {
             Some(p) => log::opening_memories(conn, ch, Some(p))?,
             None => Vec::new(),
         };
-        // A plan that was dropped or never came about is not something to recall.
-        memories.retain(|f| {
-            f.kind != FactKind::Plan
-                || !matches!(f.outcome, Some(Outcome::Dropped | Outcome::Lapsed))
-        });
         let keep = self.config.agent.opening.memories as usize;
         if memories.len() > keep {
             memories.drain(..memories.len() - keep);
@@ -428,6 +436,25 @@ impl Agent {
         Ok([a, b, c_block])
     }
 
+    /// Rehydrate the same attribution as a freshly forwarded message. The stored
+    /// sender is the forwarder and the text alone can belong to somebody else.
+    pub(crate) fn history_text(&self, names: &Names, m: &message::Message) -> Result<String> {
+        let meta = MessageMeta::of(m.attachment.as_ref());
+        let Some(origin) = meta.forwarded_from.as_deref() else {
+            return Ok(m.text.clone());
+        };
+        let author = match Actor::parse(origin) {
+            Actor::User => names.user().to_owned(),
+            Actor::Host => self.corpus.host_name.clone(),
+            Actor::Person(p) => self.display(p.as_str())?,
+        };
+        Ok(self.corpus.wording.fill(
+            "harness.forwarded",
+            names,
+            &[("author", &author), ("text", &m.text)],
+        ))
+    }
+
     /// The last `roll.tail` messages with text before `before`, as `(author, text, instant)`.
     fn recent(
         &self,
@@ -436,6 +463,7 @@ impl Agent {
         before: Option<MessageId>,
     ) -> Result<Vec<(String, String, i64)>> {
         let n = self.config.agent.roll.tail;
+        let names = self.names_now(conn)?;
         let mut out = Vec::new();
         let msgs = message::history(conn, ch, before, n.saturating_mul(4).max(n))?;
         for m in msgs.into_iter().rev().filter(|m| !m.text.trim().is_empty()) {
@@ -443,7 +471,7 @@ impl Agent {
                 break;
             }
             let who = match &m.author {
-                Actor::User => self.names_now(conn)?.user().to_owned(),
+                Actor::User => names.user().to_owned(),
                 Actor::Host => self.corpus.host_name.clone(),
                 Actor::Person(p) => self
                     .ix()
@@ -452,7 +480,7 @@ impl Agent {
                     .map(|x| x.display)
                     .unwrap_or_else(|| p.0.clone()),
             };
-            out.push((who, m.text, m.at));
+            out.push((who, self.history_text(&names, &m)?, m.at));
         }
         out.reverse();
         Ok(out)
@@ -512,6 +540,47 @@ impl Agent {
         Ok(log::span(&conn, seg)?)
     }
 
+    /// Never send a stale memory back to a model, including for idle wrap-up.
+    pub(crate) fn revoked_context(&self, seg: SegmentId) -> Result<bool> {
+        let conn = self.db();
+        let stored = log::get(&conn, seg)?;
+        let Some(shape) = request::Shape::parse(&stored.shape) else {
+            return Ok(true);
+        };
+        if !shape.projected && channel::get(&conn, stored.channel)?.kind == ChannelKind::Group {
+            return Ok(true);
+        }
+        let entries = log::entries(&conn, seg)?;
+        drop(conn);
+        let mut ids = HashSet::new();
+        collect_memory_ids(&mut ids, &String::from_utf8_lossy(&stored.prefix_c));
+        for entry in entries {
+            if let Some(item) = request::parse(&entry.bytes) {
+                for text in request::harness_texts(&item) {
+                    collect_memory_ids(&mut ids, text);
+                }
+            }
+        }
+        self.memories_revoked(ids)
+    }
+
+    fn memories_revoked(&self, ids: HashSet<world::FactId>) -> Result<bool> {
+        let conn = self.db();
+        for id in ids {
+            match world::fact::get(&conn, id) {
+                Ok(f)
+                    if f.retracted
+                        || matches!(f.outcome, Some(Outcome::Dropped | Outcome::Lapsed)) =>
+                {
+                    return Ok(true);
+                }
+                Ok(_) | Err(world::Error::NotFound { .. }) => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
+        Ok(false)
+    }
+
     /// Why the current segment must roll over, if it must.
     fn must_roll(&self, ch: ChannelId) -> Result<Option<Roll>> {
         let conn = self.db();
@@ -527,16 +596,14 @@ impl Agent {
         let Some(stored) = request::Shape::parse(&seg.shape) else {
             return Ok(Some(Roll::Unreadable));
         };
-        if !stored.knows(&names) {
-            return Ok(Some(Roll::Rename));
+        if !stored.projected && channel::get(&conn, ch)?.kind == ChannelKind::Group {
+            return Ok(Some(Roll::Revoked));
         }
-        // Plugin hook `tool`: a plugin was turned on or off, so the tool list that opened
-        // this segment is no longer the one on offer.
-        if self.plugins.is_some()
-            && stored.tools != self.shape_for(&role, kind, &names).stored().tools
-        {
-            return Ok(Some(Roll::Rename));
-        }
+        let rename = !stored.knows(&names)
+            || (self.plugins.is_some()
+                && stored.tools != self.shape_for(&role, kind, &names).stored().tools);
+        let mut ids = HashSet::new();
+        collect_memory_ids(&mut ids, &String::from_utf8_lossy(&seg.prefix_c));
         let entries = log::entries(&conn, seg.id)?;
         drop(conn);
         // Parse one entry at a time. Retaining every decoded image alongside
@@ -547,8 +614,17 @@ impl Agent {
             let Some(item) = request::parse(&entry.bytes) else {
                 return Ok(Some(Roll::Unreadable));
             };
-            material += request::harness_texts(&item).map(str::len).sum::<usize>();
+            for text in request::harness_texts(&item) {
+                collect_memory_ids(&mut ids, text);
+                material += text.len();
+            }
             entry_bytes += entry.bytes.len();
+        }
+        if self.memories_revoked(ids)? {
+            return Ok(Some(Roll::Revoked));
+        }
+        if rename {
+            return Ok(Some(Roll::Rename));
         }
         let (c, _) = quota::ratios(role.prices(), &self.config.world.cost);
         let roll = &self.config.agent.roll;
@@ -586,6 +662,10 @@ impl Agent {
             None => {}
             Some(Roll::Fresh) => {
                 self.open_without_log(ch, before)?;
+            }
+            Some(Roll::Revoked) => {
+                // A summary or a message tail may repeat the withdrawn information.
+                self.open_segment(ch, None, None)?;
             }
             Some(Roll::Stale | Roll::Unreadable) => {
                 // Written by another build or pack: nothing more can be appended, and no
@@ -626,12 +706,19 @@ impl Agent {
         })
     }
 
-    /// Ids a segment has already shown: every `[#id]` the harness wrote into it.
+    /// Full material a segment has shown, excluding references and short previews.
     pub(crate) fn seen(&self, seg: SegmentId) -> Result<HashSet<String>> {
         let log = self.log(seg)?;
-        let mut out: HashSet<String> = api::cites::ids(&log.system[2]).into_iter().collect();
-        for t in log.items.iter().flat_map(request::harness_texts) {
-            out.extend(api::cites::ids(t));
+        let mut out: HashSet<String> = request::full_ids(&log.system[2])
+            .map(str::to_owned)
+            .collect();
+        for item in &log.items {
+            for t in request::harness_texts(item) {
+                out.extend(request::full_ids(t).map(str::to_owned));
+                if item.role == llm::Role::Tool {
+                    crate::discovery::collect_opened(t, &mut out);
+                }
+            }
         }
         Ok(out)
     }
@@ -819,7 +906,7 @@ impl Agent {
         let mut shape = self.shape_for(&role, kind, &names);
         // Emulated tools do not answer a wrap-up reliably, but structured output does: the
         // call carries no tools and asks for the `wrapup` arguments as one JSON document.
-        let structured = role.model.emulated_tools() && turn.wrapup;
+        let structured = turn.wrapup && role.structured_wrapup();
         let schema = structured
             .then(|| shape.tools.iter().find(|t| t.name == "wrapup"))
             .flatten()
@@ -827,18 +914,25 @@ impl Agent {
         let choice = if structured { ToolChoice::Auto } else { choice };
         if structured {
             shape.tools.clear();
+        } else if !turn.wrapup && role.structured_wrapup() {
+            // This endpoint never needs a wrap-up tool in its cached menu.
+            shape.tools.retain(|tool| tool.name != "wrapup");
         }
-        // The stored shape keeps the full list; only this call's request leaves it out.
-        let proposing = role.model.emulated_tools()
-            && kind == LogKind::Person
-            && matches!(
-                turn.shape,
-                Shape::Direct | Shape::Group | Shape::Interject | Shape::Opening
-            );
-        if proposing {
+        let mode = crate::tool_mode::Mode::for_model(&role.model);
+        let text_mode = mode == crate::tool_mode::Mode::Text;
+        let last = choice == ToolChoice::None;
+        let mut log = self.log(seg)?;
+        if let Some((persona, question)) = &turn.guest_context {
             shape.tools.clear();
+            log.system[1] = persona.clone();
+            log.system[2].clear();
+            log.items = vec![request::user(question, None)];
+        } else if let Some(instructions) = &turn.private_instructions {
+            shape.tools.retain(|t| !request::private_host_tool(&t.name));
+            log.system[2].push_str("\n\n");
+            log.system[2].push_str(instructions);
+            log.items.extend_from_slice(&turn.private_items);
         }
-        let log = self.log(seg)?;
         // A model that cannot see gets the pictures in words. One that refused a picture
         // is asked again with the newest one only: its history must not fail every turn.
         let model_key = format!("{}/{}", role.profile.name, role.model.id);
@@ -860,6 +954,7 @@ impl Agent {
         };
         let sent_picture = request::has_picture(items);
         turn.model = model_key.clone();
+        let wrapup = turn.wrapup;
         let build = |messages: &[Message]| {
             request::build(
                 &Call {
@@ -873,6 +968,7 @@ impl Agent {
             )
             .map(|mut r| {
                 r.output_schema = schema.clone();
+                mode.prepare(&mut r, &self.corpus.wording, wrapup);
                 r
             })
         };
@@ -933,7 +1029,9 @@ impl Agent {
                 };
                 began = true;
                 match event {
-                    Ok(LlmEvent::TextDelta(delta)) if !turn.wrapup => {
+                    Ok(LlmEvent::TextDelta(delta))
+                        if !turn.wrapup && !turn.private_request() && !text_mode =>
+                    {
                         if holding {
                             held.push_str(&delta);
                             let settled = guard
@@ -982,26 +1080,24 @@ impl Agent {
                     .unwrap_or_else(|e| e.into_inner())
                     .remove(&model_key);
             }
-            // The reply as it will be kept: what it reproduced of the harness cut off, its
-            // habits (own name, message tags) tidied, a call written as text adopted.
-            let reply = if turn.wrapup {
-                reply
-            } else {
-                self.cut_leak(turn, reply)
-            };
+            // Validate the whole envelope before streaming any of its bytes.
+            let mut reply = reply;
+            let valid = turn.wrapup || mode.decode(&mut reply, &shape.tools, items.len(), last);
             let reply = if structured {
                 adopt_json_call(reply)
-            } else if role.model.emulated_tools() && !shape.tools.is_empty() {
-                adopt_text_call(reply, false, &shape.tools)
-            } else {
-                reply
-            };
-            let reply = if turn.wrapup {
+            } else if turn.wrapup || !valid {
                 reply
             } else {
-                self.tidied(turn, reply, &speaker_names)
+                self.tidied(turn, self.cut_leak(turn, reply), &speaker_names)
             };
-            let why = self.rejection(turn, guard.as_ref(), &reply);
+            let why = if valid {
+                self.rejection(turn, guard.as_ref(), &reply)
+            } else {
+                Some("invalid tool envelope")
+            };
+            if text_mode && valid && !turn.wrapup && !turn.private_request() {
+                held = reply.text();
+            }
             let refused = why.is_some();
             if !refused && !held.is_empty() {
                 let held = guard::strip_names(&held, &speaker_names);
@@ -1037,6 +1133,11 @@ impl Agent {
                 if !turn.material.is_empty() {
                     req = build(&request::without_text(items, &turn.material))?;
                 }
+                if !valid {
+                    req.messages.push(Message::user(
+                        self.corpus.wording.get("harness.tools.finish"),
+                    ));
+                }
                 continue;
             }
             break (reply, refused);
@@ -1048,14 +1149,13 @@ impl Agent {
             return Err(Error::Refused);
         }
         let item = Message::assistant(reply.parts.clone());
-        self.record_usage(
-            turn,
-            seg,
-            &shape.model,
-            &role,
-            reply.usage,
-            Some(request::to_bytes(&item)),
-        )?;
+        let entry = if turn.private_request() {
+            turn.private_items.push(item);
+            None
+        } else {
+            Some(request::to_bytes(&item))
+        };
+        self.record_usage(turn, seg, &shape.model, &role, reply.usage, entry)?;
         Ok(reply)
     }
 
@@ -1197,10 +1297,13 @@ impl Agent {
             .saturating_add(u.cached_in)
             .saturating_add(u.cache_write_in)
             .saturating_add(u.output);
-        self.filled
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(turn.channel, (seg, total));
+        // Private projections have different tool lists and context lengths.
+        if !turn.private_request() {
+            self.filled
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(turn.channel, (seg, total));
+        }
         self.emit_quota()
     }
 
@@ -1281,7 +1384,8 @@ impl Agent {
     /// every call sends the same one and the harness asks in text instead.
     pub(crate) fn may_vary_choice(&self, turn: &Turn) -> Result<bool> {
         let kind = self.turn_kind(turn)?;
-        Ok(self.role_for(kind)?.0.profile.wire_api.may_force_tool())
+        let role = self.role_for(kind)?.0;
+        Ok(role.model.emulated_tools() || role.profile.wire_api.may_force_tool())
     }
 
     pub(crate) fn emit_quota(&self) -> Result<()> {
@@ -1377,7 +1481,11 @@ impl Agent {
     }
 
     async fn run_steps(&self, turn: &mut Turn, max_steps: u32) -> Result<()> {
-        let max_steps = max_steps.max(1);
+        let max_steps = if turn.guest_context.is_some() {
+            1
+        } else {
+            max_steps.max(1)
+        };
         for step in 0..max_steps {
             let last = step + 1 == max_steps;
             let choice = if last && self.may_vary_choice(turn)? {
@@ -1389,14 +1497,14 @@ impl Agent {
             let reply = self.call(turn, choice).await?;
             let text =
                 assemble::visible_text(&reply.text(), (&self.corpus.scene.0, &self.corpus.scene.1));
-            if !text.is_empty() {
+            let calls: Vec<_> = reply.tool_calls().collect();
+            if !text.is_empty() && (calls.is_empty() || !turn.private_request()) {
                 if !turn.text.is_empty() {
                     turn.text.push('\n');
                 }
                 turn.text.push_str(&text);
             }
-            let calls: Vec<_> = reply.tool_calls().collect();
-            if calls.is_empty() {
+            if calls.is_empty() || turn.guest_context.is_some() {
                 break;
             }
             let seg = self.current_segment(turn.channel)?;
@@ -1424,18 +1532,31 @@ impl Agent {
                         for (id, _, _) in &calls[results.len()..] {
                             results.push(request::failed_tool_result(id));
                         }
-                        let _ = self.append(seg, &request::tool_results(results));
+                        if !turn.private_request() {
+                            let _ = self.append(seg, &request::tool_results(results));
+                        }
                         return Err(e);
                     }
                 }
             }
-            self.append(seg, &request::tool_results(results))?;
+            let item = request::tool_results(results);
+            if turn.private_request() {
+                turn.private_items.push(item);
+            } else {
+                self.append(seg, &item)?;
+            }
             // A colleague pulled in speaks next; the caller resumes after him.
             if turn.closed || turn.joined.is_some() {
                 break;
             }
         }
-        self.finish_message(turn)
+        self.finish_message(turn)?;
+        // A visitor or group host contributes only the words actually published.
+        if turn.private_request() && !turn.text.trim().is_empty() {
+            let item = Message::assistant(vec![Part::Text(turn.text.clone())]);
+            self.append(self.current_segment(turn.channel)?, &item)?;
+        }
+        Ok(())
     }
 
     pub(crate) fn current_segment(&self, ch: ChannelId) -> Result<SegmentId> {
@@ -1541,15 +1662,17 @@ impl Agent {
         );
         let closing = assemble::split_closing(&turn.text, marks);
         turn.text = closing.text.clone();
-        turn.hand_off = closing.hand_off.clone();
-        let reply = closing.reply;
-        if let Some((group, words)) = &closing.say {
-            self.plan_say(turn, group, words)?;
-        }
-        // Whatever the endpoint: a log opened where tools were emulated may be continued
-        // where they are not, and a line written is an offer either way.
-        if closing.find.is_some() || closing.group.is_some() {
-            self.propose(turn, closing)?;
+        let mut reply = None;
+        // A visitor may answer the question, but cannot act on the conversation.
+        if turn.guest_context.is_none() {
+            turn.hand_off = closing.hand_off.clone();
+            reply = closing.reply;
+            if let Some((group, words)) = &closing.say {
+                self.plan_say(turn, group, words)?;
+            }
+            if closing.find.is_some() || closing.group.is_some() {
+                self.propose(turn, closing)?;
+            }
         }
         if turn.in_group() {
             // A model that starts by repeating the message before it word for word: the
@@ -1565,7 +1688,11 @@ impl Agent {
             }
         }
         // Marks that name no source (a memory id, a tag, a made-up id) are not speech.
-        let cites = self.citations(turn.channel, &turn.text, &turn.shown)?;
+        let cites = if turn.guest_context.is_none() {
+            self.citations(turn.channel, &turn.text, &turn.shown)?
+        } else {
+            Vec::new()
+        };
         turn.text = api::cites::drop_unless(&turn.text, |ids| {
             ids.iter().any(|id| {
                 cites.iter().any(|c| {
@@ -1624,10 +1751,6 @@ pub(crate) struct Log {
     pub items: Vec<Message>,
 }
 
-/// The reply to a structured wrap-up request (a JSON object, possibly in a code fence,
-/// keeping only the schema's own top-level keys): the JSON document becomes the `wrapup`
-/// call, so the loop treats it like a tool call. A reply that is not a JSON object is
-/// still read as a fenced call block; with neither it stays text, and nothing is recorded.
 /// Whether an action is a choice the user is shown, which has no meaning without words.
 fn is_offer(a: &ToolAction) -> bool {
     match a {
@@ -1639,47 +1762,21 @@ fn is_offer(a: &ToolAction) -> bool {
     }
 }
 
+/// Accept only the wrap-up document or a single legacy wrap-up envelope.
 fn adopt_json_call(mut reply: Response) -> Response {
-    let Some(doc) = crate::wrapup_json::document(&reply.text()) else {
-        return adopt_text_call(reply, true, &[]);
-    };
-    reply.parts.retain(|p| !matches!(p, Part::Text(_)));
-    reply.parts.push(Part::ToolCall {
-        id: "json_call_0".into(),
-        name: "wrapup".into(),
-        args_json: doc,
+    let raw = reply.text();
+    let doc = crate::wrapup_json::document(&raw).or_else(|| {
+        let (name, args, _) = assemble::text_call(&raw)?;
+        (name == "wrapup").then_some(args)
     });
-    reply
-}
-
-/// On an endpoint that only emulates tools, a call may arrive as a fenced block in the
-/// text instead of a structured call. When no structured call came, the block becomes
-/// the call, so the loop treats both alike; the stored reply keeps the words before it.
-/// Only a tool the request offered counts (in a wrap-up, only `wrapup`).
-fn adopt_text_call(mut reply: Response, wrapup: bool, tools: &[api::tools::ToolSpec]) -> Response {
-    if reply.tool_calls().next().is_some() {
-        return reply;
+    reply.parts.retain(|p| !matches!(p, Part::ToolCall { .. }));
+    if let Some(args_json) = doc {
+        reply.parts = vec![Part::ToolCall {
+            id: "json_call_0".into(),
+            name: "wrapup".into(),
+            args_json,
+        }];
     }
-    let Some((name, args_json, lead)) = assemble::text_call(&reply.text()) else {
-        return reply;
-    };
-    let offered = if wrapup {
-        name == "wrapup"
-    } else {
-        tools.iter().any(|t| t.name == name)
-    };
-    if !offered {
-        return reply;
-    }
-    reply.parts.retain(|p| !matches!(p, Part::Text(_)));
-    if !lead.is_empty() {
-        reply.parts.push(Part::Text(lead));
-    }
-    reply.parts.push(Part::ToolCall {
-        id: "text_call_0".into(),
-        name,
-        args_json,
-    });
     reply
 }
 
@@ -1706,7 +1803,16 @@ enum Roll {
     /// Written under another build or pack: the cache is dropped, not extended.
     Stale,
     Unreadable,
+    Revoked,
     Rename,
     Material,
     Window,
+}
+
+fn collect_memory_ids(ids: &mut HashSet<world::FactId>, text: &str) {
+    for id in api::cites::ids(text) {
+        if let Some(n) = id.strip_prefix('m').and_then(|n| n.parse::<i64>().ok()) {
+            ids.insert(world::FactId(n));
+        }
+    }
 }

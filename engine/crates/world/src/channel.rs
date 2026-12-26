@@ -85,9 +85,12 @@ fn read(row: &Row<'_>) -> rusqlite::Result<Channel> {
     })
 }
 
+/// The saved roster. Visiting speakers appear only in the live view returned by [`get`].
 pub fn participants(conn: &Connection, channel: ChannelId) -> Result<Vec<Actor>> {
     let mut stmt = conn.prepare(
-        "SELECT participant FROM channel_participant WHERE channel = ?1 ORDER BY participant",
+        "SELECT p.participant FROM channel_participant p JOIN channel c ON c.id = p.channel
+          WHERE p.channel = ?1 AND (c.direct_with IS NULL OR c.direct_with = p.participant)
+          ORDER BY p.participant",
     )?;
     let rows = stmt.query_map([channel], |r| r.get(0))?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -115,7 +118,10 @@ fn joined<T>(
                 // Schema-1 direct channels stored the owner as their sole participant.
                 ch.owner = Some(who.clone());
             }
-            ch.participants.push(who);
+            // Old saves may list a one-reply visitor as a permanent DM participant.
+            if ch.kind != ChannelKind::Direct || ch.owner.as_ref() == Some(&who) {
+                ch.participants.push(who);
+            }
         }
     }
     Ok(out)
@@ -137,10 +143,29 @@ fn channels(
         .collect())
 }
 
-pub fn get(conn: &Connection, id: ChannelId) -> Result<Channel> {
+/// The persistent membership used for audience checks and explicit roster changes.
+pub(crate) fn roster(conn: &Connection, id: ChannelId) -> Result<Channel> {
     channels(conn, "c.id = ?1 ORDER BY c.id", [id])?
         .pop()
         .ok_or_else(|| not_found("channel", id))
+}
+
+/// Everyone present for this turn, including guests with one reply left. A guest's
+/// session grants speaking rights, not membership in the audience of any memory.
+pub fn get(conn: &Connection, id: ChannelId) -> Result<Channel> {
+    let mut ch = roster(conn, id)?;
+    let mut sessions = conn.prepare_cached(
+        "SELECT person FROM session WHERE closed_at IS NULL AND channel = ?1
+         AND cause = 'join' AND replies_left > 0",
+    )?;
+    for guest in sessions.query_map([id], |row| row.get::<_, Actor>(0))? {
+        let guest = guest?;
+        if !ch.has(&guest) {
+            ch.participants.push(guest);
+            ch.participants.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+        }
+    }
+    Ok(ch)
 }
 
 /// Every channel not deleted, newest first by last message.
@@ -368,12 +393,14 @@ pub fn create_proposed_group(
     })
 }
 
-/// Bring someone into a channel (a colleague pulled in, or the host appearing in a
-/// group). Idempotent. Being a participant is what makes the channel's memories visible.
+/// Permanently admit someone to a group. A one-reply guest uses `session::request_join`.
 pub fn add_participant(conn: &Connection, channel: ChannelId, who: &Actor) -> Result<()> {
     let ch = get(conn, channel)?;
     if !ch.is_open() {
         return Err(Error::ChannelClosed(channel));
+    }
+    if ch.kind != ChannelKind::Group && who != &Actor::User && ch.owner.as_ref() != Some(who) {
+        return Err(Error::Invalid("only groups can add members".into()));
     }
     match who {
         Actor::User => return Ok(()),
@@ -464,7 +491,7 @@ pub fn remove_member(conn: &Connection, channel: ChannelId, person: &PersonId) -
 }
 
 fn live_group(conn: &Connection, channel: ChannelId) -> Result<Channel> {
-    let ch = get(conn, channel)?;
+    let ch = roster(conn, channel)?;
     if ch.kind != ChannelKind::Group || ch.deleted_at.is_some() {
         return Err(Error::Invalid(format!(
             "channel {channel} is not a live group"
@@ -772,10 +799,11 @@ mod tests {
         use crate::message;
         let w = world();
         let ch = direct(&w, &p("zed")).unwrap();
-        add_participant(&w, ch, &Actor::Person(p("amy"))).unwrap();
+        crate::session::request_join(&w, ch, &p("zed"), &p("amy"), 19).unwrap();
         bond::set_mode(&w, &p("zed"), Mode::Enabled).unwrap();
         let first =
             message::append(&w, ch, &Actor::Person(p("amy")), "first", None, None, 20).unwrap();
+        crate::session::replied(&w, ch, &p("amy"), 20).unwrap();
         mark_read(&w, ch, first).unwrap();
         message::append(&w, ch, &Actor::Person(p("zed")), "second", None, None, 5).unwrap();
         message::append(&w, ch, &Actor::User, "third", None, None, 6).unwrap();
@@ -847,7 +875,8 @@ mod tests {
         let w = world();
         let a = direct(&w, &p("p1")).unwrap();
         assert_eq!(direct(&w, &p("p1")).unwrap(), a);
-        add_participant(&w, a, &Actor::Person(p("p2"))).unwrap();
+        assert!(add_participant(&w, a, &Actor::Person(p("p2"))).is_err());
+        crate::session::request_join(&w, a, &p("p1"), &p("p2"), T0).unwrap();
         let ch = get(&w, a).unwrap();
         assert_eq!(ch.person(), Some(&p("p1")));
         assert_eq!(ch.persons(), vec![p("p1"), p("p2")]);

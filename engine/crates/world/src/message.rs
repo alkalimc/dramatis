@@ -453,6 +453,42 @@ pub fn last_user_message_at(conn: &Connection) -> Result<Option<i64>> {
     )?)
 }
 
+// A saved forward is authored by the user for display, but its text belongs to
+// someone else. Likewise, a service line is never something the user said.
+const ORIGINAL_WORDS: &str = "m.author = 'user'
+    AND json_extract(m.attachment, '$.forwarded_from') IS NULL
+    AND coalesce(json_extract(m.attachment, '$.service'), 0) = 0";
+
+const HEARD: &str = "m.channel IN (
+    SELECT p.channel FROM channel_participant p JOIN channel c ON c.id = p.channel
+    WHERE p.participant = ?1 AND (c.direct_with IS NULL OR c.direct_with = p.participant)
+      AND c.deleted_at IS NULL)";
+
+/// Recheck a hit before using it. Roster changes or a rewind may have intervened.
+pub(crate) fn heard_words(
+    conn: &Connection,
+    person: &PersonId,
+    id: MessageId,
+) -> Result<Option<Message>> {
+    let mut stmt = conn.prepare_cached(&format!(
+        "SELECT {COLUMNS} FROM message m WHERE m.id = ?2 AND {ORIGINAL_WORDS} AND {HEARD}"
+    ))?;
+    Ok(stmt.query_row((person, id), read).optional()?)
+}
+
+/// A trust penalty needs verbatim evidence from the user in this conversation.
+/// Look at the same recent history used to choose the wrap-up author. A quote in
+/// the replied-to message does not count as text the user wrote.
+pub(crate) fn user_said(conn: &Connection, channel: ChannelId, quote: &str) -> Result<bool> {
+    let mut stmt = conn.prepare_cached(&format!(
+        "SELECT EXISTS (
+           SELECT 1 FROM (SELECT author, text, attachment FROM message
+                          WHERE channel = ?1 ORDER BY id DESC LIMIT 64) m
+           WHERE {ORIGINAL_WORDS} AND instr(m.text, ?2) > 0)"
+    ))?;
+    Ok(stmt.query_row((channel, quote), |row| row.get(0))?)
+}
+
 /// The user's recent words in channels `person` is in, newest first: the material the
 /// "your words hit his units" seed searches. Only what he could see: channels he takes
 /// part in, never another person's direct channel.
@@ -464,8 +500,7 @@ pub fn user_words_seen_by(
 ) -> Result<Vec<Message>> {
     let mut stmt = conn.prepare(&format!(
         "SELECT {COLUMNS} FROM message m
-         WHERE m.author = 'user' AND m.at >= ?2
-           AND m.channel IN (SELECT channel FROM channel_participant WHERE participant = ?1)
+         WHERE m.at >= ?2 AND {ORIGINAL_WORDS} AND {HEARD}
          ORDER BY m.at DESC, m.id DESC LIMIT ?3"
     ))?;
     let rows = stmt.query_map((person, since, limit), read)?;

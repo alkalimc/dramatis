@@ -39,6 +39,7 @@ struct Pending<A: Deref<Target = Agent>> {
     _guard: tokio::sync::OwnedMutexGuard<()>,
     taken: Option<Taken>,
     turn: Turn,
+    question: Option<String>,
 }
 
 impl<A: Deref<Target = Agent>> Drop for Pending<A> {
@@ -200,6 +201,11 @@ impl<A: Deref<Target = Agent>> Pending<A> {
             {
                 return Err(Error::NotRegenerable("regenerate_latest"));
             }
+            // A one-reply visitor has left. Regenerating as a regular member
+            // would give that visitor the owner's full conversation.
+            if !c.has(&m.author) {
+                return Err(Error::NotRegenerable("regenerate_latest"));
+            }
             let before = message::history(&conn, ch, Some(id), 1)?.pop();
             let seeds = seed::for_message(&conn, id)?;
             let host = c.is_host_channel();
@@ -207,7 +213,7 @@ impl<A: Deref<Target = Agent>> Pending<A> {
         };
         // An opening carries the seed it was delivered for; its words answer no one.
         let answers = seeds.is_empty() && before.as_ref().is_some_and(|b| b.author == Actor::User);
-        let shape = match (host, kind, answers) {
+        let shape = match (m.author == Actor::Host, kind, answers) {
             (true, _, _) => Shape::Host,
             (_, ChannelKind::Group, true) => Shape::Group,
             (_, ChannelKind::Group, false) => Shape::Interject,
@@ -218,13 +224,24 @@ impl<A: Deref<Target = Agent>> Pending<A> {
             return Err(Error::QuotaExhausted { release_at });
         }
         let mut turn = Turn::new(ch, m.author.clone(), shape);
-        turn.authorized = shape == Shape::Host && answers;
+        turn.authorized = shape == Shape::Host
+            && answers
+            && before.as_ref().is_some_and(crate::flows::original_user);
+        if shape == Shape::Host && !host {
+            let names = agent.segment_names(agent.current_segment(ch)?)?;
+            turn.private_instructions = Some(agent.host_group_instructions(ch, &names));
+        }
+        let question = before
+            .as_ref()
+            .filter(|m| crate::flows::original_user(m))
+            .map(|m| m.text.clone());
         let taken = agent.take(&m, before.as_ref(), seeds)?;
         let pending = Self {
             agent,
             _guard: guard,
             taken: Some(taken),
             turn,
+            question,
         };
         pending.agent.emit(Event::MessageRemoved(MessageRemoved {
             channel: view::channel_id(ch),
@@ -235,9 +252,7 @@ impl<A: Deref<Target = Agent>> Pending<A> {
 
     async fn finish(mut self) -> Result<()> {
         let agent = &self.agent;
-        let result = agent
-            .drive(&mut self.turn, agent.config.agent.turn_loop.max_steps)
-            .await;
+        let result = agent.drive(&mut self.turn, self.question.as_deref()).await;
         let taken = self
             .taken
             .take()

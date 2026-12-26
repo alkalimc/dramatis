@@ -241,6 +241,42 @@ pub fn harness_texts(m: &Message) -> impl Iterator<Item = &str> {
     })
 }
 
+/// Host tools that read across channels or publish a note outside the group.
+pub fn private_host_tool(name: &str) -> bool {
+    matches!(name, "recent" | "list_channels" | "digest" | "remember")
+}
+
+/// Extract full material blocks in the format written by `assemble`. A recommendation
+/// ends with a citation and a repeat consists of just the id. Neither supplies a body.
+pub fn full_ids(text: &str) -> impl Iterator<Item = &str> {
+    let mut lines = text.lines().peekable();
+    std::iter::from_fn(move || {
+        while let Some(line) = lines.next() {
+            let Some((id, heading)) = line.strip_prefix("[#").and_then(|s| s.split_once(']'))
+            else {
+                continue;
+            };
+            if id.is_empty()
+                || id.contains([',', ' ', '['])
+                || id
+                    .strip_prefix("msg")
+                    .is_some_and(|n| n.parse::<i64>().is_ok())
+            {
+                continue;
+            }
+            let fact = id
+                .strip_prefix('m')
+                .is_some_and(|n| n.parse::<i64>().is_ok());
+            if fact && !heading.trim().is_empty()
+                || !fact && lines.peek().is_some_and(|next| !next.trim().is_empty())
+            {
+                return Some(id);
+            }
+        }
+        None
+    })
+}
+
 /// What must stay byte-identical for a segment's lifetime.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Shape {
@@ -258,6 +294,9 @@ pub struct Shape {
 /// A segment's `shape` column: the shape with the tool list as a digest.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StoredShape {
+    /// Earlier group logs may contain private host tool results.
+    #[serde(default)]
+    pub projected: bool,
     pub wire: WireApi,
     pub model: String,
     pub reasoning: Option<String>,
@@ -271,6 +310,7 @@ pub struct StoredShape {
 impl Shape {
     pub fn stored(&self) -> StoredShape {
         StoredShape {
+            projected: true,
             wire: self.wire,
             model: self.model.clone(),
             reasoning: self.reasoning.clone(),
@@ -467,6 +507,12 @@ mod tests {
             user: "u".into(),
             about: String::new(),
         }
+    }
+
+    #[test]
+    fn previews_and_references_do_not_count_as_a_passage() {
+        let text = "- Ann (ann): preview [#one]\n\n[#two]\n\n[#three] header\nbody\n\n[#four]\nbody\n\n[#m1] fact\n[#msg7] doc\nsaid";
+        assert_eq!(full_ids(text).collect::<Vec<_>>(), ["three", "four", "m1"]);
     }
 
     #[test]

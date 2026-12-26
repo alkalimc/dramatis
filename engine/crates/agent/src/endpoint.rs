@@ -17,7 +17,7 @@ pub struct ChatRole {
 
 impl ChatRole {
     /// The chat role of an endpoints file. A model the profile does not list is known
-    /// only by name: no forced tool (wrap-up skipped), no window, default prices.
+    /// only by name: no forced tool, no window, default prices.
     pub fn resolve(endpoints: &Endpoints) -> Result<Self> {
         Self::from_role(endpoints, &Self::roles(endpoints)?.chat)
     }
@@ -55,6 +55,12 @@ impl ChatRole {
 
     pub fn forced_tool(&self) -> bool {
         self.model.forced_tool == Some(true)
+    }
+
+    /// Request a JSON document when choosing a single tool is unavailable.
+    pub(crate) fn structured_wrapup(&self) -> bool {
+        self.model.emulated_tools()
+            || (self.profile.wire_api.may_force_tool() && !self.forced_tool())
     }
 
     /// Whether this role's model is billed per call rather than per token.

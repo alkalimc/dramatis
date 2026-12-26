@@ -64,6 +64,15 @@ impl Agent {
         let seg = self.current_segment(turn.channel)?;
         let names = self.segment_names(seg)?;
         let kind = self.turn_kind(turn)?;
+        // Enforce the visibility rules even for unsolicited native calls to hidden tools.
+        if turn.guest_context.is_some()
+            || (turn.wrapup && name != "wrapup")
+            || (kind == LogKind::Host
+                && crate::request::private_host_tool(name)
+                && !channel::get(&self.db(), turn.channel)?.is_host_channel())
+        {
+            return Ok(self.say(&names, "harness.error.unavailable", &[]));
+        }
         // Plugin hook `tool`: a tool a plugin added is run by the plugin.
         if plugin_api::is_tool_name(name) {
             return self
@@ -187,35 +196,7 @@ impl Agent {
             return Ok(Err(self.refuse(names, "harness.error.wrapup_only", "")));
         }
         match call {
-            SharedCall::Search(s) => {
-                self.show_action(
-                    turn,
-                    ToolAction::Search {
-                        query: s.query.clone(),
-                    },
-                )?;
-                let off = bond::disabled(&self.db())?;
-                let persons = s
-                    .persons
-                    .unwrap_or_default()
-                    .into_iter()
-                    .filter(|p| !off.iter().any(|d| d.as_str() == p))
-                    .collect();
-                let mut seen = self.seen(seg)?;
-                let mut resp =
-                    self.retrieve(turn.channel, &turn.speaker, &s.query, persons, &seen)?;
-                drop_disabled(&mut resp, &off);
-                let m = assemble::material(
-                    &self.ctx(names),
-                    &resp,
-                    &mut seen,
-                    self.config.agent.retrieve.low_hits as usize,
-                    !self.low_noted(seg)?,
-                );
-                turn.level = m.level;
-                turn.shown.extend(m.shown);
-                Ok(Ok(m.text))
-            }
+            SharedCall::Search(s) => Ok(Ok(self.search_results(turn, s, names)?)),
             SharedCall::GetChunk(g) => self.get_chunk(turn, g, names, seg),
             SharedCall::RequestJoin(r) => self.request_join(turn, &me, r, names),
             SharedCall::AskHost(a) => self.ask_host(turn, &me, a, names),
@@ -235,10 +216,17 @@ impl Agent {
     fn get_chunk(
         &self,
         turn: &mut Turn,
-        g: tools::GetChunk,
+        mut g: tools::GetChunk,
         names: &Names,
         seg: world::SegmentId,
     ) -> Result<Outcome> {
+        let raw = g.id.trim();
+        g.id = raw
+            .strip_prefix("[#")
+            .and_then(|s| s.strip_suffix(']'))
+            .or_else(|| raw.strip_prefix('#'))
+            .unwrap_or(raw)
+            .to_owned();
         self.show_action(
             turn,
             ToolAction::GetChunk {
@@ -259,16 +247,15 @@ impl Agent {
         if gone(&unit) {
             return Ok(Err(self.refuse(names, "harness.error.not_found", &g.id)));
         }
-        let mut seen = self.seen(seg)?;
+        let seen = self.seen(seg)?;
         let mut all: Vec<folio::Unit> = around.into_iter().filter(|u| !gone(u)).collect();
         let at = all
             .iter()
             .position(|u| u.span_from > unit.span_from)
             .unwrap_or(all.len());
         all.insert(at, unit);
-        let m = assemble::units(&self.ctx(names), &all, &mut seen);
-        turn.shown.extend(m.shown);
-        Ok(Ok(m.text))
+        turn.shown.extend(all.iter().map(|u| u.id.clone()));
+        Ok(Ok(crate::discovery::opened(names, &g.id, &all, &seen)))
     }
 
     fn request_join(
@@ -280,6 +267,9 @@ impl Agent {
     ) -> Result<Outcome> {
         let offer = self.offerable(&self.db())?;
         let here = channel::get(&self.db(), turn.channel)?.persons();
+        if !turn.prompted() {
+            return Ok(Err(self.refuse(names, "harness.error.unavailable", "")));
+        }
         let candidate = match (&r.person, &r.topic) {
             (Some(p), _) => Some(p.clone()).filter(|p| offer.contains(p)),
             (None, Some(topic)) => {
@@ -312,7 +302,7 @@ impl Agent {
         let Some(candidate) = candidate.map(|p| PersonId::from(p.as_str())) else {
             return Ok(Err(self.refuse(names, "harness.error.unavailable", "")));
         };
-        if turn.joined.is_some() || &candidate == me {
+        if turn.joined.is_some() || &candidate == me || here.contains(&candidate) {
             return Ok(Err(self.refuse(names, "harness.error.unavailable", "")));
         }
         let joined =
@@ -594,8 +584,7 @@ impl Agent {
 
     /// Keep a reply's line for a group for after the turn: the group it means, among the
     /// live ones the speaker is in. Written as the group's name, its purpose, or its other
-    /// members; the speaker's only group is the one meant by "the group". A line meant for
-    /// no group of his is dropped (and logged), like a refused proposal.
+    /// members. The name or complete membership must identify exactly one group.
     pub(crate) fn plan_say(&self, turn: &mut Turn, group: &str, words: &str) -> Result<()> {
         let Some(me) = turn.speaker.person().cloned() else {
             return Ok(());
@@ -608,40 +597,46 @@ impl Agent {
             .filter(|g| g.mode != world::Mode::Disabled)
             .collect();
         let want = group.trim();
-        let mut hit = groups
+        let mut matches: Vec<_> = groups
             .iter()
-            .find(|g| {
-                [g.name.as_deref(), g.topic.as_deref()]
-                    .into_iter()
-                    .flatten()
-                    .any(|t| t.trim() == want)
+            .filter(|g| {
+                !want.is_empty()
+                    && [g.name.as_deref(), g.topic.as_deref()]
+                        .into_iter()
+                        .flatten()
+                        .any(|t| t.trim() == want)
             })
-            .map(|g| g.id);
-        if hit.is_none() {
+            .map(|g| g.id)
+            .collect();
+        if matches.is_empty() {
             let roster = self.roster()?;
             let mut asked = Vec::new();
             for n in assemble::split_names(want) {
-                if let Some(p) = self.person_named(&n, &roster)?
-                    && p != me
-                    && !asked.contains(&p)
-                {
+                let Some(p) = self.person_named(&n, &roster)? else {
+                    self.diagnose(turn, "unknown member in a say line", group);
+                    return Ok(());
+                };
+                if p != me && !asked.contains(&p) {
                     asked.push(p);
                 }
             }
-            hit = groups
-                .iter()
-                .find(|g| {
-                    let others: Vec<PersonId> =
-                        g.persons().into_iter().filter(|p| *p != me).collect();
-                    !asked.is_empty()
-                        && others.len() == asked.len()
-                        && others.iter().all(|p| asked.contains(p))
-                })
-                .map(|g| g.id);
+            matches.extend(
+                groups
+                    .iter()
+                    .filter(|g| {
+                        let others: Vec<PersonId> =
+                            g.persons().into_iter().filter(|p| *p != me).collect();
+                        !asked.is_empty()
+                            && others.len() == asked.len()
+                            && others.iter().all(|p| asked.contains(p))
+                    })
+                    .map(|g| g.id),
+            );
         }
-        if hit.is_none() && groups.len() == 1 {
-            hit = groups.first().map(|g| g.id);
-        }
+        let hit = match matches.as_slice() {
+            [id] => Some(*id),
+            _ => None,
+        };
         match hit {
             Some(id) => turn.say = Some((id, words.chars().take(crate::flows::SAY_MAX).collect())),
             None => self.diagnose(turn, "no group for a say line", group),
@@ -734,23 +729,27 @@ impl Agent {
                 if !nobody_new {
                     self.show_action(turn, action)?;
                 }
-                if people.persons.is_empty() {
-                    return Ok(Ok(self.say(names, "harness.nothing_found", &[])));
-                }
-                let mut lines = Vec::new();
+                let mut results = Vec::new();
                 for m in &people.persons {
-                    let name = self.display(&m.person)?;
-                    let reason = names
-                        .sub(m.reason.text.lines().next().unwrap_or("").trim())
-                        .into_owned();
-                    lines.push(format!(
-                        "- {name} ({}): {reason} [#{}]",
-                        m.person, m.reason.id
-                    ));
+                    let mut row = crate::discovery::result(names, &m.reason);
+                    row["person_id"] = serde_json::json!(m.person);
+                    row["name"] = serde_json::json!(self.display(&m.person)?);
+                    row["present"] = serde_json::json!(
+                        here.as_ref()
+                            .is_some_and(|members| members.iter().any(|p| p.as_str() == m.person))
+                    );
+                    turn.shown.push(m.reason.id.clone());
+                    results.push(row);
                 }
-                Ok(Ok(lines.join("\n")))
+                Ok(Ok(
+                    serde_json::json!({"type":"find_people","query":f.topic,"results":results})
+                        .to_string(),
+                ))
             }
             HostCall::CreateGroup(g) => {
+                if !turn.authorized {
+                    return Ok(Err(self.refuse(names, "harness.error.not_asked", "")));
+                }
                 let mut members: Vec<PersonId> = Vec::new();
                 for m in &g.members {
                     let m = PersonId::from(m.as_str());
@@ -870,44 +869,42 @@ impl Agent {
                 }));
                 Ok(Ok(self.say(names, "harness.done", &[])))
             }
-            HostCall::Search(s) => {
-                self.show_action(
-                    turn,
-                    ToolAction::Search {
-                        query: s.query.clone(),
-                    },
-                )?;
-                let mut seen = self.seen(seg)?;
-                let persons = s.persons.unwrap_or_default();
-                let resp = self.retrieve(turn.channel, &Actor::Host, &s.query, persons, &seen)?;
-                let m = assemble::material(
-                    &self.ctx(names),
-                    &resp,
-                    &mut seen,
-                    self.config.agent.retrieve.low_hits as usize,
-                    !self.low_noted(seg)?,
-                );
-                turn.shown.extend(m.shown);
-                Ok(Ok(m.text))
-            }
+            HostCall::Search(s) => Ok(Ok(self.search_results(turn, s, names)?)),
             HostCall::GetChunk(g) => self.get_chunk(turn, g, names, seg),
             HostCall::Remember(r) => {
                 if !turn.authorized {
                     return Ok(Err(self.refuse(names, "harness.error.not_asked", "")));
                 }
-                self.show_action(
-                    turn,
-                    ToolAction::Remember {
-                        text: r.text.clone(),
-                    },
-                )?;
+                // A retrieved passage, old conversation or model paraphrase must
+                // never become a world-visible statement attributed to the user.
+                if !turn
+                    .note_source
+                    .as_deref()
+                    .is_some_and(|s| s.contains(r.text.trim()))
+                {
+                    return Ok(Err(self.refuse(
+                        names,
+                        "harness.error.refused",
+                        "expected_verbatim_text_from_current_user_message",
+                    )));
+                }
                 // Written for the user, about the user, for everyone to recall.
                 let new = NewFact::new(Actor::User, Audience::World, FactKind::Fact, r.text.trim())
                     .subject(Subject::User);
                 if fact::normalize(&new.text).is_empty() {
                     return Ok(Err(self.refuse(names, "harness.error.refused", "empty")));
                 }
-                let id = fact::write(&self.db(), &new, now.ms)?.id();
+                let written = fact::write(&self.db(), &new, now.ms)?;
+                if let Some(refusal) = self.duplicate_receipt(written, names)? {
+                    return Ok(Err(refusal));
+                }
+                let id = written.id();
+                self.show_action(
+                    turn,
+                    ToolAction::Remember {
+                        text: new.text.clone(),
+                    },
+                )?;
                 self.changed(vec![api::events::WorldChange::Fact {
                     id: view::fact_id(id),
                 }]);
@@ -1069,6 +1066,9 @@ impl Agent {
             return Ok(Err(self.refuse(names, "harness.error.refused", "empty")));
         }
         let written = fact::write(&self.db(), &new, now.ms)?;
+        if let Some(refusal) = self.duplicate_receipt(written, names)? {
+            return Ok(Err(refusal));
+        }
         let said = match &person {
             Some(person) => {
                 let person_ref = view::person_ref(self.ix().folio(), person.as_str())?;
@@ -1091,6 +1091,28 @@ impl Agent {
             }]);
         }
         Ok(Ok(said))
+    }
+
+    /// An idempotent retry must not announce a new write or resurrect a deleted fact.
+    fn duplicate_receipt(&self, written: fact::Written, names: &Names) -> Result<Option<Refusal>> {
+        let fact::Written::Duplicate {
+            existing,
+            retracted,
+        } = written
+        else {
+            return Ok(None);
+        };
+        let detail = if retracted {
+            "duplicate_retracted"
+        } else {
+            let f = fact::get(&self.db(), existing)?;
+            if f.delivered || f.outcome.is_some() {
+                "duplicate_closed"
+            } else {
+                "duplicate_active"
+            }
+        };
+        Ok(Some(self.refuse(names, "harness.error.refused", detail)))
     }
 
     /// Post a message in a group the host is a member of. It is queued: the host's turn
@@ -1206,8 +1228,12 @@ impl Agent {
             (None, Some(who)) => {
                 let who = who.trim();
                 let found = match self.person_named(who, &self.roster()?)? {
-                    Some(p) => channel::find_direct_with(&self.db(), &p)?
-                        .and_then(|c| channel::get(&self.db(), c).ok()),
+                    Some(p) => {
+                        let conn = self.db();
+                        channel::find_direct_with(&conn, &p)?
+                            .map(|c| channel::get(&conn, c))
+                            .transpose()?
+                    }
                     None => None,
                 };
                 (who, found)
@@ -1245,7 +1271,7 @@ impl Agent {
                 Actor::Person(p) if off.contains(p) => continue,
                 Actor::Person(p) => self.display(p.as_str())?,
             };
-            let text = names.sub(m.text.trim());
+            let text = self.history_text(names, &m)?;
             lines.push(self.say(
                 names,
                 "harness.read_recent.line",
@@ -1293,7 +1319,7 @@ impl Agent {
 }
 
 /// Search results never offer a disabled person's own units.
-fn drop_disabled(resp: &mut index::SearchResponse, off: &[PersonId]) {
+pub(crate) fn drop_disabled(resp: &mut index::SearchResponse, off: &[PersonId]) {
     if off.is_empty() {
         return;
     }

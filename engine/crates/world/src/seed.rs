@@ -73,7 +73,7 @@ pub struct Candidate {
     /// People the seed involves besides him (the other participants of the channel a
     /// plan was made in).
     pub involved: Vec<PersonId>,
-    /// A channel the seed belongs to (a plan made in a group).
+    /// A channel the seed belongs to (an agreement, user message or visit).
     pub origin: Option<ChannelId>,
     pub last_seen: Option<i64>,
 }
@@ -238,17 +238,17 @@ fn daily_candidates(
             continue;
         }
         // Only words he could have heard: the user's, in a channel he takes part in.
-        let m = message::get(conn, w.message)?;
-        let heard = m.author == crate::Actor::User
-            && channel::get(conn, m.channel)?.has(&crate::Actor::Person(w.person.clone()));
+        let Some(m) = message::heard_words(conn, &w.person, w.message)? else {
+            continue;
+        };
         let kind = SeedKind::Words(w.message);
-        if heard && !used(conn, Some(&w.person), &kind)? {
+        if !used(conn, Some(&w.person), &kind)? {
             out.push(Candidate {
                 person: w.person.clone(),
                 kind,
                 material: w.material.clone(),
                 involved: Vec::new(),
-                origin: None,
+                origin: Some(m.channel),
                 last_seen: last_seen(conn, &w.person)?,
             });
         }
@@ -303,7 +303,7 @@ pub fn order(candidates: &mut [Candidate]) {
         (
             !c.kind.is_event(),
             matches!(c.kind, SeedKind::Visit(..)),
-            c.origin.is_none(),
+            c.origin.is_none() || matches!(c.kind, SeedKind::Words(_)),
             c.last_seen.unwrap_or(i64::MIN),
         )
     };
@@ -465,14 +465,55 @@ pub fn in_conversation(conn: &Connection, now: i64, session: &SessionParams) -> 
     Ok(message::last_user_message_at(conn)?.is_some_and(|t| now - t < session.idle_timeout_ms()))
 }
 
+/// Return a user's words only in the conversation they came from, or when
+/// speaking privately with a person who heard them. The agent calls this again
+/// after acquiring the turn lock, before appending anything to the model log.
+pub fn opening_words(conn: &Connection, opening: &Opening) -> Result<Option<String>> {
+    let SeedKind::Words(id) = opening.kind else {
+        return Ok(None);
+    };
+    let Some(source) = message::heard_words(conn, &opening.person, id)? else {
+        return Ok(None);
+    };
+    let target = channel::get(conn, opening.channel)?;
+    if !target.is_open()
+        || (target.id != source.channel && target.person() != Some(&opening.person))
+    {
+        return Ok(None);
+    }
+    // Even a direct conversation may have a temporary guest.
+    let listeners = channel::participants(conn, source.channel)?;
+    if target
+        .participants
+        .iter()
+        .any(|who| !listeners.contains(who))
+    {
+        return Ok(None);
+    }
+    Ok(Some(source.text))
+}
+
 /// Where a candidate opens: an enabled group he is in that the seed matches (everyone
 /// it involves is there, or its topic matches), else his direct channel, which needs him
 /// enabled unless the seed is a due plan. `None`: nowhere.
 fn place(conn: &Connection, c: &Candidate, topic: &dyn TopicMatch) -> Result<Option<ChannelId>> {
     for g in channel::enabled_groups_of(conn, &c.person)? {
+        // A topical overlap is not permission to quote a message in another
+        // room. Even the speaker's own private words must stay in that DM.
+        if matches!(c.kind, SeedKind::Words(_)) {
+            if Some(g.id) == c.origin && topic.matches(c, &g) {
+                return Ok(Some(g.id));
+            }
+            continue;
+        }
         let members = g.persons();
         let all_there = !c.involved.is_empty() && c.involved.iter().all(|p| members.contains(p));
         if Some(g.id) == c.origin || all_there || topic.matches(c, &g) {
+            if let SeedKind::Plan(id) | SeedKind::Memory(id) = c.kind
+                && !fact::shared_visible(conn, g.id)?.iter().any(|f| f.id == id)
+            {
+                continue;
+            }
             return Ok(Some(g.id));
         }
     }
@@ -1117,6 +1158,59 @@ mod tests {
     }
 
     #[test]
+    fn a_topical_match_cannot_export_private_words_or_words_from_another_group() {
+        struct MatchAll;
+        impl TopicMatch for MatchAll {
+            fn matches(&self, _: &Candidate, _: &Channel) -> bool {
+                true
+            }
+        }
+        let w = world();
+        let env = Env::new(&w);
+        enable(&w, &["a"]);
+        let dm = channel::direct(&w, &p("a")).unwrap();
+        let make_group = |other| {
+            let g =
+                channel::create_group(&w, &[p("a"), p(other)], Some("tea"), Origin::User).unwrap();
+            channel::set_mode(&w, g, Mode::Enabled).unwrap();
+            g
+        };
+        let other = make_group("c");
+        let source = make_group("b");
+        for ch in [dm, source] {
+            let message =
+                message::append(&w, ch, &Actor::User, "private tea", None, None, T0 - HOUR)
+                    .unwrap();
+            let words = [WordsHit {
+                person: p("a"),
+                message,
+                material: vec!["tea".into()],
+            }];
+            let occasion = Occasion::Presence { words: &words };
+            let Planned::Open(mut o) =
+                plan(&w, &occasion, ready(T0), &env.limits(), &MatchAll).unwrap()
+            else {
+                panic!()
+            };
+            assert_eq!(o.channel, ch);
+            assert_eq!(
+                opening_words(&w, &o).unwrap().as_deref(),
+                Some("private tea")
+            );
+            o.channel = other;
+            assert_eq!(opening_words(&w, &o).unwrap(), None);
+            o.channel = ch;
+            session::request_join(&w, ch, &p("a"), &p("visitor"), T0).unwrap();
+            assert_eq!(opening_words(&w, &o).unwrap(), None);
+            session::replied(&w, ch, &p("visitor"), T0 + 1).unwrap();
+            assert_eq!(
+                opening_words(&w, &o).unwrap().as_deref(),
+                Some("private tea")
+            );
+        }
+    }
+
+    #[test]
     fn opens_in_a_matching_enabled_group() {
         let w = world();
         let env = Env::new(&w);
@@ -1163,6 +1257,27 @@ mod tests {
             o.channel, g,
             "a single-person seed does not pick a group by members"
         );
+        let Planned::Open(o) = plan(
+            &w,
+            &Occasion::Presence { words: &[] },
+            ready(T0),
+            &env.limits(),
+            &Ships,
+        )
+        .unwrap() else {
+            panic!()
+        };
+        assert_ne!(
+            o.channel, g,
+            "a topic match does not make a private memory public"
+        );
+        fact::write(
+            &w,
+            &NewFact::new(Actor::User, Audience::World, FactKind::Fact, "public ships")
+                .subject(Subject::User),
+            3,
+        )
+        .unwrap();
         let Planned::Open(o) = plan(
             &w,
             &Occasion::Presence { words: &[] },

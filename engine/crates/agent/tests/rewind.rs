@@ -136,7 +136,7 @@ async fn rewinding_around_a_failed_tool_turn_keeps_calls_and_outputs_paired() {
 
     e.agent.with_world(|w| {
         w.execute_batch(
-            "CREATE TRIGGER no_facts BEFORE INSERT ON channel_participant
+            "CREATE TRIGGER refuse_join BEFORE INSERT ON session WHEN NEW.cause = 'join'
              BEGIN SELECT RAISE(ABORT, 'disk'); END",
         )
         .unwrap();
@@ -147,7 +147,7 @@ async fn rewinding_around_a_failed_tool_turn_keeps_calls_and_outputs_paired() {
     let failed = posted.message;
     e.agent.respond(posted).await.unwrap_err();
     e.agent
-        .with_world(|w| w.execute_batch("DROP TRIGGER no_facts").unwrap());
+        .with_world(|w| w.execute_batch("DROP TRIGGER refuse_join").unwrap());
     e.clock.advance(60_000);
 
     e.fake.push([say("ann two")]);

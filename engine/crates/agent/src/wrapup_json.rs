@@ -82,6 +82,8 @@ fn sample(root: &Value, node: &Value, depth: usize) -> Value {
         _ => "string",
     };
     match kind {
+        "integer" | "number" => node.get("minimum").cloned().unwrap_or(Value::from(0)),
+        "boolean" => Value::Bool(false),
         "object" => {
             let props = node.get("properties").and_then(Value::as_object);
             props
@@ -167,7 +169,7 @@ mod tests {
         assert_eq!(fact["kind"], "fact|plan|event");
         assert!(fact["text"].is_string() && fact["due"].is_string());
         assert_eq!(fact["owner"], "user|person|both");
-        assert!(v["plans"][0]["id"].is_string());
+        assert_eq!(v["plans"][0]["id"], 0);
         assert_eq!(v["plans"][0]["state"], "done|dropped|open");
         assert!(v["hurt"]["quote"].is_string() && v["summary"].is_string());
         assert_eq!(v.as_object().unwrap().len(), 4);

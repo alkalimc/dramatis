@@ -20,13 +20,13 @@
           "parameters": {
             "additionalProperties": false,
             "properties": {
-              "topic": {
+              "query": {
                 "description": "The subject, in plain words. The one the user picks is told it as the reason.",
                 "type": "string"
               }
             },
             "required": [
-              "topic"
+              "query"
             ],
             "type": "object"
           }
@@ -115,11 +115,20 @@
       },
       {
         "function": {
-          "description": "Search the whole archive. Sees every passage and no memories.",
+          "description": "Search local sources by keyword. Results have a title, source, snippet and id.\nUse get_chunk with that id for exact wording or context. Memories are already complete.",
           "name": "search",
           "parameters": {
             "additionalProperties": false,
             "properties": {
+              "limit": {
+                "description": "Maximum results, from 1 to 8. Defaults to 4.",
+                "maximum": 8,
+                "minimum": 1,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
               "persons": {
                 "description": "Only passages about these people (roster ids).",
                 "items": {
@@ -145,13 +154,13 @@
       },
       {
         "function": {
-          "description": "Read one passage in full, optionally with its neighbours.",
+          "description": "Open one local search result by id. Returns full text and optional adjacent passages in reading order.",
           "name": "get_chunk",
           "parameters": {
             "additionalProperties": false,
             "properties": {
               "id": {
-                "description": "The passage id, as shown in `[#id]`.",
+                "description": "The exact id from a search result, or the id inside [#id].",
                 "type": "string"
               },
               "neighbours": {
@@ -174,13 +183,13 @@
       },
       {
         "function": {
-          "description": "Write down one thing for the user. Only when the user asks.",
+          "description": "Save a note visible to everyone only when the user asks. Copy their exact words from this message.",
           "name": "remember",
           "parameters": {
             "additionalProperties": false,
             "properties": {
               "text": {
-                "description": "The thing to remember, as one short sentence.",
+                "description": "A verbatim excerpt of the current user message.",
                 "type": "string"
               }
             },
@@ -338,13 +347,13 @@
         "input_schema": {
           "additionalProperties": false,
           "properties": {
-            "topic": {
+            "query": {
               "description": "The subject, in plain words. The one the user picks is told it as the reason.",
               "type": "string"
             }
           },
           "required": [
-            "topic"
+            "query"
           ],
           "type": "object"
         },
@@ -425,10 +434,19 @@
         "name": "set_mode"
       },
       {
-        "description": "Search the whole archive. Sees every passage and no memories.",
+        "description": "Search local sources by keyword. Results have a title, source, snippet and id.\nUse get_chunk with that id for exact wording or context. Memories are already complete.",
         "input_schema": {
           "additionalProperties": false,
           "properties": {
+            "limit": {
+              "description": "Maximum results, from 1 to 8. Defaults to 4.",
+              "maximum": 8,
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
             "persons": {
               "description": "Only passages about these people (roster ids).",
               "items": {
@@ -452,12 +470,12 @@
         "name": "search"
       },
       {
-        "description": "Read one passage in full, optionally with its neighbours.",
+        "description": "Open one local search result by id. Returns full text and optional adjacent passages in reading order.",
         "input_schema": {
           "additionalProperties": false,
           "properties": {
             "id": {
-              "description": "The passage id, as shown in `[#id]`.",
+              "description": "The exact id from a search result, or the id inside [#id].",
               "type": "string"
             },
             "neighbours": {
@@ -478,12 +496,12 @@
         "name": "get_chunk"
       },
       {
-        "description": "Write down one thing for the user. Only when the user asks.",
+        "description": "Save a note visible to everyone only when the user asks. Copy their exact words from this message.",
         "input_schema": {
           "additionalProperties": false,
           "properties": {
             "text": {
-              "description": "The thing to remember, as one short sentence.",
+              "description": "A verbatim excerpt of the current user message.",
               "type": "string"
             }
           },
@@ -627,13 +645,13 @@
         "parameters": {
           "additionalProperties": false,
           "properties": {
-            "topic": {
+            "query": {
               "description": "The subject, in plain words. The one the user picks is told it as the reason.",
               "type": "string"
             }
           },
           "required": [
-            "topic"
+            "query"
           ],
           "type": "object"
         },
@@ -716,11 +734,20 @@
         "type": "function"
       },
       {
-        "description": "Search the whole archive. Sees every passage and no memories.",
+        "description": "Search local sources by keyword. Results have a title, source, snippet and id.\nUse get_chunk with that id for exact wording or context. Memories are already complete.",
         "name": "search",
         "parameters": {
           "additionalProperties": false,
           "properties": {
+            "limit": {
+              "description": "Maximum results, from 1 to 8. Defaults to 4.",
+              "maximum": 8,
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
             "persons": {
               "description": "Only passages about these people (roster ids).",
               "items": {
@@ -744,13 +771,13 @@
         "type": "function"
       },
       {
-        "description": "Read one passage in full, optionally with its neighbours.",
+        "description": "Open one local search result by id. Returns full text and optional adjacent passages in reading order.",
         "name": "get_chunk",
         "parameters": {
           "additionalProperties": false,
           "properties": {
             "id": {
-              "description": "The passage id, as shown in `[#id]`.",
+              "description": "The exact id from a search result, or the id inside [#id].",
               "type": "string"
             },
             "neighbours": {
@@ -771,13 +798,13 @@
         "type": "function"
       },
       {
-        "description": "Write down one thing for the user. Only when the user asks.",
+        "description": "Save a note visible to everyone only when the user asks. Copy their exact words from this message.",
         "name": "remember",
         "parameters": {
           "additionalProperties": false,
           "properties": {
             "text": {
-              "description": "The thing to remember, as one short sentence.",
+              "description": "A verbatim excerpt of the current user message.",
               "type": "string"
             }
           },
@@ -914,11 +941,20 @@
     "chat": [
       {
         "function": {
-          "description": "Search the archive for passages about something.",
+          "description": "Search local sources by keyword. Results have a title, source, snippet and id.\nUse get_chunk with that id for exact wording or context. Memories are already complete.",
           "name": "search",
           "parameters": {
             "additionalProperties": false,
             "properties": {
+              "limit": {
+                "description": "Maximum results, from 1 to 8. Defaults to 4.",
+                "maximum": 8,
+                "minimum": 1,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
               "persons": {
                 "description": "Only passages about these people (roster ids).",
                 "items": {
@@ -944,13 +980,13 @@
       },
       {
         "function": {
-          "description": "Read one passage in full, optionally with its neighbours.",
+          "description": "Open one local search result by id. Returns full text and optional adjacent passages in reading order.",
           "name": "get_chunk",
           "parameters": {
             "additionalProperties": false,
             "properties": {
               "id": {
-                "description": "The passage id, as shown in `[#id]`.",
+                "description": "The exact id from a search result, or the id inside [#id].",
                 "type": "string"
               },
               "neighbours": {
@@ -1199,10 +1235,19 @@
     ],
     "messages": [
       {
-        "description": "Search the archive for passages about something.",
+        "description": "Search local sources by keyword. Results have a title, source, snippet and id.\nUse get_chunk with that id for exact wording or context. Memories are already complete.",
         "input_schema": {
           "additionalProperties": false,
           "properties": {
+            "limit": {
+              "description": "Maximum results, from 1 to 8. Defaults to 4.",
+              "maximum": 8,
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
             "persons": {
               "description": "Only passages about these people (roster ids).",
               "items": {
@@ -1226,12 +1271,12 @@
         "name": "search"
       },
       {
-        "description": "Read one passage in full, optionally with its neighbours.",
+        "description": "Open one local search result by id. Returns full text and optional adjacent passages in reading order.",
         "input_schema": {
           "additionalProperties": false,
           "properties": {
             "id": {
-              "description": "The passage id, as shown in `[#id]`.",
+              "description": "The exact id from a search result, or the id inside [#id].",
               "type": "string"
             },
             "neighbours": {
@@ -1470,11 +1515,20 @@
     ],
     "responses": [
       {
-        "description": "Search the archive for passages about something.",
+        "description": "Search local sources by keyword. Results have a title, source, snippet and id.\nUse get_chunk with that id for exact wording or context. Memories are already complete.",
         "name": "search",
         "parameters": {
           "additionalProperties": false,
           "properties": {
+            "limit": {
+              "description": "Maximum results, from 1 to 8. Defaults to 4.",
+              "maximum": 8,
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
             "persons": {
               "description": "Only passages about these people (roster ids).",
               "items": {
@@ -1498,13 +1552,13 @@
         "type": "function"
       },
       {
-        "description": "Read one passage in full, optionally with its neighbours.",
+        "description": "Open one local search result by id. Returns full text and optional adjacent passages in reading order.",
         "name": "get_chunk",
         "parameters": {
           "additionalProperties": false,
           "properties": {
             "id": {
-              "description": "The passage id, as shown in `[#id]`.",
+              "description": "The exact id from a search result, or the id inside [#id].",
               "type": "string"
             },
             "neighbours": {

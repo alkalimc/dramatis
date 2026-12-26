@@ -9,6 +9,7 @@ use world::{Actor, ChannelId, MessageId, PersonId, message};
 
 use crate::agent::Agent;
 use crate::error::Result;
+use crate::flows::Posted;
 use crate::session::LogKind;
 use crate::wrapup_json;
 
@@ -82,7 +83,126 @@ pub(crate) fn member_named(
     })
 }
 
+/// Case and width are insignificant when addressing someone. Keep all offsets
+/// relative to this normalized string so a Unicode case mapping is harmless.
+fn folded(s: &str) -> String {
+    s.chars()
+        .map(|c| {
+            if ('！'..='～').contains(&c) {
+                char::from_u32(c as u32 - 0xfee0).unwrap_or(c)
+            } else {
+                c
+            }
+        })
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+fn word(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_'
+}
+
+/// The first match at a position owns its whole span, longest name first.
+/// Explicit mentions override all ordinary mentions, including the host.
+fn mentions(text: &str, names: &[(Actor, String)]) -> (Vec<Actor>, bool) {
+    let text = folded(text);
+    let mut matches = Vec::new();
+    for (actor, name) in names {
+        let name = folded(name.trim());
+        let Some(first) = name.chars().next() else {
+            continue;
+        };
+        let last = name.chars().next_back().unwrap_or(first);
+        for (start, _) in text.match_indices(&name) {
+            let end = start + name.len();
+            let before = &text[..start];
+            let left = before.chars().next_back();
+            let right = text[end..].chars().next();
+            // Do not match "bo" inside "about", or @bo inside @bobby.
+            if (word(first) && left.is_some_and(word)) || (word(last) && right.is_some_and(word)) {
+                continue;
+            }
+            let marker = before.trim_end().strip_suffix('@');
+            if let Some(prefix) = marker
+                && prefix.chars().next_back().is_some_and(word)
+                && !prefix
+                    .rsplit_once('@')
+                    .is_some_and(|(_, previous)| !previous.contains(char::is_whitespace))
+            {
+                continue; // An email address.
+            }
+            if marker.is_none()
+                && name.chars().count() == 1
+                && (left.is_some_and(char::is_alphanumeric)
+                    || right.is_some_and(char::is_alphanumeric))
+            {
+                continue;
+            }
+            matches.push((start, end, actor, marker.is_some()));
+        }
+    }
+    let explicit = matches.iter().any(|m| m.3);
+    matches.retain(|m| m.3 == explicit);
+    matches.sort_by_key(|&(start, end, _, _)| (start, std::cmp::Reverse(end)));
+    let mut names = Vec::new();
+    let mut covered = 0;
+    for (start, end, actor, _) in matches {
+        if start < covered {
+            continue;
+        }
+        covered = end;
+        if !names.contains(actor) {
+            names.push(actor.clone());
+        }
+    }
+    (names, explicit)
+}
+
 impl Agent {
+    /// A valid @ list wins over the quoted author, then ordinary mentions.
+    /// The bool indicates a fixed order that bypasses the model classifier.
+    pub(crate) fn group_addressees(
+        &self,
+        posted: &Posted,
+        members: &[PersonId],
+        has_host: bool,
+    ) -> Result<(Vec<Actor>, bool)> {
+        let mut names = Vec::new();
+        for p in members {
+            names.push((Actor::Person(p.clone()), self.display(p.as_str())?));
+            names.push((Actor::Person(p.clone()), p.0.clone()));
+        }
+        if has_host {
+            names.push((Actor::Host, self.corpus.host_name.clone()));
+            names.extend(
+                self.corpus
+                    .wording
+                    .get("host.alias")
+                    .split('|')
+                    .map(|s| (Actor::Host, s.to_owned())),
+            );
+        }
+        let (targets, explicit) = mentions(&posted.text, &names);
+        if !explicit
+            && let Some(id) = posted.reply_to
+            && let Ok(quoted) = message::get(&self.db(), id)
+            && quoted.channel == posted.channel
+            && names.iter().any(|(a, _)| a == &quoted.author)
+        {
+            return Ok((vec![quoted.author], true));
+        }
+        Ok((targets, explicit))
+    }
+
+    pub(crate) fn is_named(&self, text: &str, person: &PersonId) -> Result<bool> {
+        let actor = Actor::Person(person.clone());
+        let names = [
+            (actor.clone(), self.display(person.as_str())?),
+            (actor, person.0.clone()),
+        ];
+        Ok(!mentions(text, &names).0.is_empty())
+    }
+
     /// Who a reply's hand-off line gives the turn to, in the order named: members of the
     /// group who may speak (a persona, not disabled), each once. The user, the host,
     /// strangers and anyone in `skip` are left out.
@@ -132,7 +252,8 @@ impl Agent {
         let who = |a: &Actor| -> Result<String> {
             Ok(match a {
                 Actor::Person(p) => self.display(p.as_str())?,
-                _ => names.user().to_owned(),
+                Actor::User => names.user().to_owned(),
+                Actor::Host => self.corpus.host_name.clone(),
             })
         };
         let mut roster = Vec::new();
@@ -143,7 +264,13 @@ impl Agent {
         let recent = message::history(&self.db(), channel, Some(before), lines)?;
         let mut shown = Vec::new();
         for m in recent {
-            shown.push(format!("{}: {}", who(&m.author)?, names.sub(&m.text)));
+            if !projection::meta::MessageMeta::of(m.attachment.as_ref()).service {
+                shown.push(format!(
+                    "{}: {}",
+                    who(&m.author)?,
+                    self.history_text(&names, &m)?
+                ));
+            }
         }
         let schema = schema();
         let shape = wrapup_json::example(&schema);
@@ -164,7 +291,7 @@ impl Agent {
                 cache_mark: false,
             }],
             messages: vec![Message::user(text)],
-            output_schema: Some(schema),
+            output_schema: (!role.model.emulated_tools()).then_some(schema),
             ..Request::default()
         };
         // Whole reply or nothing: a failure here only costs the refinement.
@@ -223,6 +350,28 @@ mod tests {
         );
         assert_eq!(member_named("Both", &m, alias).unwrap(), None);
         assert_eq!(member_named("Cy", &m, alias).unwrap(), None);
+    }
+
+    #[test]
+    fn mentions_respect_boundaries_width_overlap_and_order() {
+        let short = Actor::Person("s".into());
+        let long = Actor::Person("l".into());
+        let bo = Actor::Person("bo".into());
+        let names = [
+            (short.clone(), "星".to_owned()),
+            (long.clone(), "星海".to_owned()),
+            (bo.clone(), "Bo".to_owned()),
+        ];
+        assert_eq!(
+            mentions("说说星光 about boomerang mail@bo.net", &names),
+            (vec![], false)
+        );
+        assert_eq!(mentions("我问星海", &names), (vec![long.clone()], false));
+        assert_eq!(
+            mentions("bo, ＠星海 @星 @星海", &names),
+            (vec![long, short.clone()], true)
+        );
+        assert_eq!(mentions("@ＢＯ@星", &names), (vec![bo, short], true));
     }
 
     #[test]

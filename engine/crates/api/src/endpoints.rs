@@ -22,7 +22,7 @@
 //! price_in_cache_write = 1.25          # messages only: writing a cache entry
 //! price_out = 4.0
 //! billing = "token"                    # "token" (default) | "request": a flat fee per call
-//! native_tools = true                  # false: the endpoint emulates function calling
+//! native_tools = true                  # false: Sermo encodes tools in text
 //! vision = true                        # false: pictures are described, never sent
 //! max_image_bytes = 90000              # a picture over this many base64 bytes is shrunk
 //!
@@ -40,11 +40,10 @@
 //! a token price), and the offline persona generator sends its larger material budget.
 //! The key is edited in the file only.
 //!
-//! `native_tools = false` marks a model behind an endpoint that emulates function calling
-//! in prose. Ordinary person turns (direct, group, interjection, opening) are then sent
-//! with no tools, since retrieval is attached to every turn anyway and the emulation's
-//! instructions pull the model out of its role; requests keep `report` and the wrap-up
-//! keeps the forced `wrapup`. Edited in the file only.
+//! Chat and host share one registry. `native_tools = false` encodes calls and
+//! results as text in Sermo. Omitted or true uses the endpoint's wire protocol.
+//! `forced_tool` is independent. An endpoint can accept native calls without
+//! allowing a specific call to be forced.
 //!
 //! `vision = false` marks a model that cannot take pictures: an attached picture reaches it
 //! as a note that one was attached. Left out, pictures are sent, and an endpoint that
@@ -105,7 +104,7 @@ impl WireApi {
 }
 
 /// What is known about one model on one profile. Unknown fields fall back to parameters
-/// (`cost.c`, `cost.o`) or to the conservative behaviour (no forced tool: wrap-up skipped).
+/// (`cost.c`, `cost.o`) or to the conservative behaviour (no forced tool).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, Type)]
 #[serde(deny_unknown_fields)]
 pub struct Model {
@@ -130,7 +129,7 @@ pub struct Model {
     /// How the model is charged. Absent: per token.
     #[serde(default)]
     pub billing: Option<Billing>,
-    /// `false`: function calling is emulated by the endpoint. Absent: native.
+    /// `false`: Sermo sends and reads tool calls as text. Absent: native.
     #[serde(default)]
     pub native_tools: Option<bool>,
     /// `false`: the model cannot take pictures; they are described to it in words instead
@@ -164,7 +163,7 @@ impl Model {
         self.vision != Some(false)
     }
 
-    /// Whether the endpoint only emulates function calling.
+    /// Whether the app should handle tools as text.
     pub fn emulated_tools(&self) -> bool {
         self.native_tools == Some(false)
     }

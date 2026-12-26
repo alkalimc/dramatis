@@ -86,6 +86,25 @@ pub struct PresenceOutcome {
     pub opened: Option<(PersonId, ChannelId)>,
 }
 
+/// The caller can be cancelled while a tool hook or the guest is still running.
+struct Visit<'a> {
+    agent: &'a Agent,
+    turn: &'a mut Turn,
+}
+
+impl Drop for Visit<'_> {
+    fn drop(&mut self) {
+        if let Some(guest) = self.turn.joined.take() {
+            let conn = self.agent.db();
+            if let Ok(Some(s)) = session::current(&conn, self.turn.channel, &guest.person)
+                && s.cause == session::Cause::Join
+            {
+                let _ = session::close(&conn, s.id, self.agent.now().ms);
+            }
+        }
+    }
+}
+
 impl Agent {
     // ---- user turns ----
 
@@ -476,6 +495,9 @@ impl Agent {
     async fn host_turn(&self, posted: &Posted) -> Result<()> {
         let mut turn = Turn::new(posted.channel, Actor::Host, Shape::Host);
         turn.authorized = posted.authorized;
+        if posted.authorized {
+            turn.note_source = Some(posted.text.clone());
+        }
         let seg = self
             .ensure_segment(posted.channel, Some(posted.message))
             .await?;
@@ -515,11 +537,10 @@ impl Agent {
                     .fill("harness.speaker", &names, &[("name", &name)]),
             );
         }
-        let query = self.retrieval_query(posted.channel, &posted.text, Some(posted.message))?;
+        let query = self.posted_query(posted, &self.display(person.as_str())?)?;
         lines.extend(self.attachment(seg, &mut turn, &query, &posted.text, Vec::new())?);
         self.user_entry(&turn, seg, posted, &lines).await?;
-        self.drive(&mut turn, self.config.agent.turn_loop.max_steps)
-            .await?;
+        self.drive(&mut turn, Some(&posted.text)).await?;
         self.replied(posted.channel, person)?;
         Ok(turn
             .say
@@ -536,35 +557,54 @@ impl Agent {
         }))
     }
 
-    /// Use the latest message alone once it supplies enough retrieval terms.
-    /// Short follow-ups such as "and him?" can borrow the preceding user turn.
+    /// A quoted message is a more precise anchor than the most recent topic.
+    fn posted_query(&self, posted: &Posted, name: &str) -> Result<String> {
+        let text = crate::focus::addressed(&posted.text, name);
+        if let Some(id) = posted.reply_to
+            && crate::focus::intent(&self.corpus.wording, text) == crate::focus::Intent::Followup
+            && let Ok(quoted) = message::get(&self.db(), id)
+            && quoted.channel == posted.channel
+            && quoted.id.0 < posted.message.0
+            && !quoted.text.trim().is_empty()
+        {
+            return Ok(quoted.text.chars().take(EARLIER_QUERY_CHARS).collect());
+        }
+        self.retrieval_query(posted.channel, text, Some(posted.message))
+    }
+
+    /// Only a follow-up with no subject borrows a topic. Keep walking through
+    /// consecutive follow-ups, stopping at a change to ordinary conversation.
     pub(crate) fn retrieval_query(
         &self,
         ch: ChannelId,
         latest: &str,
         before: Option<MessageId>,
     ) -> Result<String> {
-        // Repeated tokens should not make a short follow-up look self-contained.
-        let terms = self.ix().segmenter().segment_for_query(latest);
-        if terms.iter().collect::<HashSet<_>>().len() >= 5 {
-            return Ok(latest.to_owned());
+        use crate::focus::{Intent, intent, topic};
+        let wording = &self.corpus.wording;
+        match intent(wording, latest) {
+            Intent::Conversation => return Ok(String::new()),
+            Intent::Topic => return Ok(topic(wording, latest).to_owned()),
+            Intent::Followup => {}
         }
-        let earlier = message::history(&self.db(), ch, before, 16)?
-            .into_iter()
-            .rev()
-            .find(|m| {
-                m.author == Actor::User
-                    && !projection::meta::MessageMeta::of(m.attachment.as_ref()).service
-            })
-            .map(|m| m.text.chars().take(EARLIER_QUERY_CHARS).collect::<String>());
-        Ok(match earlier.as_deref().map(str::trim) {
-            Some(e) if !e.is_empty() => format!("{e}\n{latest}"),
-            _ => latest.to_owned(),
-        })
+        let earlier = message::history(&self.db(), ch, before, 16)?;
+        for m in earlier.iter().rev().filter(|m| original_user(m)) {
+            match intent(wording, &m.text) {
+                Intent::Conversation => break,
+                Intent::Followup => continue,
+                Intent::Topic => {
+                    return Ok(topic(wording, &m.text)
+                        .chars()
+                        .take(EARLIER_QUERY_CHARS)
+                        .collect());
+                }
+            }
+        }
+        Ok(latest.to_owned())
     }
 
     /// The retrieval attachment of a turn for its speaker. When the user asks about the
-    /// speaker's own past (`latest` holds one of the corpus's `harness.past_cues`), the
+    /// speaker's own past, including in a follow-up question, the
     /// search runs over the speaker's own units first, so the answer rests on their story
     /// and dossier and not on whatever else matched the words; this does not depend on the
     /// endpoint offering a search tool. With nothing of their own to find it falls back to
@@ -580,15 +620,15 @@ impl Agent {
         if query.trim().is_empty() {
             return Ok(Vec::new());
         }
-        let mut seen = self.seen(seg)?;
+        let seen = self.seen(seg)?;
         let own = turn
             .speaker
             .person()
-            .filter(|_| self.asks_about_past(latest))
+            .filter(|_| !latest.is_empty() && crate::focus::past(&self.corpus.wording, query))
             .map(|p| vec![p.as_str().to_owned()]);
         let mut resp = None;
         if let Some(own) = own {
-            let r = self.retrieve(turn.channel, &turn.speaker, latest, own, &seen)?;
+            let r = self.retrieve(turn.channel, &turn.speaker, query, own, &seen)?;
             if !r.hits.is_empty() || !r.excluded.is_empty() {
                 resp = Some(r);
             }
@@ -598,12 +638,17 @@ impl Agent {
             None => self.retrieve(turn.channel, &turn.speaker, query, persons, &seen)?,
         };
         let names = self.segment_names(seg)?;
-        let m = assemble::material(
+        let m = crate::focus::material(
             &self.ctx(&names),
-            &resp,
-            &mut seen,
+            resp,
+            &seen,
             self.config.agent.retrieve.low_hits as usize,
             !self.low_noted(seg)?,
+            turn.speaker
+                .person()
+                .map(|p| self.display(p.as_str()))
+                .transpose()?
+                .as_deref(),
         );
         turn.level = m.level;
         turn.shown.extend(m.shown);
@@ -611,22 +656,15 @@ impl Agent {
         Ok(vec![m.text])
     }
 
-    /// Whether the text asks about the speaker's own past: it holds one of the corpus's
-    /// `harness.past_cues` (whitespace separated).
-    fn asks_about_past(&self, text: &str) -> bool {
-        self.corpus
-            .wording
-            .get("harness.past_cues")
-            .split_whitespace()
-            .any(|w| text.contains(w))
-    }
-
     /// He replied: the session spends a reply and trust grows by a shared turn.
     pub(crate) fn replied(&self, ch: ChannelId, person: &PersonId) -> Result<()> {
         let now = self.now();
         let conn = self.db();
-        session::replied(&conn, ch, person, now.ms)?;
-        world::trust::shared_turn(&conn, ch, person, &self.config.world.trust)?;
+        world::atomic(&conn, |conn| {
+            world::trust::shared_turn(conn, ch, person, &self.config.world.trust)?;
+            session::replied(conn, ch, person, now.ms)?;
+            Ok(())
+        })?;
         drop(conn);
         self.changed(vec![WorldChange::Trust {
             person: view::person_id(person),
@@ -635,68 +673,54 @@ impl Agent {
     }
 
     /// Run a turn; a colleague it pulls in answers once, and that answer ends the turn.
-    pub(crate) async fn drive(&self, turn: &mut Turn, max_steps: u32) -> Result<()> {
-        self.run(turn, max_steps).await?;
-        if let Some(joined) = turn.joined.take() {
-            self.join_turn(turn.channel, &joined, turn.shape).await?;
+    pub(crate) async fn drive(&self, turn: &mut Turn, question: Option<&str>) -> Result<()> {
+        let visit = Visit { agent: self, turn };
+        self.run(visit.turn, self.config.agent.turn_loop.max_steps)
+            .await?;
+        if let Some(joined) = &visit.turn.joined {
+            self.join_turn(
+                visit.turn.channel,
+                joined,
+                visit.turn.shape,
+                question.unwrap_or_default(),
+            )
+            .await?;
         }
         Ok(())
     }
 
-    /// A colleague pulled in answers. His persona enters the log as an entry the first
-    /// time he speaks here, so the prefix is never rewritten. If the log already holds a
-    /// memory he may not recall (the owner's, from rooms he was not in), it rolls over
-    /// first: wrap-up on the old segment, then a new one with only shared material. No
-    /// summary is asked for, so nothing private is retold into the new one.
+    /// Only the question travels to a visitor. The owner keeps their original log.
     async fn join_turn(
         &self,
         ch: ChannelId,
-        joined: &world::session::Joined,
+        joined: &session::Joined,
         shape: Shape,
+        question: &str,
     ) -> Result<()> {
-        let mut seg = self.current_segment(ch)?;
-        if self.hides_from(seg, &joined.person)? {
-            self.run_wrapup(ch, false).await?;
-            seg = self.open_segment(
-                ch,
-                None,
-                Some(crate::session::Tail {
-                    before: None,
-                    span: None,
-                }),
-            )?;
-        }
+        let seg = self.current_segment(ch)?;
         let names = self.segment_names(seg)?;
         let name = self.display(joined.person.as_str())?;
-        let mut lines = Vec::new();
-        if !self.log_has_persona(seg, &names, &name)? {
-            let persona = persona::person(self.ix().folio(), joined.person.as_str())?
-                .ok_or_else(|| Error::NoPersona(joined.person.clone()))?;
-            lines.push(assemble::persona_section(
-                &self.ctx(&names),
-                &Member::Person {
-                    name: &name,
-                    persona: &persona,
-                },
-            ));
-        }
-        lines.push(
-            self.corpus
-                .wording
-                .fill("harness.joined", &names, &[("name", &name)]),
+        let persona = persona::person(self.ix().folio(), joined.person.as_str())?
+            .ok_or_else(|| Error::NoPersona(joined.person.clone()))?;
+        let section = assemble::persona_section(
+            &self.ctx(&names),
+            &Member::Person {
+                name: &name,
+                persona: &persona,
+            },
         );
-        let speaker = Actor::Person(joined.person.clone());
-        let mut turn = Turn::new(ch, speaker, shape);
-        self.append_user(
-            seg,
-            &assemble::entry(&lines.iter().map(String::as_str).collect::<Vec<_>>()),
-            None,
-        )?;
-        // No further hand-over from a colleague: one join per turn.
-        self.run(&mut turn, self.config.agent.turn_loop.max_steps)
-            .await?;
-        turn.joined = None;
-        self.replied(ch, &joined.person)?;
+        let line = self
+            .corpus
+            .wording
+            .fill("harness.joined", &names, &[("name", &name)]);
+        let mut turn = Turn::new(ch, Actor::Person(joined.person.clone()), shape);
+        let context = self.context_line(seg, None)?;
+        turn.guest_context = Some((section, assemble::entry(&[&line, question, &context])));
+        self.append_user(seg, &line, None)?;
+        self.run(&mut turn, 1).await?;
+        if turn.message.is_some() {
+            self.replied(ch, &joined.person)?;
+        }
         Ok(())
     }
 
@@ -908,55 +932,66 @@ impl Agent {
         Ok(())
     }
 
-    /// A message in a group: the people answer as they always did. The host, if it is a
-    /// member, answers only when the message calls it by name: alone when no person is
-    /// named or addressed as a whole, else after the people.
+    /// Explicit mentions and replies have a fixed audience. Ordinary prose can
+    /// still widen to a collective round or ask the classifier for help.
     async fn group_turn(&self, posted: &Posted) -> Result<()> {
-        let host_called = self.host_called(posted)?;
-        if host_called {
-            let members: Vec<PersonId> = {
-                let conn = self.db();
-                let ch = channel::get(&conn, posted.channel)?;
-                self.corpus
-                    .personas
-                    .filter(bond::filter_disabled(&conn, ch.persons())?)
-            };
-            if self.named_in(&posted.text, &members)?.is_none() && !self.is_collective(&posted.text)
-            {
+        let (members, has_host) = {
+            let conn = self.db();
+            let ch = channel::get(&conn, posted.channel)?;
+            let people = bond::filter_disabled(&conn, ch.persons())?;
+            (self.corpus.personas.filter(people), ch.has(&Actor::Host))
+        };
+        let (mut targets, fixed) = self.group_addressees(posted, &members, has_host)?;
+        if fixed {
+            targets.truncate(self.config.agent.group.collective_max.max(1) as usize);
+        }
+        let host = targets.iter().position(|a| *a == Actor::Host);
+        let named: Vec<_> = targets.iter().filter_map(Actor::person).cloned().collect();
+        if let Some(at) = host {
+            if fixed {
+                // A host in the middle of an @ list speaks at its named position.
+                // Only the first speaker writes the user's entry to the shared log.
+                let (before, after) = named.split_at(at);
+                if !before.is_empty() {
+                    self.group_people_turn(posted, &members, before, true)
+                        .await?;
+                    if !self.unprompted_allowed()? {
+                        return Ok(());
+                    }
+                }
+                self.host_group_turn(posted.channel, before.is_empty().then_some(posted))
+                    .await?;
+                if !after.is_empty() {
+                    let mut spoken = before.to_vec();
+                    self.round(
+                        posted.channel,
+                        &mut spoken,
+                        after.iter().cloned().collect(),
+                        &[],
+                    )
+                    .await?;
+                }
+                return Ok(());
+            }
+            if named.is_empty() && !self.is_collective(&posted.text) {
                 return self.host_group_turn(posted.channel, Some(posted)).await;
             }
         }
-        self.group_people_turn(posted).await?;
-        if host_called {
+        self.group_people_turn(posted, &members, &named, fixed)
+            .await?;
+        if host.is_some() {
             self.host_group_turn(posted.channel, None).await?;
         }
         Ok(())
     }
 
-    /// The person whose message `posted` answers.
-    fn replied_author(&self, posted: &Posted) -> Option<PersonId> {
-        let quoted = message::get(&self.db(), posted.reply_to?).ok()?;
-        quoted.author.person().cloned()
-    }
-
-    /// Whether the host is a member of the group and the message calls it by name (its
-    /// name or an alias the corpus gives, case aside), or answers one of its messages.
-    fn host_called(&self, posted: &Posted) -> Result<bool> {
-        if !channel::get(&self.db(), posted.channel)?.has(&Actor::Host) {
-            return Ok(false);
-        }
-        if let Some(r) = posted.reply_to
-            && message::get(&self.db(), r).is_ok_and(|m| m.author == Actor::Host)
-        {
-            return Ok(true);
-        }
+    pub(crate) fn host_group_instructions(&self, ch: ChannelId, names: &Names) -> String {
         let w = &self.corpus.wording;
-        let text = posted.text.to_lowercase();
-        Ok(std::iter::once(self.corpus.host_name.as_str())
-            .chain(w.get("host.alias").split('|'))
-            .map(str::trim)
-            .filter(|n| !n.is_empty())
-            .any(|n| text.contains(&n.to_lowercase())))
+        assemble::entry(&[
+            &w.fill("harness.host.manner", names, &[]),
+            &w.fill("harness.host.group", names, &[("id", &ch.0.to_string())]),
+            &assemble::guide(&self.ctx(names), self.config.frontend),
+        ])
     }
 
     /// The host speaks in a group it is a member of, on the group's shared log but with its
@@ -976,22 +1011,11 @@ impl Agent {
             "harness.chorus"
         };
         let mut lines = vec![w.fill(key, &names, &[("name", &host_name)])];
-        lines.push(w.fill("harness.host.manner", &names, &[]));
-        lines.push(w.fill("harness.host.group", &names, &[("id", &ch.0.to_string())]));
-        // The usage guide once per segment, as the first thing it says here.
-        let guide = assemble::guide(&self.ctx(&names), self.config.frontend);
-        let first = guide.lines().next().unwrap_or_default();
-        let told = self
-            .log(seg)?
-            .items
-            .iter()
-            .flat_map(request::harness_texts)
-            .any(|t| t.contains(first));
-        if !told {
-            lines.push(guide);
-        }
         let mut turn = Turn::new(ch, Actor::Host, Shape::Host);
-        turn.authorized = posted.is_some();
+        turn.private_instructions = Some(self.host_group_instructions(ch, &names));
+        if let Some(p) = posted {
+            turn.authorized = original_user(&message::get(&self.db(), p.message)?);
+        }
         match posted {
             Some(p) => self.user_entry(&turn, seg, p, &lines).await?,
             None => {
@@ -1007,36 +1031,32 @@ impl Agent {
             .await
     }
 
-    async fn group_people_turn(&self, posted: &Posted) -> Result<()> {
-        let now = self.now();
-        let (members, named) = {
-            let conn = self.db();
-            let ch = channel::get(&conn, posted.channel)?;
-            let members: Vec<PersonId> = self
-                .corpus
-                .personas
-                .filter(bond::filter_disabled(&conn, ch.persons())?);
-            drop(conn);
-            // Answering someone's message speaks to them, as in any chat app.
-            let named = match self.named_in(&posted.text, &members)? {
-                Some(n) => Some(n),
-                None => self.replied_author(posted).filter(|a| members.contains(a)),
-            };
-            (members, named)
-        };
+    async fn group_people_turn(
+        &self,
+        posted: &Posted,
+        members: &[PersonId],
+        mentioned: &[PersonId],
+        fixed: bool,
+    ) -> Result<()> {
         if members.is_empty() {
             return Ok(());
         }
-        let ids: Vec<String> = members.iter().map(|p| p.0.clone()).collect();
+        let now = self.now();
+        let named = mentioned.first().cloned();
+        // Only a free-form turn needs other members ranked for an interjection.
+        let candidates = if fixed { mentioned } else { members };
+        let ids: Vec<String> = candidates.iter().map(|p| p.0.clone()).collect();
         let people = self.ix().rank_participants(&posted.text, &ids)?;
         let hits: Vec<PersonId> = people
             .persons
             .iter()
             .map(|m| PersonId::from(m.person.as_str()))
             .collect();
-        let turns = self
-            .speakers(posted, &members, named.as_ref(), &hits)
-            .await?;
+        let turns = if fixed {
+            mentioned.to_vec()
+        } else {
+            self.speakers(posted, members, mentioned, &hits).await?
+        };
         let addressed = match turns.first() {
             Some(first) => first.clone(),
             None => {
@@ -1071,11 +1091,10 @@ impl Agent {
                     .wording
                     .fill("harness.speaker", &names, &[("name", &name)]),
             ];
-        let query = self.retrieval_query(posted.channel, &posted.text, Some(posted.message))?;
+        let query = self.posted_query(posted, &name)?;
         lines.extend(self.attachment(seg, &mut turn, &query, &posted.text, Vec::new())?);
         self.user_entry(&turn, seg, posted, &lines).await?;
-        self.drive(&mut turn, self.config.agent.turn_loop.max_steps)
-            .await?;
+        self.drive(&mut turn, Some(&posted.text)).await?;
         self.replied(posted.channel, &addressed)?;
 
         // The round: the first speakers the address call chose, then whoever each reply
@@ -1200,7 +1219,7 @@ impl Agent {
         &self,
         posted: &Posted,
         members: &[PersonId],
-        named: Option<&PersonId>,
+        named: &[PersonId],
         hits: &[PersonId],
     ) -> Result<Vec<PersonId>> {
         let group = &self.config.agent.group;
@@ -1212,10 +1231,7 @@ impl Agent {
         if candidates.len() < 2 || group.collective_max < 2 {
             return Ok(Vec::new());
         }
-        let mut many_named = 0;
-        for p in &candidates {
-            many_named += usize::from(self.is_named(&posted.text, p)?);
-        }
+        let many_named = named.len();
         let collective = self.is_collective(&posted.text);
         let audience = if many_named == 1 && !collective {
             None
@@ -1232,7 +1248,9 @@ impl Agent {
             Some(Audience::Some(ids)) => ids,
             None => return Ok(Vec::new()),
         };
-        let first = named.or_else(|| hits.iter().find(|h| set.contains(h)));
+        let first = named
+            .first()
+            .or_else(|| hits.iter().find(|h| set.contains(h)));
         Ok(channel::round(
             &self.db(),
             posted.channel,
@@ -1240,31 +1258,6 @@ impl Agent {
             &set,
             group.collective_max,
         )?)
-    }
-
-    /// Whether the text names this person, by display name or id.
-    fn is_named(&self, text: &str, person: &PersonId) -> Result<bool> {
-        let display = self.display(person.as_str())?;
-        Ok([display.as_str(), person.as_str()]
-            .iter()
-            .any(|n| !n.is_empty() && text.contains(n)))
-    }
-
-    /// The participant the user named: the longest display name or id in the text.
-    fn named_in(&self, text: &str, members: &[PersonId]) -> Result<Option<PersonId>> {
-        let mut best: Option<(usize, PersonId)> = None;
-        for p in members {
-            let display = self.display(p.as_str())?;
-            for n in [display.as_str(), p.as_str()] {
-                if !n.is_empty()
-                    && text.contains(n)
-                    && best.as_ref().is_none_or(|(l, _)| n.len() > *l)
-                {
-                    best = Some((n.len(), p.clone()));
-                }
-            }
-        }
-        Ok(best.map(|(_, p)| p))
     }
 
     async fn interject(&self, ch: ChannelId, person: &PersonId, key: &str) -> Result<Vec<String>> {
@@ -1606,34 +1599,21 @@ impl Agent {
         Ok(())
     }
 
-    /// The `wrapup` turn on the channel's current segment, forced through `tool_choice`
-    /// where the protocol allows it and the model honours it; on an endpoint that only
-    /// emulates tools, asked as a JSON document instead (see `Agent::call`); where the protocol must
-    /// keep `tool_choice` unchanged, the harness line alone asks for the call, and a
-    /// reply without it counts as no wrap-up. Skipped when the model cannot be forced,
-    /// when the log holds nothing to wrap up, and in the host's own log (it keeps no
-    /// memories). With `summary` (a rollover) the summary for the next segment is asked.
+    /// Use a forced native call where supported, an automatic call on the
+    /// Messages protocol, or a JSON document otherwise. Rollover also asks for
+    /// a summary. Skip host logs, stale memories and empty conversations.
     pub(crate) async fn run_wrapup(&self, ch: ChannelId, summary: bool) -> Result<Option<Summary>> {
         let kind = self.log_kind(&self.db(), ch)?;
         if kind == LogKind::Host {
             return Ok(None);
         }
         let (role, _) = self.role_for(kind)?;
-        // An emulated endpoint is asked for structured output, not forced to a call.
-        let emulated = role.model.emulated_tools();
-        let forced = !emulated && role.profile.wire_api.may_force_tool();
-        if forced && !role.forced_tool() {
-            self.note_wrapup(
-                ch,
-                "wrapup skipped",
-                "the model cannot be forced to the call",
-            );
-            return Ok(None);
-        }
+        let structured = role.structured_wrapup();
+        let forced = !structured && role.profile.wire_api.may_force_tool();
         let Some(seg) = world::log::current_id(&self.db(), ch)? else {
             return Ok(None);
         };
-        if world::log::span(&self.db(), seg)?.is_none() {
+        if self.revoked_context(seg)? || world::log::span(&self.db(), seg)?.is_none() {
             return Ok(None);
         }
         if !self.decide(CallKind::UserInitiated)?.allowed() {
@@ -1660,7 +1640,7 @@ impl Agent {
         if let Some(plans) = self.wrapup_plans(ch, &author, &names)? {
             line = format!("{line}\n\n{plans}");
         }
-        if emulated {
+        if structured {
             // The endpoint may not enforce the response schema, so the request text
             // shows the shape itself, built from the schema.
             let tools = &self.corpus.shared_tools;
@@ -1706,6 +1686,11 @@ impl Agent {
                 return Ok(None);
             };
             wrapup_json::keep_undated(&mut args, self.now(), self.corpus.year_offset);
+            if let Some(hurt) = &args.hurt
+                && !self.user_said_in(ch, seg, hurt.quote.trim())?
+            {
+                args.hurt = None;
+            }
             let outcome = world::wrapup::apply(
                 &self.db(),
                 ch,
@@ -1744,6 +1729,25 @@ impl Agent {
             world::log::truncate(&self.db(), seg, first)?;
         }
         done
+    }
+
+    /// A memory, tool output, quoted reply or past segment cannot be the evidence
+    /// for a new injury. Match a persisted original and its tag in this segment.
+    fn user_said_in(&self, ch: ChannelId, seg: world::SegmentId, quote: &str) -> Result<bool> {
+        let log = self.log(seg)?;
+        let recent = message::history(&self.db(), ch, None, 128)?;
+        Ok(!quote.is_empty()
+            && recent
+                .iter()
+                .filter(|m| original_user(m) && m.text.contains(quote))
+                .any(|m| {
+                    let line = assemble::entry(&[&m.text, &assemble::message_tag(m.id)]);
+                    log.items
+                        .iter()
+                        .filter(|m| m.role == llm::Role::User)
+                        .flat_map(request::harness_texts)
+                        .any(|t| t.contains(&line))
+                }))
     }
 
     /// The memories the author already holds in this channel (the latest few, the open
@@ -2433,10 +2437,16 @@ impl Agent {
             Some(f) if self.readers_may_see(o.channel, &o.person, f)? => {
                 Some(fact::get(&self.db(), f)?.text)
             }
-            _ => None,
+            Some(_) => return none(false),
+            None => None,
         };
         let words_text = match &o.kind {
-            SeedKind::Words(m) => Some(message::get(&self.db(), *m)?.text),
+            SeedKind::Words(_) => {
+                let Some(text) = seed::opening_words(&self.db(), o)? else {
+                    return none(false);
+                };
+                Some(text)
+            }
             _ => None,
         };
         let detail = |key: &str, text: Option<&String>| -> Option<String> {
@@ -2540,4 +2550,9 @@ impl seed::TopicMatch for TopicHits<'_> {
             .iter()
             .any(|h| seed.material.iter().any(|m| m == h.item.id()))
     }
+}
+
+pub(crate) fn original_user(m: &message::Message) -> bool {
+    let meta = projection::meta::MessageMeta::of(m.attachment.as_ref());
+    m.author == Actor::User && !meta.service && meta.forwarded_from.is_none()
 }
