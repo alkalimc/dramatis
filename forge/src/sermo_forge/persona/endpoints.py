@@ -27,7 +27,6 @@ from ..llm.types import INTERFACES, parse_api_url
 from .endpoint_lock import read_guard
 
 KEYCHAIN_SERVICE = "sermo"
-LEGACY_SERVICE = "dramatis"
 ENV_HOME = "SERMO_HOME"
 _ACCOUNT_CASE = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
 BILLINGS = ("token", "request")
@@ -57,12 +56,10 @@ def keychain_account(profile: str) -> str:
 
 
 def sermo_home() -> Path:
-    override = os.environ.get(ENV_HOME, os.environ.get("DRAMATIS_HOME"))
+    override = os.environ.get(ENV_HOME)
     if override:
         return Path(override).expanduser()
-    current = Path.home() / ".sermo"
-    legacy = Path.home() / ".dramatis"
-    return legacy if not current.exists() and legacy.is_dir() else current
+    return Path.home() / ".sermo"
 
 
 def default_path() -> Path:
@@ -320,7 +317,7 @@ def _target(profile: Profile, role: Role, lookup: KeyLookup | None) -> Target:
     fix = f"security add-generic-password -s {KEYCHAIN_SERVICE} -a {shlex.quote(account)} -w"
     try:
         read = _keyring_lookup if lookup is None else lookup
-        key = read(KEYCHAIN_SERVICE, account) or read(LEGACY_SERVICE, account)
+        key = read(KEYCHAIN_SERVICE, account)
     except Exception:  # Never echo a backend exception carrying credential data.
         raise EndpointsError(f"could not read the keychain entry {KEYCHAIN_SERVICE}/{account}",
                              f"store the key with: {fix}") from None

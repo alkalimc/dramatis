@@ -3,7 +3,6 @@ from pathlib import Path
 
 COMMAND = "forge"
 DESCRIPTION = "Turn a collaborative wiki into a retrieval-grounded character corpus."
-LEGACY_PREFIX = "DRAMATIS"
 ENV_PACK = "SERMO_PACK"
 ENV_HOME = "SERMO_FORGE_HOME"
 ARTIFACTS_DIR = "sermo-artifacts"

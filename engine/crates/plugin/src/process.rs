@@ -127,9 +127,7 @@ impl Proc {
             }
         }
         cmd.env("SERMO_PLUGIN_DIR", dir)
-            .env("SERMO_PLUGIN_NAME", &manifest.name)
-            .env("DRAMATIS_PLUGIN_DIR", dir)
-            .env("DRAMATIS_PLUGIN_NAME", &manifest.name);
+            .env("SERMO_PLUGIN_NAME", &manifest.name);
         // The log is truncated at each start, so it never grows without bound across runs.
         let stderr = log
             .and_then(|p| {

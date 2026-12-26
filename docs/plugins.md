@@ -214,7 +214,7 @@ Notifications omit `id` and must not be answered:
 The child process starts with a cleared environment containing only:
 
 - System essentials: `PATH`, `PATHEXT`, `SystemRoot`, `SYSTEMROOT`, `TEMP`, `TMP`, `TMPDIR`, `LANG`, `LC_ALL`
-- Plugin metadata: `SERMO_PLUGIN_DIR` (absolute path to the plugin folder) and `SERMO_PLUGIN_NAME`. The `DRAMATIS_PLUGIN_` aliases are also set.
+- Plugin metadata: `SERMO_PLUGIN_DIR` (absolute path to the plugin folder) and `SERMO_PLUGIN_NAME`. The `SERMO_PLUGIN_` aliases are also set.
 
 User variables (`HOME`, `USERPROFILE`, `PYTHONPATH`, `VIRTUAL_ENV`, `APPDATA`, etc.) are **not** inherited.
 

@@ -163,9 +163,9 @@ def test_key_comes_from_the_keychain_account_only(monkeypatch):
 @pytest.mark.parametrize(("label", "protocol"), [
     ("/v1/chat/completions", "chat"), ("/v1/responses", "responses"), ("anthropic", "messages"),
 ])
-def test_canonical_interfaces_and_legacy_key_fallback(label, protocol):
+def test_canonical_interfaces_use_the_sermo_keychain_service(label, protocol):
     e = Endpoints.from_toml(ENDPOINTS.format(wire=label))
-    target = persona_target(e, lambda service, _account: KEY if service == "dramatis" else None)
+    target = persona_target(e, lambda service, _account: KEY if service == "sermo" else None)
     assert e.profiles[0].wire_api == protocol
     assert target.endpoint == e.profiles[0].bind(target.role.model, KEY)
 

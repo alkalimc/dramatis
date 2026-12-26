@@ -81,7 +81,7 @@ impl Engine {
                     // Older archives credit this same repository under its previous URL.
                     project: link(&c.project).filter(|p| {
                         let url = p.trim_end_matches('/');
-                        url != update::REPOSITORY && url != "https://github.com/alkalimc/dramatis"
+                        url != update::REPOSITORY && url != "https://github.com/alkalimc/sermo"
                     }),
                     licence: clean(&c.licence),
                 })

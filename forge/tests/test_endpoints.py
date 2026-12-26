@@ -147,13 +147,11 @@ def test_malformed_input_and_unknown_keys_do_not_echo_secrets():
         assert KEY not in str(error.value)
 
 
-def test_keychain_falls_back_only_for_an_absent_key_and_does_not_echo_backend_errors():
+def test_keychain_reads_only_the_sermo_service_and_does_not_echo_backend_errors():
     endpoints = Endpoints.from_toml(CONFIG)
-    lookup = Mock(side_effect=[None, KEY])
+    lookup = Mock(return_value=KEY)
     assert_bound(endpoints, lookup)
-    assert [call.args for call in lookup.call_args_list] == [
-        ("sermo", "profile.primary"), ("dramatis", "profile.primary"),
-    ]
+    assert [call.args for call in lookup.call_args_list] == [("sermo", "profile.primary")]
     denied = Mock(side_effect=RuntimeError(KEY))
     with pytest.raises(EndpointsError) as error:
         persona_target(endpoints, denied)
@@ -241,13 +239,13 @@ def test_shared_guard_covers_both_lookups_and_releases_on_error(engine_files):
         with pytest.raises(OSError), _editor(sidecar):
             pytest.fail("an editor acquired a lock during key lookup")
         seen.append(service)
-        return None if service == "sermo" else KEY
+        return KEY
 
     # Both readers can proceed simultaneously.
     with read_guard(path):
         assert_bound(endpoints, key_lookup())
     assert_bound(endpoints, lookup)
-    assert seen == ["sermo", "dramatis"]
+    assert seen == ["sermo"]
     with pytest.raises(EndpointsError, match="keychain"):
         persona_target(endpoints, Mock(side_effect=OSError(KEY)))
     with _editor(sidecar):

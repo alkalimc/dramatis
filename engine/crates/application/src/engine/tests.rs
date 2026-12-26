@@ -55,9 +55,9 @@ fn fixture_with_images(host: &str) -> TempFolio {
         .manifest("extensions", r#"{"catalog":{"version":1,"defaults":{"style":"plain"},"persons":{"amy":{"style":"bright"}}}}"#)
         .manifest(
             "wording",
-            r#"{"user.you":"Doc","host.name":"Host","menu.app":"Dramatis",
-                "cli.about.title":"Dramatis {version}","cli.banner":"dramatis {version} by {author}",
-                "location.source.fixed":"Use DRAMATIS_HOME","custom":"Dramatis",
+            r#"{"user.you":"Doc","host.name":"Host","menu.app":"Sermo",
+                "cli.about.title":"Sermo {version}","cli.banner":"sermo {version} by {author}",
+                "location.source.fixed":"Use SERMO_HOME","custom":"Sermo",
                 "harness.rules":"agent instruction","tool.search":"tool description"}"#,
         )
         .manifest("template_shapes", r#"{"card":"profile","talk":"dialogue"}"#)
@@ -409,10 +409,10 @@ async fn status_clock_and_wording() {
     assert_eq!(w.entries["cli.about.title"], "Sermo {version}");
     assert_eq!(w.entries["cli.banner"], "Sermo {version} by {author}");
     assert_eq!(w.entries["location.source.fixed"], "Use SERMO_HOME");
-    assert_eq!(w.entries["custom"], "Dramatis");
+    assert_eq!(w.entries["custom"], "Sermo");
     assert_eq!(
         e.corpus.as_ref().unwrap().manifest.wording["menu.app"],
-        "Dramatis"
+        "Sermo"
     );
 }
 
@@ -3898,7 +3898,7 @@ async fn the_corpus_credit_comes_from_its_manifest_and_only_links_https() {
     // The app's own repository is not repeated as the corpus's project.
     for url in [
         "https://github.com/alkalimc/sermo-chat/",
-        "https://github.com/alkalimc/dramatis",
+        "https://github.com/alkalimc/sermo",
     ] {
         let (e, _f) = open(Some(&format!(r#"{{"by":"someone","project":"{url}"}}"#)));
         let c = e.app_info().await.unwrap().corpus_credits.unwrap();

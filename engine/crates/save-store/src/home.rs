@@ -30,20 +30,7 @@ use crate::update::Checked;
 use api::views::{InterfaceLanguage, NetworkSetting};
 
 fn configured(key: &str) -> Option<std::ffi::OsString> {
-    std::env::var_os(key)
-        .or_else(|| std::env::var_os(key.replacen("SERMO_", "DRAMATIS_", 1)))
-        .filter(|v| !v.is_empty())
-}
-
-// Reuse the old location in place. Moving it here would break existing
-// installations, saved paths and locks held by other clients.
-fn compatible_dir(current: PathBuf, previous: &str) -> PathBuf {
-    let legacy = current.with_file_name(previous);
-    if !current.exists() && legacy.is_dir() {
-        legacy
-    } else {
-        current
-    }
+    std::env::var_os(key).filter(|v| !v.is_empty())
 }
 
 /// Overrides the home directory.
@@ -83,7 +70,7 @@ pub fn user_home() -> Option<PathBuf> {
 pub fn config_dir() -> Option<PathBuf> {
     configured(CONFIG_ENV)
         .map(PathBuf::from)
-        .or_else(|| platform_config_dir().map(|p| compatible_dir(p, "dramatis")))
+        .or_else(platform_config_dir)
 }
 
 #[cfg(target_os = "macos")]
@@ -188,10 +175,7 @@ impl TemporaryHome {
 
 /// `~/.sermo`.
 pub fn default_root() -> PathBuf {
-    compatible_dir(
-        user_home().unwrap_or_else(|| ".".into()).join(".sermo"),
-        ".dramatis",
-    )
+    user_home().unwrap_or_else(|| ".".into()).join(".sermo")
 }
 
 impl Home {
@@ -523,19 +507,6 @@ impl Home {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn old_home_is_reused_until_a_new_one_exists() {
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().join(".sermo");
-        let old = tmp.path().join(".dramatis");
-        assert_eq!(super::compatible_dir(root.clone(), ".dramatis"), root);
-        std::fs::create_dir(&old).unwrap();
-        assert_eq!(super::compatible_dir(root.clone(), ".dramatis"), old);
-        std::fs::create_dir(&root).unwrap();
-        assert_eq!(super::compatible_dir(root.clone(), ".dramatis"), root);
-        assert!(old.is_dir());
-    }
-
     use super::*;
 
     #[test]

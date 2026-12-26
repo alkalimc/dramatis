@@ -16,13 +16,11 @@ The name comes from Latin *sermō*, conversation. In [Virgil’s *Aeneid* 1.748�
 | [Build from source](#source-checkout) | Git access to the pinned sources and the relevant toolchains |
 | [Develop and test](docs/development.md) | Module ownership, dependency checks and contract tests |
 
-## Upgrading from Dramatis
+## Configuration
 
-Use `sermo` for both interfaces. For scripts previously invoking `sermo-cli`, change the executable name to `sermo` and keep the arguments. The migration tool and Forge remain separate as `sermo-migrate` and `sermo-forge`. Existing releases and their packaged executables keep their original names.
+Use `sermo` for both interfaces. The migration tool and Forge remain separate as `sermo-migrate` and `sermo-forge`.
 
-New installations default to `~/.sermo`. If only `~/.dramatis` exists, Sermo uses it in place. The desktop and terminal clients also check the previous configuration directory for the home pointer when the new directory is absent. On macOS, the desktop and terminal clients rename legacy `dramatis` keychain items to `sermo` in place when checking or using them. An existing `sermo` entry takes priority. The bundle identifier stays the same. The `.folio` and save formats are unchanged by the rename.
-
-Use `SERMO_HOME`, `SERMO_CONFIG` and `SERMO_FOLIO` for new setups. The corresponding `DRAMATIS_` settings remain fallbacks. For a relocated home, pass `--endpoints` to Forge or set `SERMO_HOME` explicitly. Update external packs to import `sermo_forge`. Plugins that check the client name should accept `sermo` in the [initialization message](docs/plugins.md#handshake).
+New installations use `~/.sermo`. Set `SERMO_HOME`, `SERMO_CONFIG` and `SERMO_FOLIO` to relocate application data, configuration or the default corpus. External packs import `sermo_forge`, and plugins identify the client as `sermo` in the [initialization message](docs/plugins.md#handshake).
 
 ## Read the code
 

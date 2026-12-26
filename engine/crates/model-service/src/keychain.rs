@@ -1,8 +1,7 @@
 //! Profile keys in the system keychain: service `sermo`, account `profile.<name>`.
 //! A key is never read from the environment or a file, and never printed.
 //!
-//! Each read of a legacy keychain item can raise a macOS password prompt, so a key is
-//! cached per runtime and server origin. Changing a key or reassigning an account
+//! A key is cached per runtime and server origin. Changing a key or reassigning an account
 //! invalidates the cached value. Asking whether a key exists (`has`) requests only attributes.
 //! A locked desktop credential store may still prompt for an unlock.
 
@@ -13,7 +12,6 @@ use std::sync::{Arc, Mutex};
 use llm::{Error, Result, Secret};
 
 pub const SERVICE: &str = "sermo";
-const LEGACY: &str = "dramatis";
 
 pub fn account(profile: &str) -> String {
     format!("profile.{profile}")
@@ -245,40 +243,8 @@ impl System {
         }
     }
 
-    /// Change only metadata. The password and the item's access control stay
-    /// in the keychain. SecItemUpdate refuses a conflicting destination.
-    #[cfg(target_os = "macos")]
-    fn rename_legacy(profile: &str) -> Result<()> {
-        use security_framework::item::{
-            ItemClass, ItemSearchOptions, ItemUpdateOptions, update_item,
-        };
-        let mut search = ItemSearchOptions::new();
-        search
-            .class(ItemClass::generic_password())
-            .service(LEGACY)
-            .account(&account(profile));
-        let mut update = ItemUpdateOptions::new();
-        update.set_service(SERVICE).set_label(SERVICE);
-        update_item(&search, &update).map_err(failed)
-    }
-
-    /// Prefer a current item. If migration is denied, keep using the
-    /// original. Checking for a key never requests password data.
     fn service(profile: &str) -> Result<Option<&'static str>> {
-        if Self::has_item(SERVICE, profile)? {
-            return Ok(Some(SERVICE));
-        }
-        if !Self::has_item(LEGACY, profile)? {
-            return Ok(None);
-        }
-        #[cfg(target_os = "macos")]
-        {
-            let _ = Self::rename_legacy(profile);
-            if Self::has_item(SERVICE, profile)? {
-                return Ok(Some(SERVICE));
-            }
-        }
-        Ok(Some(LEGACY))
+        Ok(Self::has_item(SERVICE, profile)?.then_some(SERVICE))
     }
 }
 
@@ -299,21 +265,15 @@ impl Store for System {
     }
 
     fn write(&self, profile: &str, key: &str) -> Result<()> {
-        let service = Self::service(profile)?.unwrap_or(SERVICE);
-        Self::entry(service, profile)?
+        Self::entry(SERVICE, profile)?
             .set_password(key)
             .map_err(failed)
     }
 
     fn remove(&self, profile: &str) -> Result<()> {
-        // Do not let a legacy duplicate resurface after an explicit delete.
-        for service in [LEGACY, SERVICE] {
-            if Self::has_item(service, profile)? {
-                match Self::entry(service, profile)?.delete_credential() {
-                    Ok(()) | Err(keyring::Error::NoEntry) => {}
-                    Err(e) => return Err(failed(e)),
-                }
-            }
+        match Self::entry(SERVICE, profile)?.delete_credential() {
+            Ok(()) | Err(keyring::Error::NoEntry) => {}
+            Err(e) => return Err(failed(e)),
         }
         Ok(())
     }
