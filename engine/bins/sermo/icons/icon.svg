@@ -1,11 +1,19 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
-  <rect x="100" y="100" width="824" height="824" rx="186" fill="#123c39"/>
-  <g fill="#f2ead8">
-    <path d="M384 680 L408 584 Q414 556 388 540 L300 494 Q262 474 280 440 L396 330 L424 240 L478 290 Q604 300 662 404 Q712 500 684 680 Z"/>
-    <rect x="348" y="692" width="328" height="44" rx="14"/>
-    <rect x="310" y="748" width="404" height="60" rx="18"/>
+  <defs>
+    <linearGradient id="sky" x1=".35" y1="0" x2=".65" y2="1">
+      <stop stop-color="#30bafa"/>
+      <stop offset="1" stop-color="#0069c1"/>
+    </linearGradient>
+  </defs>
+  <rect x="100" y="100" width="824" height="824" rx="186" fill="url(#sky)"/>
+  <g id="plane" opacity=".40">
+    <path fill="#65beff" d="M270 575L308 770Q315 807 344 784L518 648L780 253Z"/>
+    <path fill="#9edbff" d="M270 575L308 770Q312 792 325 792L380 600L762 275Z"/>
+    <path fill="#e9f9ff" d="M188 455L789 215Q848 192 827 253L661 764Q646 813 606 778L380 600L762 275L270 575L188 504Q152 477 188 455Z"/>
   </g>
-  <g fill="#123c39">
-    <circle cx="420" cy="396" r="21"/>
+  <g id="knight" fill="#fff" opacity=".88">
+    <path d="M348 611C354 545 424 517 441 448C410 476 380 463 345 503L332 516Q325 523 317 517L284 491Q277 485 283 477L359 377L392 356L405 286L453 336C595 334 679 429 677 590C623 555 636 454 528 407C599 468 554 541 627 611Z"/>
+    <path d="M359 640H615Q637 640 637 662V691H337V662Q337 640 359 640Z"/>
+    <circle cx="399" cy="407" r="16" fill="#1475bf"/>
   </g>
 </svg>
