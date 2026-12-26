@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
+use crate::scopes::{Capabilities, Permissions};
 use plugin_api::{Inactive, InactiveCode, PackInfo};
 use semver::{Version, VersionReq};
 use serde::Deserialize;
@@ -50,8 +51,13 @@ pub struct Manifest {
     pub extension: Option<String>,
     share_extension: bool,
     pub(crate) approval_revision: u64,
+    /// New on manifest edits or reapproval, for deferred effects.
+    pub(crate) instance: u64,
     pub channel_members: bool,
     pub state_version: Option<u16>,
+    pub(crate) permissions: Permissions,
+    pub(crate) capabilities: Capabilities,
+    pub(crate) actors: Vec<plugin_api::Guest>,
     pub name: String,
     pub version: String,
     pub description: String,
@@ -101,6 +107,12 @@ struct Raw {
     #[serde(default)]
     channel_members: bool,
     state_version: Option<u16>,
+    #[serde(default)]
+    permissions: Permissions,
+    #[serde(default)]
+    capabilities: Capabilities,
+    #[serde(default)]
+    actors: Vec<plugin_api::Guest>,
     command: Vec<String>,
     #[serde(default)]
     hooks: Vec<Hook>,
@@ -111,7 +123,7 @@ struct Raw {
 }
 
 /// Lower-case letters and digits, and `-` inside a plugin's name.
-fn plugin_name_ok(s: &str) -> bool {
+pub(crate) fn plugin_name_ok(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= NAME_MAX
         && s.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
@@ -164,6 +176,7 @@ impl Manifest {
                 raw.protocol
             ));
         }
+        let permissions = raw.permissions.checked(&raw.capabilities, &raw.actors)?;
         let requires_app = raw.requires_app.as_deref().map(requirement).transpose()?;
         let mut packs = BTreeMap::new();
         if let Some(spec) = raw.packs {
@@ -248,11 +261,14 @@ impl Manifest {
         if raw.state_version.is_some()
             && (raw.state_version == Some(0)
                 || (tools.is_empty()
+                    && permissions.events.is_empty()
                     && !hooks
                         .iter()
                         .any(|h| matches!(h, Hook::Prompt | Hook::ToolResult))))
         {
-            return Err("state_version needs a positive version and a request hook or tool".into());
+            return Err(
+                "state_version needs a positive version and an event, request hook or tool".into(),
+            );
         }
         let timeout_ms = raw
             .timeout_ms
@@ -265,8 +281,12 @@ impl Manifest {
             extension: raw.extension,
             share_extension: true,
             approval_revision: 0,
+            instance: 0,
             channel_members: raw.channel_members,
             state_version: raw.state_version,
+            permissions,
+            capabilities: raw.capabilities,
+            actors: raw.actors,
             name: raw.name,
             version: raw.version,
             description: raw.description,
@@ -280,6 +300,14 @@ impl Manifest {
     /// The same decision drives Settings, discovery, hooks and direct dispatch.
     /// A name-only allowlist accepts old corpora with no comparable release.
     pub fn inactive(&self, app: &str, pack: Option<&PackInfo>) -> Option<Inactive> {
+        if let Some(required) = self.capabilities.missing() {
+            return Some(Inactive {
+                code: InactiveCode::Capability,
+                subject: String::new(),
+                required,
+                actual: None,
+            });
+        }
         let matches = |req: &VersionReq, release: &str| {
             Version::parse(release.trim()).is_ok_and(|v| req.matches(&v))
         };
@@ -365,6 +393,7 @@ impl Manifest {
             .map(|h| format!("hook:{}", h.name()))
             .collect();
         scopes.extend(self.tools.iter().map(Self::tool_scope));
+        scopes.extend(self.permissions.scopes());
         if self.share_extension
             && let Some(ns) = &self.extension
         {
@@ -382,6 +411,7 @@ impl Manifest {
     /// Only this reduced manifest may enter the dispatcher or a child process.
     pub(crate) fn restricted(&self, grants: &std::collections::BTreeSet<String>) -> Self {
         let mut m = self.clone();
+        m.permissions.restrict(grants);
         m.hooks
             .retain(|h| grants.contains(&format!("hook:{}", h.name())));
         m.tools.retain(|t| grants.contains(&Self::tool_scope(t)));
@@ -412,7 +442,7 @@ impl Manifest {
 
     /// Whether the plugin is ever consulted: it takes a hook or adds a tool.
     pub fn is_empty(&self) -> bool {
-        self.hooks.is_empty() && self.tools.is_empty()
+        self.hooks.is_empty() && self.tools.is_empty() && self.permissions.events.is_empty()
     }
 
     /// The tool as the model names it.

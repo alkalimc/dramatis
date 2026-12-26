@@ -30,6 +30,7 @@ impl Engine {
                             Pack => "pack",
                             PackVersion => "pack_version",
                             Extension => "extension",
+                            Capability => "capability",
                         }
                         .into(),
                         subject: issue.subject,
@@ -58,7 +59,9 @@ impl Engine {
                     field: "plugin".into(),
                 },
                 plugin_api::Error::Io(detail) => ApiError::Io { detail },
-            })
+            })?;
+        self.changed_grants(name, enabled);
+        Ok(())
     }
 
     pub(crate) fn app_info_impl(&self) -> AppInfo {

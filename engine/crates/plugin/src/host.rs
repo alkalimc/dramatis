@@ -14,7 +14,16 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use plugin_api::{Context, Hooks, Notification, PackInfo, Settings, ToolError};
+use plugin_api::{
+    Broker, Context, Hooks, Invocation, Notification, PackInfo, Settings, Signal, ToolError,
+};
+use std::sync::{
+    Weak,
+    atomic::{AtomicU64, Ordering},
+};
+
+mod exchange;
+use exchange::Delivery;
 pub use plugin_api::{Error, Listing, MESSAGE_CHARS, ToolDecl, clip};
 use serde_json::{Value, json};
 
@@ -91,6 +100,8 @@ struct Inner {
     dir: PathBuf,
     logs: Option<PathBuf>,
     version: String,
+    terminal: bool,
+    broker: OnceLock<Weak<dyn Broker>>,
     settings: Mutex<()>,
     snapshot: Mutex<Snapshot>,
     slots: Mutex<HashMap<String, Arc<Slot>>>,
@@ -99,7 +110,7 @@ struct Inner {
 /// The plugins of one home. Cheap to share behind an `Arc`.
 pub struct Host {
     inner: Arc<Inner>,
-    events: OnceLock<crate::queue::Sender<(Instant, Notification)>>,
+    events: OnceLock<crate::queue::Sender<(Instant, Delivery)>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -119,11 +130,16 @@ impl Host {
     /// The plugins in `dir` (`$SERMO_HOME/plugins`, which may not exist). `logs` is
     /// where each plugin's stderr goes, `plugin-<name>.log`. `version` is the app's.
     pub fn new(dir: PathBuf, logs: Option<PathBuf>, version: &str) -> Self {
+        Self::for_client(dir, logs, version, false)
+    }
+    pub fn for_client(dir: PathBuf, logs: Option<PathBuf>, version: &str, terminal: bool) -> Self {
         Self {
             inner: Arc::new(Inner {
                 dir,
                 logs,
                 version: version.to_owned(),
+                terminal,
+                broker: OnceLock::new(),
                 settings: Mutex::default(),
                 snapshot: Mutex::default(),
                 slots: Mutex::default(),
@@ -233,6 +249,9 @@ impl Host {
             .checked_add(1)
             .ok_or_else(|| Error::Invalid("approval counter exhausted".into()))?;
         self.inner.write_enabled(&enabled)?;
+        // A concurrent spawn can transiently inherit a duplicate descriptor
+        // until exec. Release explicitly so our first read cannot hit WouldBlock.
+        file.unlock().map_err(|e| Error::Io(e.to_string()))?;
         drop(file);
         self.inner.refresh(true);
         let slot = self.inner.slot(name);
@@ -381,31 +400,34 @@ impl Host {
         if matches!(hook, Hook::Prompt | Hook::ToolResult) || !self.interested(hook) {
             return;
         }
-        let tx = self.events.get_or_init(|| {
-            let (tx, rx) = crate::queue::bounded::<(Instant, Notification)>(EVENTS_QUEUE);
-            let inner = self.inner.clone();
-            // One FIFO keeps deltas before the final message and the end of the turn.
-            let _ = thread::Builder::new()
-                .name("sermo-plugin-events".into())
-                .spawn(move || {
-                    for (at, event) in rx {
-                        let hook = event.hook;
-                        for m in inner.hooked(hook, event.context.pack(), Some(at)) {
-                            let mut params = event.params.clone();
-                            if let Some(fields) = params.as_object_mut() {
-                                fields.insert("context".into(), m.context(event.context.as_ref()));
-                                inner.notify(&m, hook.name(), params);
-                            }
-                        }
-                    }
-                });
-            tx
-        });
-        let _ = tx.send((Instant::now(), event), hook == Hook::MessageDelta);
+        self.enqueue(
+            Delivery::Agent(self.inner.epoch(), event),
+            hook == Hook::MessageDelta,
+        );
     }
 }
 
 impl Settings for Host {
+    fn publish(&self, signal: Signal) {
+        self.enqueue(Delivery::App(signal), false);
+    }
+    fn loaded(&self, plugin: &str, instance: u64) -> bool {
+        self.inner
+            .enabled_manifests(None)
+            .iter()
+            .any(|m| m.name == plugin && m.instance == instance)
+    }
+    fn active_revision(&self, plugin: &str, pack: &PackInfo) -> Option<u64> {
+        self.inner
+            .enabled_manifests(None)
+            .iter()
+            .find(|m| {
+                m.name == plugin
+                    && m.inactive(&self.inner.version, Some(pack)).is_none()
+                    && self.inner.approval(m).is_ok()
+            })
+            .map(|m| m.instance)
+    }
     fn list(&self, pack: Option<&PackInfo>) -> Vec<Listing> {
         Host::list(self, pack)
     }
@@ -423,10 +445,11 @@ impl Hooks for Host {
             return true;
         };
         snap.at.is_none_or(|at| at.elapsed() >= REFRESH)
-            || snap
-                .found
-                .iter()
-                .any(|f| f.active.as_ref().is_some_and(|m| m.takes(hook)))
+            || snap.found.iter().any(|f| {
+                f.active
+                    .as_ref()
+                    .is_some_and(|m| m.takes(hook) || m.reacts(hook))
+            })
     }
 
     fn tools(&self, session: Audience, pack: &PackInfo) -> Vec<ToolDecl> {
@@ -491,13 +514,21 @@ impl Inner {
         }
     }
 
-    /// Cross-client revocation wins during a cold handshake or a slow reply.
-    /// Do not keep the shared lock while waiting for a process.
+    fn manifest(&self, path: &std::path::Path) -> Result<Manifest, String> {
+        let mut m = Manifest::load(path)?;
+        m.capabilities.terminal = self.terminal;
+        Ok(m)
+    }
+
+    /// Never hold this shared lock while awaiting a child reply.
     fn approval(&self, m: &Arc<Manifest>) -> Result<std::fs::File, Fail> {
         let file = self.approval_file().map_err(|_| Fail::Off)?;
         file.try_lock_shared().map_err(|_| Fail::Off)?;
         let grants = self.read_enabled().map_err(|_| Fail::Off)?;
-        let current = Manifest::load(&self.dir.join(&m.name)).map_err(|_| Fail::Off)?;
+        let mut current = self
+            .manifest(&self.dir.join(&m.name))
+            .map_err(|_| Fail::Off)?;
+        current.instance = m.instance;
         if !self.live(m) || grants.active(&current).as_ref() != Some(m.as_ref()) {
             return Err(Fail::Off);
         }
@@ -535,28 +566,40 @@ impl Inner {
                 found.push(Found {
                     since: None,
                     folder: folder.to_owned(),
-                    manifest: Manifest::load(&path),
+                    manifest: self.manifest(&path),
                     active: None,
                 });
             }
         }
         found.sort_by(|a, b| a.folder.cmp(&b.folder));
         let enabled = self.read_enabled().unwrap_or_default();
+        static NEXT: AtomicU64 = AtomicU64::new(1);
         for f in &mut found {
+            let prior = snap.found.iter().find(|prev| prev.folder == f.folder);
             f.active = f
                 .manifest
                 .as_ref()
                 .ok()
                 .and_then(|m| enabled.active(m))
-                .map(Arc::new);
-            if let Some(prev) = snap.found.iter().find(|prev| prev.folder == f.folder)
+                .map(|mut active| {
+                    active.instance = prior
+                        .and_then(|f| f.active.as_ref())
+                        .map_or(0, |m| m.instance);
+                    Arc::new(active)
+                });
+            if let Some(prev) = prior
                 && prev.manifest == f.manifest
                 && prev.active == f.active
             {
                 f.active = prev.active.clone();
                 f.since = prev.since;
-            } else if snap.at.is_some() {
-                f.since = Some(Instant::now());
+            } else {
+                if let Some(m) = f.active.as_mut() {
+                    Arc::make_mut(m).instance = NEXT.fetch_add(1, Ordering::Relaxed);
+                }
+                if snap.at.is_some() {
+                    f.since = Some(Instant::now());
+                }
             }
         }
         for (name, slot) in lock(&self.slots).iter() {
@@ -678,6 +721,10 @@ impl Inner {
         deadline: Instant,
         context: &dyn Context,
     ) -> Result<Value, Fail> {
+        let invocation = self.invocation(m, self.epoch(), method, &params, None);
+        if !self.permitted(&invocation) {
+            return Err(Fail::Off);
+        }
         self.with_proc(m, deadline, |p| {
             // Serialise per plugin, with no database lock held during IPC.
             // Unknown or newer state must survive an old plugin's reply.
@@ -696,11 +743,17 @@ impl Inner {
             let deadline = deadline.min(Instant::now() + m.timeout);
             let id = {
                 let _approval = self.approval(m)?;
+                if !self.permitted(&invocation) || !context.live() {
+                    return Err(Fail::Off);
+                }
                 p.begin_call(method, params, deadline)?
             };
-            let outcome = p.wait_reply(id, deadline);
+            let outcome = self.callbacks(m, p, id, deadline, &invocation, Some(context));
             // Explicit refusals also carry plugin-authored text to the model.
             let _approval = self.approval(m)?;
+            if !context.live() || !self.permitted(&invocation) {
+                return Err(Fail::Off);
+            }
             let reply = outcome?;
             if let (Some((version, store)), Some(old), Some(data)) =
                 (storage, previous, reply.get("state"))
@@ -722,9 +775,23 @@ impl Inner {
         })
     }
 
-    fn notify(&self, m: &Arc<Manifest>, method: &str, params: Value) {
+    fn notify(
+        &self,
+        m: &Arc<Manifest>,
+        method: &str,
+        params: Value,
+        epoch: u64,
+        anchor: Option<plugin_api::Anchor>,
+    ) {
+        let call = self.invocation(m, epoch, method, &params, anchor);
+        if !self.permitted(&call) {
+            return;
+        }
         let _ = self.with_proc(m, Instant::now() + START_TIMEOUT, |p| {
             let _approval = self.approval(m)?;
+            if !self.permitted(&call) {
+                return Err(Fail::Off);
+            }
             p.notify(method, params)
         });
     }

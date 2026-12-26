@@ -31,6 +31,7 @@ pub fn voice_key(person: &PersonId) -> String {
 pub fn is_known(key: &str) -> bool {
     key.starts_with(VOICE_PREFIX)
         || crate::plugin_state::reserved(key)
+        || key.starts_with("scene.")
         || [
             USER_NAME,
             USER_BIRTHDAY,

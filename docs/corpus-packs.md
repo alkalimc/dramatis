@@ -380,3 +380,18 @@ The writer in `forge/compiler/origo_compiler/folio.py` creates a SQLite `.folio`
 - **Framework vs corpus**: `sermo` is Apache-2.0, which covers code only. Compiled `.folio` files inherit the copyright and licence obligations of their source material.
 - **When in doubt, ship rules only**: if a source's text may not be redistributed, publish your Python pack (`packs/<name>/`) without `.folio`, `.archive`, or `.rawcache` so users run `forge sync` themselves. Never distribute `*.rawcache`.
 - **Attribution and credits** come from your pack. Supply `packs/<name>/templates/{ATTRIBUTION,NOTICE}.md` and run `./forge report attribution`. Check `forge/compiler/origo_compiler/report/attribution.py` for placeholders such as `{SITE}`, `{PAGE_ROWS}` and `{BUILD_FINGERPRINT}`. Populate `Pack.publication` (`credit_by`, `credit_url`, `project_url`, `licence`) to display corpus credits on the app's About screen.
+
+## Public catalogues
+
+Use stable IDs for actions, locations, events, guest descriptions or outfits. The optional helper emits an ordinary `Extension`, so an existing folio and reader need no schema conversion.
+
+```python
+from sermo_forge.catalog import Entry, catalog
+
+locations = catalog(1, [
+    Entry("dock", "location", "North landing", {"floor": 1}),
+], persons={"Alice": ["dock"]})
+# Include {"locations": locations} in Pack.extensions.
+```
+
+The helper validates tokens, duplicates, references and the normal record size limits. The build checks person IDs against the shipped roster. `defaults.items` maps stable IDs to `{kind,name,fields}` and `persons[id].items` lists associated IDs. The catalogue is small public metadata. Keep executable content, asset files, user preferences and secrets out. Use a new extension version for incompatible field meanings. Plugins may require an exact schema set and request one approved [catalogue lookup](plugin-exchanges.md#events-and-scoped-queries).

@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 const PREFIX: &str = "plugin_state.";
 pub const MAX_BYTES: usize = 8192;
 
-fn valid(id: &str) -> bool {
+pub fn valid(id: &str) -> bool {
     (1..=32).contains(&id.len())
         && !id.starts_with('-')
         && id

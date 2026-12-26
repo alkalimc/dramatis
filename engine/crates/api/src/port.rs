@@ -51,6 +51,17 @@ impl Drop for AgentPause {
 
 #[async_trait]
 pub trait AgentPort: Send + Sync + 'static {
+    /// One quota-metered line, without tools or access to other conversations.
+    async fn plugin_line(
+        &self,
+        _channel: ChannelId,
+        _persona: String,
+        _prompt: String,
+        _valid: Box<dyn Fn() -> bool + Send + Sync>,
+    ) -> ApiResult<String> {
+        Err(ApiError::NotImplemented)
+    }
+
     /// Whether anything is behind this port. `false` keeps the app in library form.
     fn wired(&self) -> bool {
         true

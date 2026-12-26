@@ -15,6 +15,7 @@ pub mod host;
 pub mod manifest;
 pub mod process;
 mod queue;
+mod scopes;
 
 pub use host::{Error, Host, Listing, ToolDecl};
 pub use manifest::{Audience, Hook, Manifest, PROTOCOL, TOOL_SEP};

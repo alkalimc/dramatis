@@ -165,6 +165,7 @@ pub fn delete_saved(conn: &Connection, id: MessageId) -> Result<()> {
 pub fn remove(conn: &Connection, id: MessageId) -> Result<Message> {
     crate::atomic(conn, |conn| {
         let m = get(conn, id)?;
+        crate::scene::take(conn, &m)?;
         remove_row(conn, &m)?;
         Ok(m)
     })
@@ -191,6 +192,7 @@ fn remove_row(conn: &Connection, m: &Message) -> Result<()> {
 #[must_use]
 pub struct WithdrawnReply {
     original: Message,
+    scenes: Vec<(String, String)>,
     was_read: bool,
 }
 
@@ -206,8 +208,13 @@ impl WithdrawnReply {
                 (original.channel, id),
                 |r| r.get(0),
             )?;
+            let scenes = crate::scene::take(conn, &original)?;
             remove_row(conn, &original)?;
-            Ok(Self { original, was_read })
+            Ok(Self {
+                original,
+                was_read,
+                scenes,
+            })
         })
     }
 
@@ -233,6 +240,20 @@ impl WithdrawnReply {
                 ),
             )?;
             let id = MessageId(conn.last_insert_rowid());
+            for (mut key, mut value) in self.scenes {
+                if id != m.id {
+                    key = key.replacen(&format!(".{:020}.", m.id.0), &format!(".{:020}.", id.0), 1);
+                    // Preserve future fields and unknown visibility policies.
+                    if let Ok(Value::Object(mut data)) = serde_json::from_str(&value) {
+                        data.insert("anchor".into(), id.0.into());
+                        value = serde_json::to_string(&data)?;
+                    }
+                }
+                conn.execute(
+                    "INSERT OR IGNORE INTO settings(key,value) VALUES (?1,?2)",
+                    (key, value),
+                )?;
+            }
             // A new rowid must not mark intervening messages as read.
             if self.was_read {
                 conn.execute(

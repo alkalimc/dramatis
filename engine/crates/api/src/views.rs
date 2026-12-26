@@ -111,6 +111,28 @@ pub struct PluginIssue {
     pub actual: Option<String>,
 }
 
+/// A client interaction can only target an existing card or the current audio.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct PluginInput {
+    pub kind: String,
+    pub id: String,
+}
+
+/// Declarative presentation. No scripts, raw HTML or external asset URLs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct PluginCard {
+    pub id: String,
+    pub plugin: String,
+    pub slot: String,
+    pub channel: Option<String>,
+    pub anchor: Option<String>,
+    pub title: String,
+    pub text: String,
+    pub image: Option<String>,
+    pub action: Option<String>,
+    pub visibility: Option<String>,
+}
+
 /// One plugin folder, as the settings list shows it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct PluginInfo {
@@ -465,6 +487,11 @@ pub struct ChannelSummary {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
 pub struct Message {
+    /// Preserve the exact storage identity before projecting timestamps or
+    /// clipping visible text. Only the in-process event listener uses this.
+    #[serde(skip)]
+    #[specta(skip)]
+    pub anchor_fingerprint: String,
     pub id: MessageId,
     pub channel: ChannelId,
     pub author: Author,

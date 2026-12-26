@@ -46,6 +46,17 @@ impl Transport for Scripted {
     /// Chat only streams; the one plain request is the update check, answered with a
     /// release newer than any build.
     async fn send(&self, req: HttpRequest) -> llm::Result<HttpResponse> {
+        if req.url.ends_with("/chat/completions") {
+            let payload: serde_json::Value = serde_json::from_slice(&req.body).unwrap();
+            assert!(payload.get("tools").is_none_or(|v| v == &json!([])));
+            let text = payload["messages"].to_string();
+            assert!(
+                text.contains("Read one line")
+                    && text.contains("Stage cue")
+                    && !text.contains("Unrelated private input")
+            );
+            return Ok(HttpResponse{status:200,body:json!({"choices":[{"index":0,"message":{"role":"assistant","content":"Isolated response"},"finish_reason":"stop"}],"usage":{"prompt_tokens":20,"completion_tokens":5}}).to_string().into_bytes(),retry_after:None});
+        }
         assert_eq!(req.url, application::update::LATEST_URL);
         Ok(HttpResponse {
             status: 200,
@@ -2360,4 +2371,184 @@ state_version=1
     );
     r.run("/plugins off observer").await;
     assert!(!r.engine.plugins().await.unwrap()[0].enabled);
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn terminal_plugin_callbacks_are_scoped_and_story_is_portable() {
+    let mut r = rig().await;
+    let folder = r.engine.home().plugins().join("probe");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(
+        folder.join("plugin.toml"),
+        r#"
+name="probe"
+protocol=1
+command=["python3","probe.py"]
+state_version=1
+[[actors]]
+id="reader"
+name="Reader"
+persona="Read a line"
+[capabilities]
+required=["rpc","events.message.committed"]
+optional=["events.future"]
+[permissions]
+events=["message.committed","future","timer.fired","view.activated"]
+queries=["messages.recent","plugin_state.get"]
+actions=["conversation.interject","plugin_state.set","event.trigger"]
+views=["chat.toolbar"]
+"#,
+    )
+    .unwrap();
+    std::fs::write(folder.join("probe.py"),r#"
+import json,sys
+def send(d): print(json.dumps(dict(id=req["id"],**d)),flush=True)
+def call(method,**args):
+    send(dict(call=method,args=args))
+    return json.loads(sys.stdin.readline())
+for line in sys.stdin:
+    req=json.loads(line)
+    p=req["params"]
+    if req["method"]=="initialize":
+        assert "rpc" in p["capabilities"] and "events.future" not in p["capabilities"]
+    if p.get("event")=="message.committed" and p["payload"]["text"]=="Test input":
+        assert call("people.list")["denied"]=="permission"
+        assert "denied" in call("messages.recent",channel="99")
+        assert any(m["text"]=="Test input" for m in call("messages.recent")["return"])
+        assert call("plugin_state.set",scope="save",expected=None,data={"seen":True})["return"]["version"]==1
+        assert call("conversation.interject",actor="reader",text="secret",visibility="channel")["denied"]=="permission"
+        assert call("conversation.interject",actor="reader",text="Private line")["return"]["queued"]
+        assert call("event.trigger",id="once")["return"]
+    if p.get("event")=="timer.fired":
+        assert "denied" in call("event.trigger",id="again")
+        assert call("view.show",slot="chat.toolbar",text="Visible",action="Open")["return"]
+    if p.get("event")=="view.activated":
+        assert call("view.show",slot="chat.toolbar",text="Clicked")["return"]
+    send({"result":{}})
+"#).unwrap();
+    let plugin = r.engine.plugins().await.unwrap().pop().unwrap();
+    assert_eq!(plugin.problem, None);
+    r.engine
+        .set_plugin_enabled("probe".into(), true, plugin.requested)
+        .await
+        .unwrap();
+    r.run("/talk ann").await;
+    let id = r.engine.open_direct("ann".into()).await.unwrap();
+    r.script.0.lock().unwrap().push_back(Reply::Say("Hello."));
+    r.run("Test input").await;
+    let frame = |input| r.engine.plugin_frame(Some(id.clone()), input);
+    let engine = &r.engine;
+    let wait = |expected: &'static str| async move {
+        for _ in 0..120 {
+            let cards = frame(None).await.unwrap();
+            if let Some(c) = cards.into_iter().find(|c| c.text == expected) {
+                return c;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        panic!("missing {expected}, {:?}", engine.plugins().await.unwrap())
+    };
+    let card = wait("Visible").await;
+    frame(Some(api::views::PluginInput {
+        kind: "view.activated".into(),
+        id: card.id,
+    }))
+    .await
+    .unwrap();
+    wait("Clicked").await;
+    r.engine
+        .set_plugin_enabled("probe".into(), false, vec![])
+        .await
+        .unwrap();
+    let saved = frame(None).await.unwrap();
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].visibility.as_deref(), Some("user_only"));
+    assert_eq!(saved[0].text, "Private line");
+    r.engine.new_save("empty".into()).await.unwrap();
+    r.engine.switch_save("empty".into()).await.unwrap();
+    let other = r.engine.open_direct("ann".into()).await.unwrap();
+    assert!(
+        r.engine
+            .plugin_frame(
+                Some(other),
+                Some(api::views::PluginInput {
+                    kind: "focus.set".into(),
+                    id: "10001".into()
+                })
+            )
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    r.engine.switch_save("default".into()).await.unwrap();
+    assert_eq!(
+        frame(Some(api::views::PluginInput {
+            kind: "focus.set".into(),
+            id: "10002".into()
+        }))
+        .await
+        .unwrap(),
+        saved
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn terminal_plugin_authorized_model_line_uses_a_separate_request() {
+    let mut r = rig().await;
+    r.run("/talk ann").await;
+    let id = r.engine.open_direct("ann".into()).await.unwrap();
+    r.script
+        .0
+        .lock()
+        .unwrap()
+        .push_back(Reply::Say("Existing reply"));
+    r.run("Unrelated private input").await;
+    let folder = r.engine.home().plugins().join("guest");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(
+        folder.join("plugin.toml"),
+        r#"
+name="guest"
+protocol=1
+command=["python3","probe.py"]
+[[actors]]
+id="reader"
+name="Reader"
+persona="Read one line"
+[permissions]
+events=["channel.opened"]
+actions=["conversation.request_turn"]
+"#,
+    )
+    .unwrap();
+    std::fs::write(folder.join("probe.py"),r#"
+import sys,json
+for raw in sys.stdin:
+    r=json.loads(raw)
+    if r["method"]=="event":
+        print(json.dumps(dict(id=r["id"],call="conversation.request_turn",args=dict(actor="reader", prompt="Stage cue"))),flush=True)
+        assert json.loads(sys.stdin.readline())["return"]["queued"]
+    print(json.dumps(dict(id=r["id"],result={})),flush=True)
+"#).unwrap();
+    let plugin = r.engine.plugins().await.unwrap().pop().unwrap();
+    r.engine
+        .set_plugin_enabled("guest".into(), true, plugin.requested)
+        .await
+        .unwrap();
+    for _ in 0..120 {
+        let cards = r.engine.plugin_frame(Some(id.clone()), None).await.unwrap();
+        if cards
+            .iter()
+            .any(|c| c.text == "Isolated response" && c.visibility.as_deref() == Some("user_only"))
+        {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    panic!(
+        "guest generation failed {:?}",
+        r.engine.plugins().await.unwrap()
+    );
 }

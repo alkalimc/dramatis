@@ -26,6 +26,7 @@ pub mod plugin_state;
 pub mod presence;
 pub mod quota;
 pub mod rewind;
+pub mod scene;
 pub mod seed;
 pub mod session;
 pub mod settings;

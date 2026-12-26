@@ -16,6 +16,21 @@ pub(super) struct Port(pub(super) Arc<AgentBridge>);
 
 #[async_trait]
 impl AgentPort for Port {
+    async fn plugin_line(
+        &self,
+        channel: ChannelId,
+        persona: String,
+        prompt: String,
+        valid: Box<dyn Fn() -> bool + Send + Sync>,
+    ) -> ApiResult<String> {
+        let agent = self.0.agent().await?;
+        if !valid() {
+            return Err(api::ApiError::Busy);
+        }
+        Ok(agent
+            .plugin_line(world_channel(&channel)?, persona, prompt)
+            .await?)
+    }
     async fn send_message(
         &self,
         channel: ChannelId,

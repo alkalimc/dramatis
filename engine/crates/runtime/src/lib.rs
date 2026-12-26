@@ -58,10 +58,11 @@ impl Runtime {
     ) -> ApiResult<Self> {
         let (params, agent_params) = configuration(&home, folio.is_some())?;
         let services = model_service::connect(options.transport, &home.network())?;
-        let plugins = Arc::new(plugin::Host::new(
+        let plugins = Arc::new(plugin::Host::for_client(
             home.plugins(),
             Some(home.logs()),
             api::VERSION,
+            matches!(options.frontend, Frontend::Terminal),
         ));
         let seen = Arc::new(Seen::default());
         let sink: Arc<dyn Sink> = Arc::new(Tracking {
@@ -104,7 +105,7 @@ impl Runtime {
                 clock: ports.clock.clone(),
                 keys: options.keys.unwrap_or(services.keys),
                 quiet: options.quiet,
-                plugins: Some(plugins),
+                plugins: Some(plugins.clone()),
             });
             ports.agent = port;
             controls
@@ -116,6 +117,8 @@ impl Runtime {
             options.password,
             params,
         )?);
+        plugins.attach(Arc::<Engine>::downgrade(&engine));
+        engine.start_plugins();
         Ok(Self { engine, bridge })
     }
 }

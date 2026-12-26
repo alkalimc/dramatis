@@ -129,6 +129,7 @@ impl plugin_api::State for Storage {
 }
 
 struct Snapshot {
+    anchor: Option<plugin_api::Anchor>,
     storage: Option<Arc<Storage>>,
     session: Arc<Session>,
     turn: Option<TurnTag>,
@@ -137,12 +138,21 @@ struct Snapshot {
 }
 
 impl Context for Snapshot {
+    fn anchor(&self) -> Option<plugin_api::Anchor> {
+        self.anchor.clone()
+    }
     fn pack(&self) -> &plugin_api::PackInfo {
         &self.session.pack
     }
 
     fn state(&self) -> Option<&dyn plugin_api::State> {
         self.storage.as_deref().map(|s| s as &dyn plugin_api::State)
+    }
+
+    fn live(&self) -> bool {
+        self.storage
+            .as_ref()
+            .is_none_or(|s| s.world.lock().is_ok_and(|v| v.is_some()))
     }
 
     fn fields(&self, namespace: Option<&str>) -> Value {
@@ -214,6 +224,13 @@ impl Plugins {
             hook,
             params,
             context: Arc::new(Snapshot {
+                anchor: match event {
+                    Event::MessageAdded(e) => Some(plugin_api::Anchor {
+                        id: e.message.id.0.clone(),
+                        fingerprint: e.message.anchor_fingerprint.clone(),
+                    }),
+                    _ => None,
+                },
                 storage: None,
                 session: self.session.clone(),
                 turn,
@@ -225,6 +242,57 @@ impl Plugins {
 }
 
 impl Agent {
+    /// A guest spends the normal interjection budget. It never inherits a
+    /// conversation log, hidden tools, memories or a cached system prefix.
+    pub async fn plugin_line(
+        &self,
+        ch: world::ChannelId,
+        persona: String,
+        prompt: String,
+    ) -> Result<String> {
+        use crate::error::Error;
+        let _lease = self.try_lock_channel(ch).ok_or(Error::Busy)?;
+        if !self.decide(world::quota::CallKind::Interjection)?.allowed() {
+            return Err(Error::Busy);
+        }
+        let (role, ep) = self.role_for(LogKind::Person)?;
+        let req = llm::Request {
+            system: vec![llm::SystemBlock {
+                text: persona,
+                cache_mark: false,
+            }],
+            messages: vec![llm::Message::user(&prompt)],
+            tool_choice: llm::ToolChoice::None,
+            max_output: Some(300),
+            ..Default::default()
+        };
+        let reply = tokio::time::timeout(
+            std::time::Duration::from_secs(45),
+            self.llm.complete(&ep, &req),
+        )
+        .await
+        .map_err(|_| Error::Busy)??;
+        let model = self.shape_for(&role, LogKind::Person, &self.names()?).model;
+        crate::meter::record(
+            &self.db(),
+            self.now().ms,
+            world::Shape::Interject,
+            Some(ch),
+            &model,
+            reply.usage,
+            role.prices(),
+            role.cache_write_ratio(),
+            role.per_request(),
+            &self.config.world.cost,
+            &self.config.agent.cost,
+        )?;
+        self.emit_quota()?;
+        if reply.stop != llm::Stop::EndTurn {
+            return Err(Error::Invalid("incomplete reply".into()));
+        }
+        Ok(reply.text())
+    }
+
     /// Wire the plugin host in; called once, before the agent is shared.
     pub fn with_plugins(mut self, host: Arc<dyn Hooks>) -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(1);
@@ -307,6 +375,7 @@ impl Agent {
         });
         (
             Snapshot {
+                anchor: None,
                 storage: Some(storage.clone()),
                 session: plugins.session.clone(),
                 channel,

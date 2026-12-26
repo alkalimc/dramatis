@@ -265,6 +265,7 @@ pub fn message(
         .and_then(|a| serde::Deserialize::deserialize(a).ok())
         .unwrap_or_default();
     v::Message {
+        anchor_fingerprint: world::scene::fingerprint(m),
         id: message_id(m.id),
         channel: channel_id(m.channel),
         author: author(&m.author),

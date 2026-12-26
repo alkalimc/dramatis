@@ -68,6 +68,7 @@ impl Engine {
             ..Watch::default()
         };
         self.ports.seen.reset();
+        self.close_plugins();
     }
 
     /// The first poll on each connection establishes its baseline. A busy agent

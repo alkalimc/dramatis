@@ -983,6 +983,31 @@ impl Agent {
             log.system[2].push_str(instructions);
             log.items.extend_from_slice(&turn.private_items);
         }
+        // A visibility-filtered copy for this participant only. Keep the
+        // shared transcript, private host calls and cached prefix unchanged.
+        if !turn.wrapup
+            && !turn.private_request()
+            && let Actor::Person(person) = &turn.speaker
+            && let Some(Part::Text(text)) = log.items.last_mut().and_then(|m| m.parts.first_mut())
+        {
+            let scenes = world::scene::recent(&self.db(), turn.channel, 12).unwrap_or_default();
+            for s in scenes
+                .iter()
+                .filter(|s| s.visible_to(person.as_str()))
+                .rev()
+                .take(3)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+            {
+                text.push_str(&format!(
+                    "\n[{} / {}] {}",
+                    s.plugin,
+                    s.name,
+                    plugin_api::clip(&s.text, 512)
+                ));
+            }
+        }
         // A model that cannot see gets the pictures in words. One that refused a picture
         // is asked again with the newest one only: its history must not fail every turn.
         let model_key = format!("{}/{}", role.profile.name, role.model.id);

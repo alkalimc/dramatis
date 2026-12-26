@@ -139,6 +139,7 @@ fn rewind_in(conn: &Connection, ch: ChannelId, id: MessageId) -> Result<Rewound>
         "DELETE FROM session WHERE channel = ?1 AND opened_at >= ?2",
         (ch, t),
     )?;
+    crate::scene::prune(conn, ch, id)?;
     conn.execute(
         "DELETE FROM message WHERE channel = ?1 AND id >= ?2",
         (ch, id),

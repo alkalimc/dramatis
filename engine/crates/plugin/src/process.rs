@@ -205,6 +205,9 @@ impl Proc {
                 "app": "sermo",
                 "version": app_version,
                 "plugin": manifest.name,
+                "client": if manifest.capabilities.terminal {"terminal"}else{"desktop"},
+                "capabilities": manifest.capabilities.supported(),
+                "granted":manifest.requested(),
             }),
             deadline,
         )?;
@@ -245,6 +248,20 @@ impl Proc {
     }
 
     pub(crate) fn wait_reply(&mut self, id: u64, deadline: Instant) -> Result<Value, Fail> {
+        self.exchange(id, deadline, |_, _, _| {
+            Err(Fail::BadReply("unexpected callback".into()))
+        })
+    }
+
+    /// No additional threads or independent deadlines for nested calls. Only a
+    /// child handling this request may ask the host for data.
+    pub(crate) fn exchange(
+        &mut self,
+        id: u64,
+        deadline: Instant,
+        mut call: impl FnMut(&mut Self, &str, &Value) -> Result<(), Fail>,
+    ) -> Result<Value, Fail> {
+        let mut remaining = 8;
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
@@ -262,6 +279,21 @@ impl Proc {
             if text.trim().is_empty() {
                 continue;
             }
+            if let Ok(frame) = serde_json::from_str::<Value>(&text)
+                && let Some(method) = frame.get("call").and_then(Value::as_str)
+            {
+                if remaining == 0
+                    || frame["id"].as_u64() != Some(id)
+                    || frame.get("result").is_some()
+                    || frame.get("error").is_some()
+                    || !frame["args"].is_object()
+                {
+                    return Err(Fail::BadReply("invalid or excessive callback".into()));
+                }
+                remaining -= 1;
+                call(self, method, &frame["args"])?;
+                continue;
+            }
             return parse_reply(&text, id);
         }
     }
@@ -274,7 +306,7 @@ impl Proc {
         )
     }
 
-    fn send(&mut self, value: &Value, delta: bool) -> Result<(), Fail> {
+    pub(crate) fn send(&mut self, value: &Value, delta: bool) -> Result<(), Fail> {
         let mut bytes = value.to_string().into_bytes();
         if bytes.len() > REQUEST_MAX {
             return Err(Fail::RequestTooLong);

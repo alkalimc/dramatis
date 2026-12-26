@@ -654,3 +654,31 @@ fn simultaneous_clients_keep_unrelated_permissions() {
     let list = a.list(Some(Fixture.pack()));
     assert!(!list[0].enabled && list[1].enabled);
 }
+
+#[test]
+fn desktop_requirement_pauses_a_terminal_without_changing_grants() {
+    let dir = home("desktop-req");
+    let folder = dir.join("visual");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(
+        folder.join("plugin.toml"),
+        r#"
+name="visual"
+command=["unused"]
+protocol=1
+[permissions]
+events=["message.committed"]
+views=["chat.portrait"]
+[capabilities]
+required=["views.chat.portrait"]
+optional=["future.capability"]
+"#,
+    )
+    .unwrap();
+    let desktop = Host::new(dir.clone(), None, "1.3.0");
+    desktop.set_enabled("visual", true).unwrap();
+    let terminal = Host::for_client(dir, None, "1.3.0", true);
+    let info = terminal.list(Some(Fixture.pack())).pop().unwrap();
+    assert!(info.enabled && info.inactive.unwrap().required == "views.chat.portrait");
+    assert!(desktop.list(Some(Fixture.pack()))[0].inactive.is_none());
+}

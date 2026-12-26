@@ -4691,3 +4691,239 @@ fn invalid_startup_settings_do_not_claim_an_unbound_save() {
     assert!(Engine::open(home, Some(f.path().into()), Ports::default()).is_err());
     assert_eq!(world::meta::peek(&path, None).unwrap().pack, None);
 }
+
+#[tokio::test]
+async fn plugin_permissions_expire_and_storage_has_explicit_boundaries() {
+    use plugin_api::{Broker, Invocation, Principal};
+    use serde_json::json;
+    let r = rig();
+    let e = &r.engine;
+    let ch = world::channel::direct(&e.w(), &"a".into()).unwrap();
+    let id = Some(convert::channel_id(ch));
+    let mut call = Invocation {
+        principal: Principal {
+            plugin: "a".into(),
+            revision: 1,
+            guests: vec![],
+            grants: [
+                "query:plugin_state.get",
+                "action:plugin_state.set",
+                "query:messages.recent",
+                "view:chat.overlay",
+            ]
+            .map(String::from)
+            .to_vec(),
+            state_version: None,
+        },
+        epoch: e.epoch(),
+        channel: Some(ch.to_string()),
+        event: "channel.opened".into(),
+        event_id: "event".into(),
+        anchor: None,
+    };
+    assert!(!e.permits(&call));
+    call.principal.grants.push("background:b".into());
+    assert!(!e.permits(&call));
+    call.principal.grants.push("background:a".into());
+    assert!(e.permits(&call));
+    call.principal.grants.pop();
+    e.plugin_frame(
+        id.clone(),
+        Some(PluginInput {
+            kind: "focus.set".into(),
+            id: "1".into(),
+        }),
+    )
+    .await
+    .unwrap();
+    assert!(e.permits(&call));
+    let get = |c: &Invocation, key: &str| e.exchange(c, "plugin_state.get", &json!({"scope":key}));
+    let set = |c: &Invocation, key: &str| {
+        e.exchange(
+            c,
+            "plugin_state.set",
+            &json!({"scope":key,"expected":null,"data":{"x":1}}),
+        )
+    };
+    assert!(set(&call, "save").is_err() && set(&call, "local").is_err());
+    assert!(
+        e.exchange(
+            &call,
+            "view.show",
+            &json!({"slot":"chat.overlay","image":"https://invalid"})
+        )
+        .is_err()
+    );
+    assert!(
+        e.exchange(
+            &call,
+            "view.show",
+            &json!({"slot":"chat.toolbar","text":"no"})
+        )
+        .is_err()
+    );
+    assert!(
+        e.exchange(&call, "messages.recent", &json!({"channel":"2"}))
+            .is_err()
+    );
+    call.principal.state_version = Some(2);
+    call.principal
+        .grants
+        .push("action:plugin_state.local".into());
+    for key in ["session", "save", "local"] {
+        set(&call, key).unwrap();
+        assert!(get(&call, key).unwrap().is_object());
+        assert!(set(&call, key).is_err());
+        let mut other = call.clone();
+        other.principal.plugin = "b".into();
+        assert!(get(&other, key).unwrap().is_null());
+    }
+    call.principal.state_version = Some(1);
+    assert!(get(&call, "save").is_err());
+    e.close_plugins();
+    assert!(!e.permits(&call) && get(&call, "local").is_err());
+    e.plugin_frame(
+        id.clone(),
+        Some(PluginInput {
+            kind: "focus.set".into(),
+            id: "2".into(),
+        }),
+    )
+    .await
+    .unwrap();
+    call.epoch = e.epoch();
+    call.principal.state_version = Some(2);
+    assert!(get(&call, "session").unwrap().is_null());
+    assert_eq!(get(&call, "local").unwrap()["x"], 1);
+    assert_eq!(get(&call, "save").unwrap()["data"]["x"], 1);
+    e.plugin_frame(
+        id,
+        Some(PluginInput {
+            kind: "state.clear".into(),
+            id: "a".into(),
+        }),
+    )
+    .await
+    .unwrap();
+    assert!(get(&call, "local").unwrap().is_null() && get(&call, "save").unwrap().is_null());
+}
+
+#[tokio::test]
+async fn plugin_cards_and_jobs_expire_with_channel_anchor_and_manifest() {
+    use plugin_api::{Broker, Invocation, Principal};
+    use serde_json::json;
+    let r = rig();
+    let e = &r.engine;
+    let folder = e.home.plugins().join("reader");
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = folder.join("plugin.toml");
+    let manifest = r#"
+name="reader"
+protocol=1
+command=["unused"]
+[permissions]
+events=["view.activated"]
+views=["chat.message_attachment"]
+actions=["conversation.interject"]
+"#;
+    std::fs::write(&path, manifest).unwrap();
+    let listing = e.plugins().await.unwrap().pop().unwrap();
+    e.set_plugin_enabled("reader".into(), true, listing.requested.clone())
+        .await
+        .unwrap();
+    let pack = &e.corpus().unwrap().plugin_pack;
+    let revision = e.ports.plugins.active_revision("reader", pack).unwrap();
+    let ch = world::channel::direct(&e.w(), &"amy".into()).unwrap();
+    let id = Some(convert::channel_id(ch));
+    let frame = |input| e.plugin_frame(id.clone(), input);
+    frame(Some(PluginInput {
+        kind: "focus.set".into(),
+        id: "1".into(),
+    }))
+    .await
+    .unwrap();
+    let send = |text, at| {
+        world::message::append(&e.w(), ch, &world::Actor::User, text, None, None, at).unwrap()
+    };
+    let anchor = send("A", 1);
+    let mut call = Invocation {
+        principal: Principal {
+            plugin: "reader".into(),
+            revision,
+            guests: vec![],
+            grants: listing.requested,
+            state_version: None,
+        },
+        epoch: e.epoch(),
+        channel: Some(ch.to_string()),
+        event: "message.committed".into(),
+        event_id: "evt".into(),
+        anchor: Some(plugin_api::Anchor {
+            id: anchor.to_string(),
+            fingerprint: world::scene::fingerprint(&world::message::get(&e.w(), anchor).unwrap()),
+        }),
+    };
+    let show = |call: &Invocation| {
+        e.exchange(
+            call,
+            "view.show",
+            &json!({"slot":"chat.message_attachment","text":"note","action":"Inspect"}),
+        )
+    };
+    show(&call).unwrap();
+    let original = frame(None).await.unwrap().pop().unwrap();
+    world::message::remove(&e.w(), anchor).unwrap();
+    assert_eq!(send("B", 2), anchor);
+    let activate = Some(PluginInput {
+        kind: "view.activated".into(),
+        id: original.id,
+    });
+    assert!(frame(activate).await.is_err());
+    assert!(frame(None).await.unwrap().is_empty());
+    assert!(show(&call).is_err());
+    call.anchor.as_mut().unwrap().fingerprint =
+        world::scene::fingerprint(&world::message::get(&e.w(), anchor).unwrap());
+    show(&call).unwrap();
+    assert_eq!(frame(None).await.unwrap().len(), 1);
+    std::fs::write(
+        &path,
+        manifest.replace("actions=[\"conversation.interject\"]", "actions=[]"),
+    )
+    .unwrap();
+    e.plugins().await.unwrap();
+    assert!(!e.ports.plugins.authorized("reader", revision, pack));
+    assert!(frame(None).await.unwrap().is_empty());
+    {
+        let _switch = e.selection.try_write().unwrap();
+        e.plugin_frame_impl(
+            id.clone(),
+            Some(PluginInput {
+                kind: "focus.clear".into(),
+                id: "3".into(),
+            }),
+        )
+        .unwrap();
+    }
+    assert!(!e.permits(&call));
+    e.close_plugins();
+    // Hidden at serial 3. Neither an older focus command nor an in-flight poll
+    // may reopen the foreground channel.
+    frame(Some(PluginInput {
+        kind: "focus.set".into(),
+        id: "2".into(),
+    }))
+    .await
+    .unwrap();
+    assert!(frame(None).await.is_err());
+    assert!(!e.permits(&call));
+    call.epoch = e.epoch();
+    assert!(!e.permits(&call));
+    let group =
+        world::channel::create_group(&e.w(), &["amy".into()], None, world::Origin::User).unwrap();
+    call.anchor = None;
+    call.channel = Some(group.to_string());
+    call.principal.grants.push("background:*".into());
+    assert!(e.permits(&call));
+    world::channel::set_mode(&e.w(), group, world::Mode::Disabled).unwrap();
+    assert!(!e.permits(&call));
+}

@@ -7,6 +7,7 @@
 
 mod chat;
 mod endpoints;
+mod extensions;
 mod external;
 mod facts;
 mod library;
@@ -136,6 +137,7 @@ pub struct Engine {
     online: AtomicBool,
     /// What other processes have written since the last poll; see `external.rs`.
     watch: Mutex<external::Watch>,
+    extensions: extensions::Hub,
 }
 
 fn io(e: impl std::fmt::Display) -> ApiError {
@@ -244,6 +246,7 @@ impl Engine {
             fetches: tokio::sync::Semaphore::new(AVATAR_FETCHES),
             online: AtomicBool::new(true),
             watch: Mutex::default(),
+            extensions: extensions::Hub::default(),
         })
     }
 
@@ -659,6 +662,13 @@ impl Api for Engine {
     }
     async fn check_update(&self, force: bool) -> ApiResult<UpdateStatus> {
         self.check_update_impl(force).await
+    }
+    async fn plugin_frame(
+        &self,
+        channel: Option<ChannelId>,
+        input: Option<PluginInput>,
+    ) -> ApiResult<Vec<PluginCard>> {
+        self.plugin_frame_impl(channel, input)
     }
     async fn plugins(&self) -> ApiResult<Vec<PluginInfo>> {
         Ok(self.plugins_impl())

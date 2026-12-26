@@ -1,7 +1,9 @@
 //! Conversation hooks and application settings use separate plugin interfaces.
 //! Manifest discovery, child processes and their wire protocol stay in the host.
 
+mod exchange;
 mod settings;
+pub use exchange::*;
 
 pub use settings::{Error, Inactive, InactiveCode, Listing, NoPlugins, Settings};
 
@@ -122,6 +124,12 @@ pub trait State {
 pub trait Context: Send + Sync {
     fn pack(&self) -> &PackInfo;
     fn fields(&self, extension: Option<&str>) -> Value;
+    fn anchor(&self) -> Option<Anchor> {
+        None
+    }
+    fn live(&self) -> bool {
+        true
+    }
     /// Only synchronous requests have storage. Notifications never access a database.
     fn state(&self) -> Option<&dyn State> {
         None

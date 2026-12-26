@@ -2,25 +2,40 @@
 use super::*;
 
 impl Session {
-    pub(super) async fn plugins(&self, args: &str) {
-        // Untrusted descriptions and diagnostics must not draw extra terminal lines.
-        let clean = |s: &str| {
-            s.chars()
-                .take(400)
-                .map(|c| {
-                    if c.is_control()
-                        || matches!(c, '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
-                    {
-                        ' '
-                    } else {
-                        c
-                    }
-                })
-                .collect::<String>()
+    pub(super) async fn plugin_frame(&mut self) {
+        let focus = self.current.as_ref().map(|c| c.channel.clone());
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let input = api::views::PluginInput {
+            kind: "focus.set".into(),
+            id: NEXT.fetch_add(1, Ordering::Relaxed).to_string(),
         };
+        let Ok(cards) = self.engine.plugin_frame(focus, Some(input)).await else {
+            self.plugin_cards.clear();
+            return;
+        };
+        for c in cards.iter().filter(|c| !self.plugin_cards.contains(c)) {
+            let text = format!("[{}] {} {}", c.plugin, c.title, c.text);
+            self.term.line(&clean(&text));
+        }
+        self.plugin_cards = cards;
+    }
+
+    pub(super) async fn plugins(&self, args: &str) {
         let words = args.split_whitespace().collect::<Vec<_>>();
         let edit = match words.as_slice() {
             [] => None,
+            ["clear", name] => {
+                let input = api::views::PluginInput {
+                    kind: "state.clear".into(),
+                    id: name.to_string(),
+                };
+                let focus = self.current.as_ref().map(|c| c.channel.clone());
+                if let Err(e) = self.engine.plugin_frame(focus, Some(input)).await {
+                    return self.fail(&e);
+                }
+                None
+            }
             ["off", name] => Some((*name, false, Vec::new())),
             ["grant", name, scopes @ ..] if !scopes.is_empty() => {
                 Some((*name, true, scopes.iter().map(|s| s.to_string()).collect()))
@@ -112,9 +127,41 @@ impl Session {
                             &[("name", &name), ("audience", &audience)],
                         )
                     }
-                    _ => String::new(),
+                    "action:conversation.request_turn" => self.names.word(
+                        "plugins.access.model",
+                        "Request model-generated dialogue using your quota",
+                    ),
+                    "action:conversation.interject" => self.names.word(
+                        "plugins.access.story",
+                        "Show or save attributed story lines",
+                    ),
+                    "action:conversation.share" => self.names.word(
+                        "plugins.access.share",
+                        "Share story lines with conversation participants",
+                    ),
+                    "action:plugin_state.local" => self
+                        .names
+                        .word("plugins.access.local", "Use local data across saves"),
+                    "query:messages.recent" | "query:messages.search" => self
+                        .names
+                        .word("plugins.access.recent", "Read recent chat text"),
+                    "event:message.committed" => self
+                        .names
+                        .word("plugins.access.message", "Read posted messages"),
+                    "event:message.delta" => self
+                        .names
+                        .word("plugins.access.message_delta", "Read text as it is written"),
+                    _ => {
+                        let (kind, name) = scope.split_once(':').unwrap_or_default();
+                        self.names.word_with(
+                            &format!("plugins.access.{kind}"),
+                            "{name}",
+                            &[("name", &name)],
+                        )
+                    }
                 };
-                self.term.line(&format!("  [{mark}] {scope}  {detail}"));
+                self.term
+                    .line(&format!("  [{mark}] {}  {}", clean(scope), clean(&detail)));
             }
             if let Some(issue) = p.inactive {
                 let (key, fallback) = match issue.code.as_str() {
@@ -134,6 +181,7 @@ impl Session {
                         "plugins.issue.extension",
                         "Requires {subject} format {required}. Found {actual}.",
                     ),
+                    "capability" => ("plugins.issue.capability", "This host lacks {required}."),
                     "no_pack" => ("plugins.issue.no_pack", "Open a compatible corpus first."),
                     _ => ("plugins.issue.unknown", "A dependency is unavailable."),
                 };
@@ -156,4 +204,18 @@ impl Session {
         }
         self.term.line(&self.msg("cli.plugins.usage"));
     }
+}
+
+// Untrusted descriptions and diagnostics must not draw extra terminal lines.
+fn clean(s: &str) -> String {
+    s.chars()
+        .take(400)
+        .map(|c| {
+            if c.is_control() || matches!(c, '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}') {
+                ' '
+            } else {
+                c
+            }
+        })
+        .collect::<String>()
 }

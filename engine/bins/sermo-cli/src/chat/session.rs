@@ -74,6 +74,7 @@ pub struct Session {
     completions: Completions,
     interrupt: Arc<Interrupt>,
     current: Option<Current>,
+    plugin_cards: Vec<api::views::PluginCard>,
     save_epoch: u64,
     /// The host's latest choices, numbered from 1 for `/go`.
     offers: Vec<Offer>,
@@ -211,6 +212,7 @@ impl Session {
             completions,
             interrupt,
             current: None,
+            plugin_cards: Vec::new(),
             save_epoch: 0,
             offers: Vec::new(),
             calls: Vec::new(),
@@ -455,6 +457,7 @@ impl Session {
             Command::Storage(act) => self.storage(act).await,
             Command::About(now) => self.about(now).await,
         }
+        self.plugin_frame().await;
         self.mark_seen().await;
         Flow::Continue
     }

@@ -585,7 +585,7 @@ line is one message.",
     ),
     (
         "cli.plugins.usage",
-        "/plugins lists permissions. Use /plugins grant NAME SCOPE... to replace grants or /plugins off NAME to disable.",
+        "/plugins lists permissions. Use /plugins grant NAME SCOPE... to replace grants or /plugins off NAME to disable. /plugins clear NAME deletes local and current save preferences.",
     ),
     ("cli.plugins.list", "{name} ({status})  {description}"),
     ("cli.plugins.on", "enabled"),

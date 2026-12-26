@@ -14,6 +14,7 @@ pub enum InactiveCode {
     Pack,
     PackVersion,
     Extension,
+    Capability,
 }
 
 /// One folder of the plugins folder, as the settings list shows it.
@@ -63,6 +64,18 @@ impl std::error::Error for Error {}
 pub trait Settings: Send + Sync {
     fn list(&self, pack: Option<&super::PackInfo>) -> Vec<Listing>;
     fn configure(&self, name: &str, on: bool, grants: &[String]) -> Result<(), Error>;
+    fn publish(&self, _signal: super::Signal) {}
+    /// Only used for reclaiming stale resources. A current instance still
+    /// needs an actual approval check before every externally visible effect.
+    fn loaded(&self, _plugin: &str, _instance: u64) -> bool {
+        true
+    }
+    fn active_revision(&self, _plugin: &str, _pack: &super::PackInfo) -> Option<u64> {
+        None
+    }
+    fn authorized(&self, plugin: &str, revision: u64, pack: &super::PackInfo) -> bool {
+        self.active_revision(plugin, pack) == Some(revision)
+    }
 }
 
 /// An application opened without a plugin host.

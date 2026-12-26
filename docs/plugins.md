@@ -11,6 +11,8 @@ A plugin is an external program that `sermo` starts on demand and talks to over 
 
 The host runs plugins as child processes under your account. Enable only programs you trust. They may receive chat text and tool results. The host keeps credential storage separate from the plugin protocol and bounds how long it waits for replies.
 
+For interactive events, queries, guest dialogue, storage and interface slots, see the [event and callback guide](plugin-exchanges.md).
+
 ## Quickstart
 
 Copy the working reference plugin (`examples/plugins/dice/`) into `$SERMO_HOME/plugins/` (default `~/.sermo/plugins/`):
@@ -38,14 +40,15 @@ Any language that can read lines from `stdin` and flush lines to `stdout` works:
 
 1. Read one UTF-8 line from `stdin` and parse it as JSON. Exit cleanly when `stdin` closes.
 2. If the object has **no `id`**, it is a notification — handle it and write nothing back.
-3. Otherwise dispatch on `method` (`initialize`, `prompt`, `tool`, `tool_result`), write `{"id": <id>, "result": ...}\n` (or `{"id": <id>, "error": {"message": "..."}}\n`), and **flush `stdout` immediately**.
+3. Otherwise dispatch on `method` (`initialize`, `event`, `prompt`, `tool`, `tool_result`), write `{"id": <id>, "result": ...}\n` (or `{"id": <id>, "error": {"message": "..."}}\n`), and **flush `stdout` immediately**.
 4. Send all diagnostics to `stderr` (`$SERMO_HOME/logs/plugin-<name>.log`), never `stdout`.
 
 ## Protocol overview
 
 | Method | Kind | When called | Request `params` | Expected `result` | Limits |
 | --- | --- | --- | --- | --- | --- |
-| `initialize` | Request | Process start | `{protocol, app, version, plugin}` | `{}` | 3 s |
+| `initialize` | Request | Process start | `{protocol, app, version, plugin, client, capabilities, granted}` | `{}` | 3 s |
+| `event` | Request | Approved subscription | `{event, event_id, generation, origin, context, payload}` | `{}` after any callbacks | 8 callbacks under the request deadline |
 | `prompt` | Request | User starts a turn | `{text, context}` | `{"lines": ["..."]}` | 5 lines × 400 chars per plugin, 1,500 total |
 | `tool` | Request | Model calls `<plugin>__<tool>` | `{tool, arguments, context}` | `{"output": "..."}` | 8,000 chars |
 | `tool_result` | Request | Tool returns | `{tool, arguments, output, context}` | `{}` or `{"output": "..."}` | 8,000 chars |
@@ -106,7 +109,7 @@ Manifest rules:
 
 ### Permission scopes
 
-Describe your plugin's purpose in `description`. The host derives its requests from hooks, tools and optional fields, so the declaration and dispatch cannot disagree. Every authorized call includes its speaker, session, channel ID and public pack context. A program still runs under your account. These controls limit what the host sends and accepts. They do not sandbox the process.
+Describe your plugin's purpose in `description`. The host derives its requests from hooks, tools and optional fields, so the declaration and dispatch cannot disagree. Chat requests carry speaker, session, channel ID and public pack context. Lifecycle events can omit channel and speaker. A program still runs under your account. These controls limit what the host sends and accepts. They do not sandbox the process.
 
 | Manifest declaration | Approval ID | Access |
 | --- | --- | --- |
@@ -121,7 +124,7 @@ Describe your plugin's purpose in `description`. The host derives its requests f
 | `extension = "voice"` | `extension:voice` | The public defaults and current speaker's record for that namespace |
 | `state_version = 1` | `save_state` | Read and change this plugin's preferences in the current save |
 
-An approval needs at least one hook or tool. An upgrade adding a hook, a tool, a different tool audience or an optional data scope needs new consent for that access. Existing approvals remain usable. Settings shows `requested` and `granted` separately and lets users revise grants. A revoked request already delivered to a child cannot be recalled. The host checks approval before queuing data and accepting replies.
+An approval needs at least one event, hook or tool. An upgrade adding a hook, a tool, a different tool audience or an optional data scope needs new consent for that access. Existing approvals remain usable. Settings shows `requested` and `granted` separately and lets users revise grants. A revoked request already delivered to a child cannot be recalled. The host checks approval before queuing data and accepting replies.
 
 `plugins/enabled.toml` stores grants by plugin ID on this computer. A legacy list of names grants no permissions. For example, tool-only access looks like
 
@@ -132,7 +135,7 @@ dice = ["tool:roll:all"]
 
 ### Portable preferences
 
-Use a positive `state_version` up to 65535 with at least one synchronous request hook or tool. With `save_state` granted, the host adds `params.state` to `prompt`, `tool` and `tool_result` requests. Notifications never read the database. A new save supplies `null`. Existing state looks like
+Use a positive `state_version` up to 65535 with at least one event, synchronous request hook or tool. With `save_state` granted, the host adds `params.state` to `prompt`, `tool` and `tool_result` requests. Notifications never read the database. A new save supplies `null`. Existing state looks like
 
 ```json
 {"version":1,"data":{"appearance":"winter"}}
@@ -168,7 +171,7 @@ extension_versions = [1, 3]
 
 ## Process lifecycle, wire format, and environment
 
-The engine starts an enabled plugin on the first hook or tool call that needs it. Calls to a single process run one at a time. Each pipe has a bounded queue of 16 entries.
+The engine starts an enabled plugin on the first event, hook or tool call that needs it. Calls to a single process run one at a time. Each pipe has a bounded queue of 16 entries.
 
 The four-second limit applies independently to each `prompt` invocation and each `tool_result` invocation. All plugins handling that invocation share its deadline, including the wait for a busy plugin, the startup handshake and the reply. Unused time does not carry over to the next hook. A direct `tool` request has an overall deadline of three seconds plus `timeout_ms`. Its reply is still limited to `timeout_ms` after startup.
 
@@ -322,7 +325,7 @@ Delivery is best effort. The shared queue holds 256 items and each process pipe 
 - **A busy process** can outlast a waiting caller's deadline. That caller skips the result. Expiring while waiting for the process lock does not count as a process fault.
 - **An explicit error** indicates that the process answered. It resets the consecutive fault count. A failed prompt contributes no text. A failed output filter preserves the previous result. Only an explicit tool refusal can send the plugin's explanation to the model.
 - **Account permissions** apply to plugins. The host limits inherited environment variables and supplies no API credentials through the protocol. A child still runs with the user's filesystem and network permissions. Keep secrets out of message text, tool output and diagnostics.
-- **Data access** depends on the declared hooks. `prompt`, `message_delta` and `message` receive chat text. `turn` exposes speaker activity and tool names. `history` exposes changed IDs. `tool_result` receives arguments and outputs, potentially including passages and memories. A plugin with no hooks or tools stays idle.
+- **Data access** depends on the declared hooks. `prompt`, `message_delta` and `message` receive chat text. `turn` exposes speaker activity and tool names. `history` exposes changed IDs. `tool_result` receives arguments and outputs, potentially including passages and memories. A plugin with no events, hooks or tools stays idle. The same foreground scope applies to all three.
 
 ## Rust integration
 
