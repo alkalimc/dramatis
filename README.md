@@ -12,6 +12,7 @@ The name comes from Latin *sermō*, conversation. In [Virgil’s *Aeneid* 1.748�
 | [Chat on desktop or in a terminal](#running-the-clients) | A corpus and a [configured endpoint](#endpoints-and-api-keys) |
 | [Compile a corpus](#building-corpora-forge) | A [corpus pack](docs/corpus-packs.md) and the forge |
 | [Write a plugin](docs/plugins.md) | An executable that speaks JSON Lines |
+| [Read or change the code](#read-the-code) | A browser or a plain clone of this repository |
 | [Build from source](#source-checkout) | Git access to the pinned sources and the relevant toolchains |
 | [Develop and test](docs/development.md) | Module ownership, dependency checks and contract tests |
 
@@ -23,19 +24,43 @@ New installations default to `~/.sermo`. If only `~/.dramatis` exists, Sermo use
 
 Use `SERMO_HOME`, `SERMO_CONFIG` and `SERMO_FOLIO` for new setups. The corresponding `DRAMATIS_` settings remain fallbacks. For a relocated home, pass `--endpoints` to Forge or set `SERMO_HOME` explicitly. Update external packs to import `sermo_forge`. Plugins that check the client name should accept `sermo` in the [initialization message](docs/plugins.md#handshake).
 
+## Read the code
+
+To follow a message, start with the [command](engine/crates/api/src/commands.rs), then trace [chat dispatch](engine/crates/application/src/engine/chat.rs), the [agent bridge](engine/crates/agent-bridge/src/port.rs), [turn execution](engine/crates/agent/src/flows.rs) and [prompt assembly](engine/crates/prompt/src/assemble.rs). All five are in this repository.
+
+- **Storage** — [world state](engine/crates/world/src/) and [save files](engine/crates/save-store/src/).
+- **Clients** — [terminal session](engine/bins/sermo-cli/src/chat/session.rs) and [desktop bindings](engine/bins/sermo/src/lib.rs).
+- **Extensions** — [plugin host](engine/crates/plugin/src/) and [an example plugin](examples/plugins/dice/).
+
+For a local copy, start here. The [portable checks](docs/development.md#portable-checks) cover eight Rust crates without any private checkouts. Omit `--depth 1` for full history.
+
+```sh
+git clone --depth 1 https://github.com/alkalimc/sermo-chat.git
+cd sermo-chat
+python3 engine/check_architecture.py --manifests-only
+```
+
 ## Source checkout
 
-If you already have a client binary and a corpus, go straight to [running the clients](#running-the-clients). For development, clone the product with its three source submodules.
+If you already have a client binary and a corpus, go straight to [running the clients](#running-the-clients). For development, add only the sources your task needs. Run the relevant row from the root of the plain clone above. Each submodule currently requires read access.
+
+| Task | Additional sources | First check |
+| --- | --- | --- |
+| Terminal client | `git submodule update --init -- engine/core` | `cd engine && cargo test --locked -p sermo-cli` |
+| Forge | `git submodule update --init -- forge/compiler` | `make -C forge install` |
+| Desktop client | `git submodule update --init -- engine/core frontend` | [Desktop development](docs/development.md#forge-and-ui) |
+
+For browser-only UI work, clone [sermo-ui](https://github.com/alkalimc/sermo-ui) alone. For a complete product checkout in one step, use this command in a new directory.
 
 ```sh
 git clone --recurse-submodules https://github.com/alkalimc/sermo-chat.git
 cd sermo-chat
 ```
 
-For an existing clone, run these commands at the product root after switching revisions. Check for local edits inside the submodules first.
+To expand an existing clone to the full product or refresh all sources after switching revisions, run these commands at the product root. Check for local edits inside the submodules first.
 
 ```sh
-git submodule update --init --recursive
+git submodule update --init --recursive -- .
 git submodule status --recursive
 ```
 
