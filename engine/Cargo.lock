@@ -4037,10 +4037,13 @@ dependencies = [
  "agent-bridge",
  "api",
  "application",
+ "folio",
  "llm",
  "model",
  "model-service",
  "plugin",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]

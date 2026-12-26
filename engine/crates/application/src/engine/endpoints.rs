@@ -10,7 +10,7 @@ use api::endpoints::{
     valid_profile_name,
 };
 use api::error::{ApiError, ApiResult};
-use api::port::KeyStore;
+use api::port::{EndpointSelection, KeyStore};
 use api::views::*;
 
 fn invalid(field: &str) -> ApiError {
@@ -99,6 +99,19 @@ pub(super) fn load(path: &Path) -> ApiResult<(Reservation, Endpoints)> {
     read(path).map(|(_, endpoints)| (guard, endpoints))
 }
 
+/// The bridge may build the agent much later, after another client has edited
+/// the same home. Recheck under a shared lock at each credential lookup.
+pub(super) fn selection(path: &Path, config: &Endpoints) -> EndpointSelection {
+    let path = path.to_owned();
+    EndpointSelection::shared(config.clone(), move |expected| {
+        let (guard, current) = load(&path)?;
+        if &current != expected {
+            return Err(ApiError::Busy);
+        }
+        Ok(Box::new(guard))
+    })
+}
+
 /// Keep the exact original text for rollback, including user comments.
 struct Edit<'a> {
     engine: &'a Engine,
@@ -151,12 +164,12 @@ impl Edit<'_> {
             Some(original) => replace(&path, original),
             None => fs::remove_file(&path).map_err(io),
         };
-        if let Err(e) = ports.agent.set_endpoints(&self.next) {
+        if let Err(e) = ports.agent.set_endpoints(selection(&path, &self.next)) {
             rollback()?;
             return Err(e);
         }
         if let Err(e) = change_key(ports.keys.as_ref()) {
-            let restore = ports.agent.set_endpoints(&previous);
+            let restore = ports.agent.set_endpoints(selection(&path, &previous));
             rollback()?;
             restore?;
             return Err(e);

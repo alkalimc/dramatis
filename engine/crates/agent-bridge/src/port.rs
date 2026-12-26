@@ -2,8 +2,8 @@
 use std::sync::Arc;
 
 use api::ApiResult;
-use api::endpoints::Endpoints;
 use api::port::AgentPort;
+use api::port::EndpointSelection;
 use api::types::{ChannelId, MessageId, PersonId};
 use api::views::{ForwardTo, ImagePart};
 use async_trait::async_trait;
@@ -173,15 +173,18 @@ impl AgentPort for Port {
         Ok(agent.group_changed(ch, what).await?)
     }
 
-    fn set_endpoints(&self, endpoints: &Endpoints) -> ApiResult<()> {
-        endpoints.validate().map_err(|_| api::ApiError::Invalid {
-            field: "profile".into(),
-        })?;
+    fn set_endpoints(&self, endpoints: EndpointSelection) -> ApiResult<()> {
+        endpoints
+            .config()
+            .validate()
+            .map_err(|_| api::ApiError::Invalid {
+                field: "profile".into(),
+            })?;
         let mut state = self.0.state();
         if let Some(agent) = &state.agent {
             agent.set_endpoints(endpoints.clone())?;
         }
-        state.endpoints.clone_from(endpoints);
+        state.endpoints = endpoints;
         Ok(())
     }
 

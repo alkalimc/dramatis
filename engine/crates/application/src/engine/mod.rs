@@ -213,7 +213,9 @@ impl Engine {
             }
             Start::Pick { missing } => (String::new(), missing, saves::stand_in()?, false),
         };
-        ports.agent.set_endpoints(&endpoints)?;
+        ports
+            .agent
+            .set_endpoints(endpoints::selection(&home.endpoints(), &endpoints))?;
         // Only the engine chooses the initial save. A locked or pending save must
         // never be opened independently by a background task.
         if !save.is_empty() && !locked {

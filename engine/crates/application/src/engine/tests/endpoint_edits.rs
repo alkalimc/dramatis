@@ -270,3 +270,18 @@ async fn a_server_change_waits_for_readers_and_rejects_a_stale_writer() {
         Err(ApiError::Busy)
     );
 }
+
+#[tokio::test]
+async fn a_background_binding_reserves_the_selected_account_until_the_key_is_bound() {
+    let r = rig();
+    let e = &r.engine;
+    e.add_profile(profile("mine")).await.unwrap();
+    let selected = super::super::endpoints::selection(&e.home.endpoints(), &e.current_endpoints());
+    let guard = selected.reserve().unwrap().unwrap();
+    let writer = Engine::open(e.home.clone(), None, e.ports.clone()).unwrap();
+    assert_eq!(writer.setup_endpoint(setup("m")).await, Err(ApiError::Busy));
+    assert!(!e.ports.keys.has("mine"));
+    drop(guard);
+    writer.setup_endpoint(setup("m")).await.unwrap();
+    assert!(matches!(selected.reserve(), Err(ApiError::Busy)));
+}

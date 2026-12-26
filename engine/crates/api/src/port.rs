@@ -13,7 +13,7 @@
 //! library form, truthfully.
 
 use std::collections::BTreeMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 
@@ -45,6 +45,50 @@ impl Drop for AgentPause {
     fn drop(&mut self) {
         if let Some(resume) = self.0.take() {
             resume();
+        }
+    }
+}
+
+/// The application owns persistence. A background turn must reserve the same
+/// snapshot it used to choose a server until it has bound that server's key.
+/// The reservation is opaque to the agent and is released before network I/O.
+type Reserve = dyn Fn(&Endpoints) -> ApiResult<Box<dyn Send>> + Send + Sync;
+
+#[derive(Clone, Default)]
+pub struct EndpointSelection {
+    config: Arc<Endpoints>,
+    reserve: Option<Arc<Reserve>>,
+}
+
+impl EndpointSelection {
+    pub fn shared(
+        config: Endpoints,
+        reserve: impl Fn(&Endpoints) -> ApiResult<Box<dyn Send>> + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            config: Arc::new(config),
+            reserve: Some(Arc::new(reserve)),
+        }
+    }
+
+    pub fn config(&self) -> &Endpoints {
+        &self.config
+    }
+
+    pub fn reserve(&self) -> ApiResult<Option<Box<dyn Send>>> {
+        self.reserve
+            .as_ref()
+            .map(|check| check(&self.config))
+            .transpose()
+    }
+}
+
+/// Standalone agents with in-memory credentials have no external writer.
+impl From<Endpoints> for EndpointSelection {
+    fn from(config: Endpoints) -> Self {
+        Self {
+            config: Arc::new(config),
+            reserve: None,
         }
     }
 }
@@ -159,7 +203,7 @@ pub trait AgentPort: Send + Sync + 'static {
     }
 
     /// The endpoints changed; the next call uses these.
-    fn set_endpoints(&self, endpoints: &Endpoints) -> ApiResult<()>;
+    fn set_endpoints(&self, endpoints: EndpointSelection) -> ApiResult<()>;
 
     /// Whether no model-driven work (a reply, a request, a wrap-up) is running.
     fn idle(&self) -> bool {
@@ -320,7 +364,7 @@ impl AgentPort for Unwired {
         Ok(())
     }
 
-    fn set_endpoints(&self, _: &Endpoints) -> ApiResult<()> {
+    fn set_endpoints(&self, _: EndpointSelection) -> ApiResult<()> {
         Ok(())
     }
 

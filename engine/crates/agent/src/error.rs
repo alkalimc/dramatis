@@ -30,6 +30,10 @@ pub enum Error {
     #[error("no chat endpoint configured")]
     NoEndpoint,
 
+    /// The selected account is being edited or was changed by another client.
+    #[error("the endpoint settings are unavailable or changed; reopen the client")]
+    EndpointChanged,
+
     /// The endpoint refused for now (HTTP 429). The posted message is kept, so asking
     /// again later works. `retry_after` is the endpoint's hint in seconds.
     #[error("{}", rate_limited_text(*.retry_after))]
@@ -124,6 +128,7 @@ impl From<Error> for ApiError {
                 release_at: timestamp(release_at.unwrap_or(0), 0),
             },
             Error::NoEndpoint => ApiError::NoEndpoint,
+            Error::EndpointChanged => ApiError::Busy,
             Error::Unsupported(what) => ApiError::Endpoint {
                 detail: format!("{what} is not supported by this build"),
             },

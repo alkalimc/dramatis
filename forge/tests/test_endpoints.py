@@ -1,12 +1,16 @@
 """Endpoint validation before any credential access or request."""
 
 import json
+import os
+from contextlib import contextmanager
+from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
 from persona_support import ENDPOINTS, KEY, key_lookup, offline  # noqa: F401
 
 from sermo_forge.llm.types import api_url
+from sermo_forge.persona.endpoint_lock import read_guard
 from sermo_forge.persona.endpoints import (
     Endpoints,
     EndpointsError,
@@ -146,3 +150,139 @@ def test_keychain_falls_back_only_for_an_absent_key_and_does_not_echo_backend_er
         persona_target(endpoints, denied)
     denied.assert_called_once_with("sermo", "profile.primary")
     assert KEY not in str(error.value) and KEY not in error.value.hint
+
+
+@contextmanager
+def _editor(sidecar):
+    """A non-blocking exclusive writer overlapping the engine's lock range."""
+    with sidecar.open("r+b") as file:
+        if os.name == "nt":
+            import msvcrt
+            msvcrt.locking(file.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield
+
+
+@pytest.fixture
+def engine_files(tmp_path):
+    path = tmp_path / "endpoints.toml"
+    sidecar = tmp_path / "endpoints.toml.lock"
+    path.write_text(CONFIG)
+    sidecar.touch()
+    return path, sidecar
+
+
+@pytest.mark.parametrize("replacement", [
+    CONFIG.replace(URL, f"https://other.invalid/v1?token={KEY}"),
+    CONFIG.replace("primary", "secondary"),
+    CONFIG.replace("model-a", "model-b"),
+])
+def test_same_home_reassignment_rejects_stale_selection_before_lookup(engine_files, replacement):
+    path, _ = engine_files
+    old = Endpoints.load(path)
+    part = path.with_suffix(".part")
+    part.write_text(replacement)
+    part.replace(path)
+    lookup = key_lookup()
+    with pytest.raises(EndpointsError, match="changed") as error:
+        persona_target(old, lookup)
+    assert not lookup.seen
+    assert KEY not in str(error.value) and KEY not in error.value.hint
+    current = Endpoints.load(path)
+    assert persona_target(current, lookup).profile == current.profiles[0]
+
+
+def test_writer_conflict_blocks_file_lookup_only(engine_files, monkeypatch):
+    path, sidecar = engine_files
+    monkeypatch.setenv("SERMO_HOME", str(path.parent))
+    endpoints = Endpoints.load()
+    lookup = key_lookup()
+    with _editor(sidecar):
+        with pytest.raises(EndpointsError, match="busy"):
+            persona_target(endpoints, lookup)
+        assert not lookup.seen
+        assert persona_target(Endpoints.from_toml(CONFIG), lookup).key == KEY
+    assert persona_target(endpoints, lookup).key == KEY
+
+
+def test_file_alias_observes_original_engine_lock(engine_files):
+    path, sidecar = engine_files
+    alias = path.with_name("alias.toml")
+    try:
+        alias.symlink_to(path)
+    except OSError:
+        pytest.skip("symlink creation unavailable")
+    endpoints = Endpoints.load(alias)
+    lookup = key_lookup()
+    with _editor(sidecar), pytest.raises(EndpointsError, match="busy"):
+        persona_target(endpoints, lookup)
+    assert not lookup.seen
+    assert persona_target(endpoints, lookup).key == KEY
+    assert not alias.with_suffix(".toml.lock").exists()
+
+
+def test_shared_guard_covers_both_lookups_and_releases_on_error(engine_files):
+    path, sidecar = engine_files
+    endpoints = Endpoints.load(path)
+    seen = []
+
+    def lookup(service, account):
+        with pytest.raises(OSError), _editor(sidecar):
+            pytest.fail("an editor acquired a lock during key lookup")
+        seen.append(service)
+        return None if service == "sermo" else KEY
+
+    # Both readers can proceed simultaneously.
+    with read_guard(path):
+        assert persona_target(endpoints, key_lookup()).key == KEY
+    assert persona_target(endpoints, lookup).key == KEY
+    assert seen == ["sermo", "dramatis"]
+    with pytest.raises(EndpointsError, match="keychain"):
+        persona_target(endpoints, Mock(side_effect=OSError(KEY)))
+    with _editor(sidecar):
+        pass
+
+
+def test_standalone_read_only_source_uses_original_directory_without_creating_files(
+        tmp_path, monkeypatch):
+    path = tmp_path / "snapshot.toml"
+    path.write_text(CONFIG)
+    monkeypatch.chdir(tmp_path)
+    endpoints = Endpoints.load(Path(path.name))
+    monkeypatch.chdir(tmp_path.parent)
+    path.chmod(0o444)
+    try:
+        tmp_path.chmod(0o555)
+        assert persona_target(endpoints, key_lookup()).key == KEY
+        assert list(tmp_path.iterdir()) == [path]
+    finally:
+        tmp_path.chmod(0o700)
+        path.chmod(0o600)
+
+
+def test_first_engine_starting_during_standalone_lookup_discards_key(tmp_path):
+    path = tmp_path / "endpoints.toml"
+    path.write_text(CONFIG)
+    endpoints = Endpoints.load(path)
+
+    def lookup(service, account):
+        (tmp_path / "endpoints.toml.lock").touch()
+        return KEY
+
+    with pytest.raises(EndpointsError, match="changed"):
+        persona_target(endpoints, lookup)
+    assert persona_target(endpoints, key_lookup()).key == KEY
+
+
+def test_noncooperating_edit_during_key_lookup_discards_key(engine_files):
+    path, _ = engine_files
+    endpoints = Endpoints.load(path)
+
+    def lookup(service, account):
+        path.write_text(CONFIG.replace(URL, "https://other.invalid"))
+        return KEY
+
+    with pytest.raises(EndpointsError, match="changed"):
+        persona_target(endpoints, lookup)

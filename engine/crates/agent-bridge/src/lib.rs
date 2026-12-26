@@ -40,7 +40,7 @@ struct State {
     password: Option<String>,
     generation: u64,
     paused: bool,
-    endpoints: Endpoints,
+    endpoints: api::port::EndpointSelection,
     agent: Option<Arc<Agent>>,
 }
 
@@ -343,14 +343,14 @@ mod tests {
             "profile = [{ name='chat', base_url='http://localhost', wire_api='responses' }]",
         )
         .unwrap();
-        port.set_endpoints(&good).unwrap();
+        port.set_endpoints(good.clone().into()).unwrap();
         let mut bad = good.clone();
         bad.profiles[0].name = api::port::PROXY_ACCOUNT.into();
         assert!(matches!(
-            port.set_endpoints(&bad),
+            port.set_endpoints(bad.clone().into()),
             Err(ApiError::Invalid { .. })
         ));
-        assert_eq!(bridge.state().endpoints, good);
+        assert_eq!(bridge.state().endpoints.config(), &good);
         drop(pause);
         {
             let agent = bridge.agent().await.unwrap();

@@ -253,11 +253,11 @@ impl AgentPort for Spy {
         self.calls.lock().unwrap().push("rename".into());
         Ok(())
     }
-    fn set_endpoints(&self, next: &Endpoints) -> ApiResult<()> {
+    fn set_endpoints(&self, next: api::port::EndpointSelection) -> ApiResult<()> {
         if self.reject_endpoints.load(Ordering::Relaxed) {
             return Err(ApiError::Busy);
         }
-        self.endpoints.lock().unwrap().clone_from(next);
+        self.endpoints.lock().unwrap().clone_from(next.config());
         Ok(())
     }
     fn idle(&self) -> bool {

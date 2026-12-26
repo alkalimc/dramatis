@@ -16,13 +16,14 @@ import shlex
 import string
 import tomllib
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
 from ..llm import PROTOCOLS as WIRE_APIS
 from ..llm import Endpoint, LlmError
 from ..llm.types import INTERFACES, parse_api_url
+from .endpoint_lock import read_guard
 
 KEYCHAIN_SERVICE = "sermo"
 LEGACY_SERVICE = "dramatis"
@@ -169,6 +170,7 @@ class Roles:
 class Endpoints:
     profiles: tuple[Profile, ...] = ()
     roles: Roles | None = None
+    _source: Path | None = field(default=None, repr=False, compare=False, kw_only=True)
 
     def __post_init__(self) -> None:
         if not isinstance(self.profiles, tuple) or not all(
@@ -219,7 +221,7 @@ class Endpoints:
 
     @classmethod
     def load(cls, path: Path | None = None) -> Endpoints:
-        path = path or default_path()
+        path = (path or default_path()).absolute()
         if not path.exists():
             raise EndpointsError(
                 f"no endpoints file at {path}",
@@ -228,7 +230,7 @@ class Endpoints:
             text = path.read_text(encoding="utf-8")
         except (OSError, UnicodeError):
             raise EndpointsError(f"could not read endpoints file at {path}") from None
-        return cls.from_toml(text)
+        return replace(cls.from_toml(text), _source=path)
 
 
 def _only(table: Any, allowed: set[str], where: str) -> None:
@@ -291,9 +293,7 @@ def _keyring_lookup(service: str, account: str) -> str | None:
     return keyring.get_password(service, account)
 
 
-def persona_target(endpoints: Endpoints, lookup: KeyLookup | None = None) -> Target:
-    """Resolve `roles.persona` to a profile and its key. `lookup(service, account)` is the
-    keychain read; injected by tests, `keyring.get_password` otherwise."""
+def _selection(endpoints: Endpoints) -> tuple[Profile, Role]:
     role = endpoints.roles.persona if endpoints.roles else None
     if role is None:
         raise EndpointsError(
@@ -303,6 +303,10 @@ def persona_target(endpoints: Endpoints, lookup: KeyLookup | None = None) -> Tar
     profile = endpoints.profile(role.profile)
     if profile is None:
         raise EndpointsError("role `persona` names a profile which is not defined")
+    return profile, role
+
+
+def _target(profile: Profile, role: Role, lookup: KeyLookup | None) -> Target:
     account = keychain_account(profile.name)
     fix = f"security add-generic-password -s {KEYCHAIN_SERVICE} -a {shlex.quote(account)} -w"
     try:
@@ -315,3 +319,26 @@ def persona_target(endpoints: Endpoints, lookup: KeyLookup | None = None) -> Tar
         raise EndpointsError(f"no key in the keychain for {KEYCHAIN_SERVICE}/{account}",
                              f"store it with: {fix}")
     return Target(profile=profile, role=role, key=key)
+
+
+def persona_target(endpoints: Endpoints, lookup: KeyLookup | None = None) -> Target:
+    """Bind the selected server to its credential only while the selection is current."""
+    source = endpoints._source
+    if source is None:
+        return _target(*_selection(endpoints), lookup)
+
+    try:
+        with read_guard(source):
+            selected = _selection(endpoints)
+
+            def verify() -> None:
+                if _selection(Endpoints.load(source)) != selected:
+                    raise EndpointsError("persona endpoint changed", "reload the endpoints file")
+
+            verify()
+            target = _target(*selected, lookup)
+            # Also reject edits by tools that do not participate in the engine lock.
+            verify()
+            return target
+    except OSError:
+        raise EndpointsError("endpoints file is busy or changed", "retry the operation") from None

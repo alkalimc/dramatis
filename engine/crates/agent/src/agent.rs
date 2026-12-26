@@ -23,6 +23,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use api::endpoints::Endpoints;
 use api::events::{WorldChange, WorldChanged};
+use api::port::EndpointSelection;
 use api::tools::{Descriptions, ToolSpec};
 use index::Index;
 use prompt::guard::Rules;
@@ -106,7 +107,7 @@ pub struct Agent {
     pub(crate) index: Mutex<Index>,
     pub(crate) corpus: Corpus,
     pub(crate) config: Config,
-    pub(crate) endpoints: Mutex<Endpoints>,
+    endpoints: Mutex<EndpointSelection>,
     pub(crate) models: model::Client,
     pub(crate) sink: Arc<dyn Sink>,
     pub(crate) clock: Arc<dyn Clock>,
@@ -189,7 +190,7 @@ impl Agent {
             index: Mutex::new(parts.index),
             corpus,
             config: parts.config,
-            endpoints: Mutex::new(parts.endpoints),
+            endpoints: Mutex::new(parts.endpoints.into()),
             models: parts.models,
             sink: parts.sink,
             clock: parts.clock,
@@ -303,11 +304,13 @@ impl Agent {
     }
 
     /// The endpoints the next call uses; switching takes effect at the next call.
-    pub fn set_endpoints(&self, endpoints: Endpoints) -> Result<()> {
-        endpoints
+    pub fn set_endpoints(&self, endpoints: impl Into<EndpointSelection>) -> Result<()> {
+        let selection = endpoints.into();
+        selection
+            .config()
             .validate()
             .map_err(|e| Error::Invalid(e.to_string()))?;
-        *self.endpoints.lock().unwrap_or_else(|e| e.into_inner()) = endpoints;
+        *self.endpoints.lock().unwrap_or_else(|e| e.into_inner()) = selection;
         Ok(())
     }
 
@@ -315,6 +318,7 @@ impl Agent {
         self.endpoints
             .lock()
             .unwrap_or_else(|e| e.into_inner())
+            .config()
             .clone()
     }
 
@@ -322,31 +326,22 @@ impl Agent {
         self.role_for(LogKind::Person)
     }
 
-    /// The role and endpoint of a log kind: the host's own log uses the host role
-    /// (the chat role where none is set), every other log the chat role. A group log
-    /// belongs to its persons, whoever else is a member.
+    /// Cover chat, host, plugins and autonomous turns with one binding path.
+    /// The application checks the selected revision and excludes writers while
+    /// we resolve its credentials. Never hold the agent mutex during disk I/O.
     pub(crate) fn role_for(&self, kind: LogKind) -> Result<(ChatRole, model::Target)> {
-        let role = {
-            let endpoints = self.endpoints.lock().unwrap_or_else(|e| e.into_inner());
-            match kind {
-                LogKind::Person => ChatRole::resolve(&endpoints)?,
-                LogKind::Host => ChatRole::resolve_host(&endpoints)?,
-            }
-        };
-        let target = self.models.bind(&role.profile, &role.model.id)?;
-        Ok((role, target))
-    }
-
-    /// Model ids available to a profile.
-    pub async fn fetch_models(&self, profile: &str) -> Result<Vec<String>> {
-        let p = self
+        let selection = self
             .endpoints
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .profile(profile)
-            .ok_or_else(|| Error::Invalid(format!("no profile `{profile}`")))?
             .clone();
-        Ok(self.models.models(&p).await?)
+        let role = match kind {
+            LogKind::Person => ChatRole::resolve(selection.config())?,
+            LogKind::Host => ChatRole::resolve_host(selection.config())?,
+        };
+        let _guard = selection.reserve().map_err(|_| Error::EndpointChanged)?;
+        let target = self.models.bind(&role.profile, &role.model.id)?;
+        Ok((role, target))
     }
 
     /// Display name of a person, the id when the roster lacks him.
