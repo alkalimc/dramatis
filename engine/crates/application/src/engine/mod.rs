@@ -179,11 +179,7 @@ impl Engine {
         params: Params,
     ) -> ApiResult<Self> {
         let corpus::Selection { corpus, state } = selection;
-        let endpoints = match std::fs::read_to_string(home.endpoints()) {
-            Ok(text) => Endpoints::from_toml(&text).map_err(io)?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Endpoints::default(),
-            Err(e) => return Err(io(e)),
-        };
+        let (_access, endpoints) = endpoints::load(&home.endpoints())?;
 
         let mut passwords = HashMap::new();
         let mut held = None;
@@ -217,7 +213,7 @@ impl Engine {
             }
             Start::Pick { missing } => (String::new(), missing, saves::stand_in()?, false),
         };
-        ports.agent.set_endpoints(&endpoints);
+        ports.agent.set_endpoints(&endpoints)?;
         // Only the engine chooses the initial save. A locked or pending save must
         // never be opened independently by a background task.
         if !save.is_empty() && !locked {
@@ -988,7 +984,7 @@ impl Api for Engine {
         self.set_password_impl(current, next)
     }
     async fn endpoints(&self) -> ApiResult<EndpointsView> {
-        Ok(self.endpoints_view())
+        self.endpoints_view()
     }
     async fn setup_endpoint(&self, setup: EndpointSetup) -> ApiResult<()> {
         self.setup_endpoint_impl(setup)

@@ -740,10 +740,13 @@ line is one message.",
         "API key (hidden, empty to add it later): ",
     ),
     ("cli.setup.bad_wire", "Unknown interface. Using chat."),
-    ("cli.setup.bad.name", "the profile needs a name"),
+    (
+        "cli.setup.bad.name",
+        "choose an unused profile name when changing servers or if this name is reserved",
+    ),
     (
         "cli.setup.bad.base_url",
-        "the address must start with http:// or https:// and have no spaces",
+        "the address must start with http:// or https:// and include a host without credentials or spaces",
     ),
     (
         "cli.setup.bad.model",

@@ -67,9 +67,9 @@ async fn search_is_the_same_action_and_the_next_model_can_replay_both_transports
             say("Third answer."),
         ]);
         e.agent.send(d, "hello", None).await.unwrap();
-        e.agent.set_endpoints(transport(wire, false));
+        e.agent.set_endpoints(transport(wire, false)).unwrap();
         e.agent.send(d, "hello again", None).await.unwrap();
-        e.agent.set_endpoints(transport(wire, true));
+        e.agent.set_endpoints(transport(wire, true)).unwrap();
         e.agent.send(d, "thanks", None).await.unwrap();
         let sent = e.fake.json();
         assert_eq!(sent.len(), 5);

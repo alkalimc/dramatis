@@ -159,7 +159,7 @@ pub trait AgentPort: Send + Sync + 'static {
     }
 
     /// The endpoints changed; the next call uses these.
-    fn set_endpoints(&self, endpoints: &Endpoints);
+    fn set_endpoints(&self, endpoints: &Endpoints) -> ApiResult<()>;
 
     /// Whether no model-driven work (a reply, a request, a wrap-up) is running.
     fn idle(&self) -> bool {
@@ -210,7 +210,12 @@ pub trait LlmPort: Send + Sync + 'static {
 /// Profile keys. Implementations never hand a key back through this trait.
 pub trait KeyStore: Send + Sync + 'static {
     fn set(&self, profile: &str, key: &str) -> ApiResult<()>;
-    fn has(&self, profile: &str) -> bool;
+    /// A locked keychain must not be confused with an unoccupied account.
+    fn exists(&self, profile: &str) -> ApiResult<bool>;
+    /// Best effort for display only.
+    fn has(&self, profile: &str) -> bool {
+        self.exists(profile).unwrap_or(false)
+    }
     fn delete(&self, profile: &str) -> ApiResult<()>;
     /// Move a key to a renamed profile (no-op when there is none).
     fn rename(&self, from: &str, to: &str) -> ApiResult<()>;
@@ -315,7 +320,9 @@ impl AgentPort for Unwired {
         Ok(())
     }
 
-    fn set_endpoints(&self, _: &Endpoints) {}
+    fn set_endpoints(&self, _: &Endpoints) -> ApiResult<()> {
+        Ok(())
+    }
 
     fn pause(&self) -> ApiResult<AgentPause> {
         Ok(AgentPause::new(|| {}))
@@ -357,8 +364,8 @@ impl KeyStore for MemoryKeys {
         Ok(())
     }
 
-    fn has(&self, profile: &str) -> bool {
-        self.map().contains_key(profile)
+    fn exists(&self, profile: &str) -> ApiResult<bool> {
+        Ok(self.map().contains_key(profile))
     }
 
     fn delete(&self, profile: &str) -> ApiResult<()> {
@@ -367,6 +374,12 @@ impl KeyStore for MemoryKeys {
     }
 
     fn rename(&self, from: &str, to: &str) -> ApiResult<()> {
+        if !crate::endpoints::valid_profile_name(from) || !crate::endpoints::valid_profile_name(to)
+        {
+            return Err(crate::ApiError::Invalid {
+                field: "name".into(),
+            });
+        }
         let mut map = self.map();
         if let Some(k) = map.remove(from) {
             map.insert(to.to_owned(), k);

@@ -19,3 +19,4 @@ serde_json.workspace = true
 specta.workspace = true
 thiserror.workspace = true
 toml.workspace = true
+url.workspace = true

@@ -1,8 +1,16 @@
 //! Endpoint profiles and roles: the file, the keychain and the endpoint-side lookups.
 
+use std::fs::{self, File, TryLockError};
+use std::io::{ErrorKind, Write};
+use std::path::Path;
+
 use super::{Engine, io};
-use api::endpoints::{Model, Profile, Role, Roles, presets};
+use api::endpoints::{
+    Endpoints, Error, Model, Profile, Role, Roles, presets, same_origin, valid_base_url,
+    valid_profile_name,
+};
 use api::error::{ApiError, ApiResult};
+use api::port::KeyStore;
 use api::views::*;
 
 fn invalid(field: &str) -> ApiError {
@@ -11,10 +19,197 @@ fn invalid(field: &str) -> ApiError {
     }
 }
 
+fn check_name(name: &str) -> ApiResult<()> {
+    valid_profile_name(name)
+        .then_some(())
+        .ok_or_else(|| invalid("name"))
+}
+
+fn check(profile: &Profile) -> ApiResult<()> {
+    profile.validate().map_err(|err| {
+        invalid(match err {
+            Error::InvalidProfileName => "name",
+            Error::InvalidAddress => "base_url",
+            Error::DuplicateModel => "model",
+            _ => "profile",
+        })
+    })
+}
+
+/// Never follow a stale staging file or write a partially serialized profile.
+fn replace(path: &Path, text: &str) -> ApiResult<()> {
+    let tmp = path.with_extension(format!("toml.{}.part", std::process::id()));
+    let mut file = File::create_new(&tmp).map_err(io)?;
+    let written = file
+        .write_all(text.as_bytes())
+        .and_then(|_| file.sync_all());
+    drop(file);
+    written
+        .and_then(|_| fs::rename(&tmp, path))
+        .inspect_err(|_| {
+            let _ = fs::remove_file(&tmp);
+        })
+        .map_err(io)
+}
+
+/// A read guard lives until the saved profile can no longer look up its key.
+pub(super) struct Reservation(File);
+
+impl Drop for Reservation {
+    fn drop(&mut self) {
+        // A concurrently starting child may still hold a copy before exec.
+        let _ = self.0.unlock();
+    }
+}
+
+/// Lock a stable sidecar because the endpoint file itself is replaced.
+fn reserve(path: &Path, write: bool) -> ApiResult<Reservation> {
+    let file = File::options()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(path.with_added_extension("lock"))
+        .map_err(io)?;
+    let result = if write {
+        file.try_lock()
+    } else {
+        file.try_lock_shared()
+    };
+    result.map_err(|e| match e {
+        TryLockError::WouldBlock => ApiError::Busy,
+        TryLockError::Error(e) => io(e),
+    })?;
+    Ok(Reservation(file))
+}
+
+fn read(path: &Path) -> ApiResult<(Option<String>, Endpoints)> {
+    match fs::read_to_string(path) {
+        Ok(text) => {
+            let parsed = Endpoints::from_toml(&text).map_err(io)?;
+            Ok((Some(text), parsed))
+        }
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok((None, Endpoints::default())),
+        Err(e) => Err(io(e)),
+    }
+}
+
+pub(super) fn load(path: &Path) -> ApiResult<(Reservation, Endpoints)> {
+    let guard = reserve(path, false)?;
+    read(path).map(|(_, endpoints)| (guard, endpoints))
+}
+
+/// Keep the exact original text for rollback, including user comments.
+struct Edit<'a> {
+    engine: &'a Engine,
+    _file: Reservation,
+    original: Option<String>,
+    next: Endpoints,
+}
+
+impl Edit<'_> {
+    /// The keychain identifies a profile by name alone. An unclaimed name can
+    /// still have a key left by a previous installation or a different home.
+    fn check_account(&self, old: Option<&Profile>, new: &Profile) -> ApiResult<()> {
+        if let Some(old) = old
+            && old.name == new.name
+        {
+            if same_origin(&old.base_url, &new.base_url) {
+                return Ok(());
+            }
+        } else if self
+            .next
+            .profiles
+            .iter()
+            .any(|p| p.name.eq_ignore_ascii_case(&new.name))
+        {
+            return Err(invalid("name"));
+        }
+        if self.engine.ports.keys.exists(&new.name)? {
+            return Err(invalid("name"));
+        }
+        Ok(())
+    }
+
+    /// A key cannot be read back by the application. Finish all fallible
+    /// publication work first, then change the key as the last fallible step.
+    fn commit(self, change_key: impl FnOnce(&dyn KeyStore) -> ApiResult<()>) -> ApiResult<()> {
+        let text = self.next.to_toml().map_err(|_| invalid("profile"))?;
+        let path = self.engine.home.endpoints();
+        let ports = &self.engine.ports;
+        let previous = self.engine.current_endpoints();
+        // A turn may have selected the old profile but not yet bound its key.
+        let reassign = previous.profiles.len() != self.next.profiles.len()
+            || previous.profiles.iter().any(|old| {
+                self.next
+                    .profile(&old.name)
+                    .is_none_or(|p| !same_origin(&old.base_url, &p.base_url))
+            });
+        let _pause = reassign.then(|| ports.agent.pause()).transpose()?;
+        replace(&path, &text)?;
+        let rollback = || match &self.original {
+            Some(original) => replace(&path, original),
+            None => fs::remove_file(&path).map_err(io),
+        };
+        if let Err(e) = ports.agent.set_endpoints(&self.next) {
+            rollback()?;
+            return Err(e);
+        }
+        if let Err(e) = change_key(ports.keys.as_ref()) {
+            let restore = ports.agent.set_endpoints(&previous);
+            rollback()?;
+            restore?;
+            return Err(e);
+        }
+        *self
+            .engine
+            .endpoints
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = self.next;
+        Ok(())
+    }
+}
+
 impl Engine {
-    pub(crate) fn endpoints_view(&self) -> EndpointsView {
+    fn edit_endpoints(&self) -> ApiResult<Edit<'_>> {
+        let path = self.home.endpoints();
+        let file = reserve(&path, true)?;
+        let (original, next) = read(&path)?;
+        // A stale editor must not set a key on a profile another client replaced.
+        if next != self.current_endpoints() {
+            return Err(ApiError::Busy);
+        }
+        Ok(Edit {
+            engine: self,
+            _file: file,
+            original,
+            next,
+        })
+    }
+
+    pub(super) fn endpoint_reader(&self) -> ApiResult<Reservation> {
+        let (guard, endpoints) = load(&self.home.endpoints())?;
+        if endpoints != self.current_endpoints() {
+            return Err(ApiError::Busy);
+        }
+        Ok(guard)
+    }
+
+    pub(super) fn saved_profile(&self, name: &str) -> ApiResult<(Reservation, Profile)> {
+        check_name(name)?;
+        let guard = self.endpoint_reader()?;
+        let profile = self
+            .current_endpoints()
+            .profile(name)
+            .cloned()
+            .ok_or(ApiError::NotFound)?;
+        Ok((guard, profile))
+    }
+
+    pub(crate) fn endpoints_view(&self) -> ApiResult<EndpointsView> {
+        let _access = self.endpoint_reader()?;
         let e = self.current_endpoints();
-        EndpointsView {
+        Ok(EndpointsView {
             profiles: e
                 .profiles
                 .iter()
@@ -25,31 +220,7 @@ impl Engine {
                 .collect(),
             roles: e.roles,
             presets: presets(),
-        }
-    }
-
-    /// Check, write the file in one rename, then tell everything that reads it.
-    fn save_endpoints(&self, next: api::endpoints::Endpoints) -> ApiResult<()> {
-        next.validate().map_err(|_| invalid("profile"))?;
-        let text = next.to_toml().map_err(io)?;
-        let path = self.home.endpoints();
-        let tmp = path.with_extension("toml.part");
-        std::fs::write(&tmp, text).map_err(io)?;
-        std::fs::rename(&tmp, &path).map_err(io)?;
-        self.ports.agent.set_endpoints(&next);
-        *self.endpoints.lock().unwrap_or_else(|e| e.into_inner()) = next;
-        Ok(())
-    }
-
-    fn check(profile: &Profile) -> ApiResult<()> {
-        if profile.name.trim().is_empty() || profile.name == api::port::PROXY_ACCOUNT {
-            return Err(invalid("name"));
-        }
-        let url = profile.base_url.trim();
-        if !(url.starts_with("http://") || url.starts_with("https://")) || url.contains(' ') {
-            return Err(invalid("base_url"));
-        }
-        Ok(())
+        })
     }
 
     pub(crate) fn setup_endpoint_impl(&self, setup: EndpointSetup) -> ApiResult<()> {
@@ -74,8 +245,13 @@ impl Engine {
             .as_deref()
             .map(str::trim)
             .filter(|k| !k.is_empty());
-        let mut e = self.current_endpoints();
-        let mut profile = e.profile(&name).cloned().unwrap_or(Profile {
+        check_name(&name)?;
+        if !valid_base_url(&setup.base_url) {
+            return Err(invalid("base_url"));
+        }
+        let mut edit = self.edit_endpoints()?;
+        let old = edit.next.profile(&name);
+        let mut profile = old.cloned().unwrap_or(Profile {
             name: name.clone(),
             base_url: String::new(),
             wire_api: setup.wire_api,
@@ -91,7 +267,9 @@ impl Engine {
                 });
             }
         }
-        Self::check(&profile)?;
+        check(&profile)?;
+        edit.check_account(old, &profile)?;
+        let e = &mut edit.next;
         let role = |m: &String| Role {
             profile: name.clone(),
             model: m.clone(),
@@ -117,37 +295,37 @@ impl Engine {
                 })
             }
         }
-        // The key first: when the keychain refuses, nothing else has changed.
-        if let Some(key) = key {
-            self.ports.keys.set(&name, key)?;
-        }
-        self.save_endpoints(e)
+        edit.commit(|keys| match key {
+            Some(key) => keys.set(&name, key),
+            None => Ok(()),
+        })
     }
 
     pub(crate) fn add_profile_impl(&self, profile: Profile) -> ApiResult<()> {
-        Self::check(&profile)?;
-        let mut e = self.current_endpoints();
-        if e.profile(&profile.name).is_some() {
-            return Err(invalid("name"));
-        }
-        e.profiles.push(profile);
-        self.save_endpoints(e)
+        check(&profile)?;
+        let mut edit = self.edit_endpoints()?;
+        edit.check_account(None, &profile)?;
+        edit.next.profiles.push(profile);
+        edit.commit(|_| Ok(()))
     }
 
     pub(crate) fn update_profile_impl(&self, name: &str, profile: Profile) -> ApiResult<()> {
-        Self::check(&profile)?;
-        let mut e = self.current_endpoints();
-        let at = e
+        check_name(name)?;
+        check(&profile)?;
+        let mut edit = self.edit_endpoints()?;
+        let at = edit
+            .next
             .profiles
             .iter()
             .position(|p| p.name == name)
             .ok_or(ApiError::NotFound)?;
-        let renamed = profile.name != name;
-        if renamed && e.profile(&profile.name).is_some() {
-            return Err(invalid("name"));
-        }
+        let old = &edit.next.profiles[at];
+        edit.check_account(Some(old), &profile)?;
+        let same_server = same_origin(&old.base_url, &profile.base_url);
+        let target = profile.name.clone();
+        let renamed = target != name;
         if renamed {
-            for role in e.roles.iter_mut().flat_map(|r| {
+            for role in edit.next.roles.iter_mut().flat_map(|r| {
                 [
                     Some(&mut r.chat),
                     r.host.as_mut(),
@@ -158,56 +336,48 @@ impl Engine {
                 .flatten()
             }) {
                 if role.profile == name {
-                    role.profile = profile.name.clone();
+                    role.profile.clone_from(&target);
                 }
             }
-            self.ports.keys.rename(name, &profile.name)?;
         }
-        e.profiles[at] = profile;
-        self.save_endpoints(e)
+        edit.next.profiles[at] = profile;
+        edit.commit(|keys| {
+            if !renamed {
+                return Ok(());
+            }
+            if !same_server {
+                return keys.delete(name);
+            }
+            keys.rename(name, &target)
+        })
     }
 
     pub(crate) fn remove_profile_impl(&self, name: &str) -> ApiResult<()> {
-        let mut e = self.current_endpoints();
-        if e.profile(name).is_none() {
+        check_name(name)?;
+        let mut edit = self.edit_endpoints()?;
+        if edit.next.profile(name).is_none() {
             return Err(ApiError::NotFound);
         }
-        let used = e.roles.iter().any(|r| {
-            [
-                Some(&r.chat),
-                r.host.as_ref(),
-                r.tts.as_ref(),
-                r.persona.as_ref(),
-            ]
-            .into_iter()
-            .flatten()
-            .any(|role| role.profile == name)
-        });
-        if used {
-            return Err(invalid("profile"));
-        }
-        e.profiles.retain(|p| p.name != name);
-        self.save_endpoints(e)?;
-        self.ports.keys.delete(name)
+        // Validation rejects removal of a profile still referenced by any role.
+        edit.next.profiles.retain(|p| p.name != name);
+        edit.commit(|keys| keys.delete(name))
     }
 
     /// The terminal wizard can list models before saving the profile or its key.
     pub async fn models_for_setup(&self, profile: &Profile, key: &str) -> ApiResult<Vec<String>> {
-        Self::check(profile)?;
+        check(profile)?;
         self.ports.llm.models_for_setup(profile, key.trim()).await
     }
 
     pub(crate) async fn fetch_models_impl(&self, name: &str) -> ApiResult<Vec<String>> {
-        let profile = self
-            .current_endpoints()
-            .profile(name)
-            .cloned()
-            .ok_or(ApiError::NotFound)?;
+        let (_access, profile) = self.saved_profile(name)?;
         self.ports.llm.models(&profile).await
     }
 
     pub(crate) fn set_key_impl(&self, profile: &str, key: &str) -> ApiResult<()> {
-        if self.current_endpoints().profile(profile).is_none() {
+        check_name(profile)?;
+        let edit = self.edit_endpoints()?;
+        if edit.next.profile(profile).is_none() {
             return Err(ApiError::NotFound);
         }
         let key = key.trim();
@@ -218,7 +388,8 @@ impl Engine {
     }
 
     pub(crate) fn set_role_impl(&self, kind: RoleKind, role: Option<Role>) -> ApiResult<()> {
-        let mut e = self.current_endpoints();
+        let mut edit = self.edit_endpoints()?;
+        let e = &mut edit.next;
         if let Some(r) = &role
             && e.profile(&r.profile).is_none()
         {
@@ -249,6 +420,6 @@ impl Engine {
                 None => return Err(invalid("chat")),
             },
         }
-        self.save_endpoints(e)
+        edit.commit(|_| Ok(()))
     }
 }

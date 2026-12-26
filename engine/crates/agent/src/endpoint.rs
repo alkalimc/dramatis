@@ -91,7 +91,7 @@ mod tests {
         assert_eq!(r.prices().unwrap().cached_input, 0.1);
         assert_eq!(r.cache_write_ratio(), Some(1.5));
         let unlisted = Endpoints::from_toml(
-            "[[profile]]\nname='p'\nbase_url='x'\nwire_api='chat'\n[roles]\nchat={profile='p', model='typed'}\n",
+            "[[profile]]\nname='p'\nbase_url='http://localhost'\nwire_api='chat'\n[roles]\nchat={profile='p', model='typed'}\n",
         )
         .unwrap();
         let r = ChatRole::resolve(&unlisted).unwrap();
@@ -102,7 +102,7 @@ mod tests {
             Err(Error::NoEndpoint)
         ));
         let with_host = Endpoints::from_toml(
-            "[[profile]]\nname='p'\nbase_url='x'\nwire_api='chat'\n[roles]\n\
+            "[[profile]]\nname='p'\nbase_url='http://localhost'\nwire_api='chat'\n[roles]\n\
              chat={profile='p', model='c'}\nhost={profile='p', model='h', reasoning='low'}\n",
         )
         .unwrap();

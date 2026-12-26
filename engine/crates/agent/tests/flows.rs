@@ -2104,7 +2104,9 @@ async fn a_log_continues_across_a_change_of_wire_api() {
     e.agent.send(ch, "jasmine tea", None).await.unwrap();
     // The user points the chat role at another protocol: the log goes on, only the
     // next call misses the cache, and the call after it extends that one again.
-    e.agent.set_endpoints(endpoints(WireApi::Chat, true, None));
+    e.agent
+        .set_endpoints(endpoints(WireApi::Chat, true, None))
+        .unwrap();
     e.agent.send(ch, "more", None).await.unwrap();
     e.agent.send(ch, "and more", None).await.unwrap();
     assert_eq!(segments(&e.agent, ch).len(), 1);

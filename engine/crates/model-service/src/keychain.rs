@@ -104,6 +104,36 @@ impl<S: Store> Cached<S> {
         })
     }
 
+    /// Lock both accounts in a fixed order. The destination must be unused,
+    /// so a failed source deletion can safely roll the new entry back.
+    fn rename(&self, from: &str, to: &str) -> Result<()> {
+        if from == to {
+            return Ok(());
+        }
+        let move_key = |src: &mut Option<Secret>, dst: &mut Option<Secret>| {
+            if dst.is_some() || self.store.exists(to)? {
+                return Err(Error::Keychain("destination account is occupied".into()));
+            }
+            if src.is_none() {
+                *src = self.store.read(from)?;
+            }
+            if let Some(key) = src.as_ref() {
+                self.store.write(to, key.expose())?;
+                if let Err(error) = self.store.remove(from) {
+                    self.store.remove(to)?;
+                    return Err(error);
+                }
+                *dst = src.take();
+            }
+            Ok(())
+        };
+        if from < to {
+            self.with_slot(from, |src| self.with_slot(to, |dst| move_key(src, dst)))
+        } else {
+            self.with_slot(to, |dst| self.with_slot(from, |src| move_key(src, dst)))
+        }
+    }
+
     fn delete(&self, profile: &str) -> Result<()> {
         self.with_slot(profile, |key| {
             *key = None;
@@ -247,6 +277,10 @@ pub fn set(profile: &str, key: &str) -> Result<()> {
     system().set(profile, key)
 }
 
+pub fn rename(from: &str, to: &str) -> Result<()> {
+    system().rename(from, to)
+}
+
 pub fn delete(profile: &str) -> Result<()> {
     system().delete(profile)
 }
@@ -261,6 +295,7 @@ mod tests {
         items: Mutex<HashMap<String, String>>,
         reads: Arc<AtomicUsize>,
         probes: Arc<AtomicUsize>,
+        locked: Option<String>,
     }
 
     impl Store for Fake {
@@ -277,6 +312,9 @@ mod tests {
             Ok(())
         }
         fn remove(&self, p: &str) -> Result<()> {
+            if self.locked.as_deref() == Some(p) {
+                return Err(Error::Keychain("locked".into()));
+            }
             self.items.lock().unwrap().remove(p);
             Ok(())
         }
@@ -289,6 +327,24 @@ mod tests {
         }
         let (reads, probes) = (fake.reads.clone(), fake.probes.clone());
         (Cached::new(fake), reads, probes)
+    }
+
+    #[test]
+    fn renaming_never_overwrites_another_account_or_leaves_a_copy_on_failure() {
+        let (mut c, _, _) = cache(&[("a", "ka"), ("b", "kb")]);
+        assert!(c.rename("a", "b").is_err());
+        assert_eq!(c.get("b").unwrap().unwrap().expose(), "kb");
+        c.store.locked = Some("a".into());
+        assert!(c.rename("a", "c").is_err());
+        assert!(!c.has("c").unwrap());
+        assert_eq!(c.get("a").unwrap().unwrap().expose(), "ka");
+        c.store.locked = None;
+        c.rename("a", "c").unwrap();
+        assert!(!c.has("a").unwrap());
+        assert_eq!(c.get("c").unwrap().unwrap().expose(), "ka");
+        c.rename("c", "a").unwrap();
+        assert!(!c.has("c").unwrap());
+        assert_eq!(c.get("a").unwrap().unwrap().expose(), "ka");
     }
 
     #[test]

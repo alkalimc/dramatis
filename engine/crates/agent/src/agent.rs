@@ -133,6 +133,10 @@ pub struct Agent {
 
 impl Agent {
     pub fn new(parts: Parts) -> Result<Self> {
+        parts
+            .endpoints
+            .validate()
+            .map_err(|e| Error::Invalid(e.to_string()))?;
         // The library and chat hold separate connections. Both can use the
         // same immutable retrieval cache, including after a save switch.
         parts.index.warm_in_background();
@@ -299,8 +303,12 @@ impl Agent {
     }
 
     /// The endpoints the next call uses; switching takes effect at the next call.
-    pub fn set_endpoints(&self, endpoints: Endpoints) {
+    pub fn set_endpoints(&self, endpoints: Endpoints) -> Result<()> {
+        endpoints
+            .validate()
+            .map_err(|e| Error::Invalid(e.to_string()))?;
         *self.endpoints.lock().unwrap_or_else(|e| e.into_inner()) = endpoints;
+        Ok(())
     }
 
     pub fn endpoints(&self) -> Endpoints {

@@ -192,33 +192,94 @@ pub struct Role {
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    // Keep diagnostics, but never keep the source line (it could contain a key).
     #[error("endpoints file: {0}")]
-    Parse(#[from] toml::de::Error),
+    Parse(String),
     #[error("endpoints file: {0}")]
     Write(#[from] toml::ser::Error),
+    #[error("invalid or reserved profile name")]
+    InvalidProfileName,
+    #[error("invalid model API address")]
+    InvalidAddress,
+    #[error("a model is defined twice in one profile")]
+    DuplicateModel,
     #[error("profile `{0}` is defined twice")]
     DuplicateProfile(String),
     #[error("role `{role}` names profile `{profile}`, which is not defined")]
     UnknownProfile { role: &'static str, profile: String },
 }
 
+/// Profile names double as account names on case-insensitive credential stores.
+pub fn valid_profile_name(name: &str) -> bool {
+    !name.trim().is_empty()
+        && !name.trim().eq_ignore_ascii_case(crate::port::PROXY_ACCOUNT)
+        && !name.chars().any(char::is_control)
+}
+
+fn address(text: &str) -> Option<url::Url> {
+    let text = text.trim();
+    // Do not let the URL parser repair a missing authority or an embedded credential.
+    let (_, rest) = text.split_once("://")?;
+    let authority = rest.split(['/', '?', '#']).next()?;
+    if authority.is_empty()
+        || authority.contains(['@', '%'])
+        || authority.ends_with(':')
+        || text.contains('\\')
+        || text.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return None;
+    }
+    let url = url::Url::parse(text).ok()?;
+    (matches!(url.scheme(), "https" | "http") && url.has_host() && url.port() != Some(0))
+        .then_some(url)
+}
+
+pub fn valid_base_url(text: &str) -> bool {
+    address(text).is_some()
+}
+
+/// A credential may follow a gateway path change, but never a change of server.
+pub fn same_origin(first: &str, second: &str) -> bool {
+    address(first)
+        .zip(address(second))
+        .is_some_and(|(a, b)| a.origin() == b.origin())
+}
+
+impl Profile {
+    pub fn validate(&self) -> Result<(), Error> {
+        if !valid_profile_name(&self.name) {
+            return Err(Error::InvalidProfileName);
+        }
+        if !valid_base_url(&self.base_url) {
+            return Err(Error::InvalidAddress);
+        }
+        let mut ids = BTreeSet::new();
+        if !self.models.iter().all(|m| ids.insert(&m.id)) {
+            return Err(Error::DuplicateModel);
+        }
+        Ok(())
+    }
+}
+
 impl Endpoints {
     /// Parse and check references. Model ids a role names need not be listed on the
     /// profile: a model name may be typed by hand when `/models` is unreachable.
     pub fn from_toml(text: &str) -> Result<Self, Error> {
-        let parsed: Self = toml::from_str(text)?;
+        let parsed: Self = toml::from_str(text).map_err(|e| Error::Parse(e.message().into()))?;
         parsed.validate()?;
         Ok(parsed)
     }
 
     pub fn to_toml(&self) -> Result<String, Error> {
+        self.validate()?;
         Ok(toml::to_string(self)?)
     }
 
     pub fn validate(&self) -> Result<(), Error> {
         let mut seen = BTreeSet::new();
         for p in &self.profiles {
-            if !seen.insert(p.name.as_str()) {
+            p.validate()?;
+            if !seen.insert(p.name.to_ascii_lowercase()) {
                 return Err(Error::DuplicateProfile(p.name.clone()));
             }
         }
@@ -231,7 +292,7 @@ impl Endpoints {
             ];
             for (role, r) in named {
                 if let Some(r) = r
-                    && !seen.contains(r.profile.as_str())
+                    && self.profile(&r.profile).is_none()
                 {
                     return Err(Error::UnknownProfile {
                         role,
@@ -276,23 +337,7 @@ mod tests {
     use super::*;
 
     /// Same keys, tables and value kinds as the maintainer's file; neutral names.
-    const MAINTAINER_SHAPE: &str = r#"
-# comment lines are allowed
-[[profile]]
-name = "primary"
-base_url = "https://llm.example.invalid/v1"
-wire_api = "responses"
-
-[[profile.model]]
-id = "model-a"
-forced_tool = true
-cache_breakpoints = 0              # automatic prefix caching
-
-[roles]
-chat = { profile = "primary", model = "model-a" }
-host = { profile = "primary", model = "model-b" }
-persona = { profile = "primary", model = "model-a", reasoning = "high" }
-"#;
+    const MAINTAINER_SHAPE: &str = include_str!("../tests/endpoints.toml");
 
     #[test]
     fn parses_the_maintainer_shape() {
@@ -306,6 +351,8 @@ persona = { profile = "primary", model = "model-a", reasoning = "high" }
                 id: "model-a".into(),
                 forced_tool: Some(true),
                 cache_breakpoints: Some(0),
+                vision: Some(true),
+                max_image_bytes: Some(90_000),
                 ..Model::default()
             }]
         );
@@ -318,6 +365,56 @@ persona = { profile = "primary", model = "model-a", reasoning = "high" }
         );
         assert!(roles.tts.is_none());
         assert_eq!(roles.host.as_ref().unwrap().model, "model-b");
+    }
+
+    #[test]
+    fn rejects_invalid_profiles_on_read_and_write() {
+        let mut file = Endpoints::from_toml(MAINTAINER_SHAPE).unwrap();
+        for name in ["(proxy)", " (PrOxY) ", " ", "name\u{7f}"] {
+            file.profiles[0].name = name.into();
+            assert!(matches!(file.to_toml(), Err(Error::InvalidProfileName)));
+            assert!(Endpoints::from_toml(&MAINTAINER_SHAPE.replace("primary", name)).is_err());
+        }
+        for url in [
+            "http://",
+            "http:///v1",
+            "https://a:70000",
+            "ssh://host",
+            "http://user@host",
+            "https://a:0",
+            "https://a:",
+            "https://%61",
+            "https://a\\b",
+            "https://a b",
+        ] {
+            assert!(!valid_base_url(url), "{url}");
+        }
+        assert!(same_origin(
+            "https://EXAMPLE.com/p?a=1",
+            "https://example.com:443/v1"
+        ));
+        assert!(same_origin("http://[::1]/p", "http://[::1]:80"));
+        assert!(!same_origin("https://a", "http://a"));
+        assert!(!same_origin("https://a", "https://a:8080"));
+        assert!(!same_origin("", ""));
+        for line in [
+            "vision = 1",
+            "vison = true",
+            "max_image_bytes = -1",
+            "max_image_bytes = 4294967296",
+            "max_image_bytes = true",
+            "cache_breakpoints = 256",
+            "api_key = 'private-fixture'",
+            "[[profile.model]]\nid = 'model-a'",
+        ] {
+            let text = MAINTAINER_SHAPE
+                .replace("max_image_bytes = 90000", "")
+                .replace("cache_breakpoints = 0", "")
+                .replace("vision = true", line);
+            let err = Endpoints::from_toml(&text).unwrap_err();
+            assert!(!err.to_string().contains("private-fixture"));
+            assert!(!format!("{err:?}").contains("private-fixture"));
+        }
     }
 
     #[test]
@@ -352,13 +449,13 @@ persona = { profile = "second", model = "model-b", reasoning = "high" }
     #[test]
     fn billing_defaults_to_tokens() {
         let e = Endpoints::from_toml(
-            "[[profile]]\nname='a'\nbase_url='x'\nwire_api='chat'\n\
+            "[[profile]]\nname='a'\nbase_url='http://localhost'\nwire_api='chat'\n\
              [[profile.model]]\nid='t'\n[[profile.model]]\nid='r'\nbilling='request'\n",
         )
         .unwrap();
         let m = &e.profiles[0].models;
         assert!(!m[0].per_request() && m[1].per_request());
-        assert!(Endpoints::from_toml("[[profile]]\nname='a'\nbase_url='x'\nwire_api='chat'\n[[profile.model]]\nid='t'\nbilling='free'\n").is_err());
+        assert!(Endpoints::from_toml("[[profile]]\nname='a'\nbase_url='http://localhost'\nwire_api='chat'\n[[profile.model]]\nid='t'\nbilling='free'\n").is_err());
     }
 
     #[test]
@@ -436,9 +533,13 @@ persona = { profile = "second", model = "model-b", reasoning = "high" }
 
     #[test]
     fn rejects_bad_references_and_unknown_keys() {
-        let dup = "[[profile]]\nname='a'\nbase_url='x'\nwire_api='chat'\n".repeat(2);
+        let dup = "[[profile]]\nname='a'\nbase_url='http://localhost'\nwire_api='chat'\n".repeat(2);
         assert!(matches!(
             Endpoints::from_toml(&dup),
+            Err(Error::DuplicateProfile(_))
+        ));
+        assert!(matches!(
+            Endpoints::from_toml(&dup.replacen("name='a'", "name='A'", 1)),
             Err(Error::DuplicateProfile(_))
         ));
         let dangling = "[roles]\nchat = { profile = 'nope', model = 'm' }\n";
@@ -446,7 +547,7 @@ persona = { profile = "second", model = "model-b", reasoning = "high" }
             Endpoints::from_toml(dangling),
             Err(Error::UnknownProfile { role: "chat", .. })
         ));
-        let dangling_host = "[[profile]]\nname='a'\nbase_url='x'\nwire_api='chat'\n\
+        let dangling_host = "[[profile]]\nname='a'\nbase_url='http://localhost'\nwire_api='chat'\n\
                              [roles]\nchat = { profile = 'a', model = 'm' }\n\
                              host = { profile = 'nope', model = 'm' }\n";
         assert!(matches!(
@@ -454,9 +555,10 @@ persona = { profile = "second", model = "model-b", reasoning = "high" }
             Err(Error::UnknownProfile { role: "host", .. })
         ));
         // A key in the file must never be silently accepted and ignored.
-        let secret = "[[profile]]\nname='a'\nbase_url='x'\nwire_api='chat'\napi_key='k'\n";
+        let secret =
+            "[[profile]]\nname='a'\nbase_url='http://localhost'\nwire_api='chat'\napi_key='k'\n";
         assert!(matches!(Endpoints::from_toml(secret), Err(Error::Parse(_))));
-        let wire = "[[profile]]\nname='a'\nbase_url='x'\nwire_api='grpc'\n";
+        let wire = "[[profile]]\nname='a'\nbase_url='http://localhost'\nwire_api='grpc'\n";
         assert!(Endpoints::from_toml(wire).is_err());
     }
 

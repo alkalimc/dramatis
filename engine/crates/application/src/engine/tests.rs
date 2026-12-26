@@ -7,6 +7,8 @@ use crate::clock::FixedClock;
 use api::endpoints::WireApi;
 use api::port::Recorder;
 
+mod endpoint_edits;
+
 static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 fn temp_home() -> Home {
@@ -141,6 +143,8 @@ fn fixture() -> TempFolio {
 #[derive(Default)]
 struct Spy {
     calls: Mutex<Vec<String>>,
+    endpoints: Mutex<Endpoints>,
+    reject_endpoints: AtomicBool,
     /// Pretend a reply is being written.
     busy: std::sync::atomic::AtomicBool,
 }
@@ -249,7 +253,13 @@ impl AgentPort for Spy {
         self.calls.lock().unwrap().push("rename".into());
         Ok(())
     }
-    fn set_endpoints(&self, _: &Endpoints) {}
+    fn set_endpoints(&self, next: &Endpoints) -> ApiResult<()> {
+        if self.reject_endpoints.load(Ordering::Relaxed) {
+            return Err(ApiError::Busy);
+        }
+        self.endpoints.lock().unwrap().clone_from(next);
+        Ok(())
+    }
     fn idle(&self) -> bool {
         !self.busy.load(Ordering::Relaxed)
     }

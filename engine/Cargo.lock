@@ -173,6 +173,7 @@ dependencies = [
  "specta",
  "thiserror 2.0.24",
  "toml",
+ "url",
 ]
 
 [[package]]

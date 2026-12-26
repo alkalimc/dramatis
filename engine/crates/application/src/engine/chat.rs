@@ -483,6 +483,7 @@ impl Engine {
 
     /// One message's speech, from the cache when it was synthesised before.
     pub(crate) async fn tts_play_impl(&self, id: &MessageId) -> ApiResult<MediaFile> {
+        let _access = self.endpoint_reader()?;
         let (profile, model) = self.tts_role()?.ok_or(ApiError::Invalid {
             field: "tts".into(),
         })?;
@@ -525,6 +526,7 @@ impl Engine {
     }
 
     pub(crate) async fn tts_voices_impl(&self) -> ApiResult<Vec<String>> {
+        let _access = self.endpoint_reader()?;
         match self.tts_role()? {
             Some((profile, model)) => self.ports.llm.voices(&profile, &model).await,
             None => Ok(Vec::new()),

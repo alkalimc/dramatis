@@ -229,3 +229,28 @@ async fn broken_pagination_never_returns_a_partial_list_or_loops() {
         assert_eq!(transport.sent().len(), 2);
     }
 }
+
+#[tokio::test]
+async fn invalid_profiles_never_reach_the_keychain_or_transport() {
+    struct Unreadable;
+    impl model::Keys for Unreadable {
+        fn get(&self, _: &str) -> llm::Result<Option<Secret>> {
+            panic!("invalid profile reached the credential reader")
+        }
+    }
+    let (client, transport) = client(&[]);
+    let client = client.with_keys(Arc::new(Unreadable));
+    for (name, url) in [
+        ("(proxy)", "https://example.invalid"),
+        (" (ProXY) ", "https://example.invalid"),
+        ("", "https://example.invalid"),
+        ("test", "http://"),
+        ("test", "https://user@host"),
+    ] {
+        let mut p = profile(WireApi::Chat, url);
+        p.name = name.into();
+        assert!(matches!(client.bind(&p, "typed"), Err(Error::Invalid(_))));
+        assert!(matches!(client.models(&p).await, Err(Error::Invalid(_))));
+    }
+    assert!(transport.sent().is_empty());
+}

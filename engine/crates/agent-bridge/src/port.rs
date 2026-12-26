@@ -173,12 +173,16 @@ impl AgentPort for Port {
         Ok(agent.group_changed(ch, what).await?)
     }
 
-    fn set_endpoints(&self, endpoints: &Endpoints) {
+    fn set_endpoints(&self, endpoints: &Endpoints) -> ApiResult<()> {
+        endpoints.validate().map_err(|_| api::ApiError::Invalid {
+            field: "profile".into(),
+        })?;
         let mut state = self.0.state();
-        state.endpoints.clone_from(endpoints);
         if let Some(agent) = &state.agent {
-            agent.set_endpoints(endpoints.clone());
+            agent.set_endpoints(endpoints.clone())?;
         }
+        state.endpoints.clone_from(endpoints);
+        Ok(())
     }
 
     fn idle(&self) -> bool {

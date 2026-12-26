@@ -85,9 +85,16 @@ impl Client {
         Self { keys, ..self }
     }
 
+    fn key(&self, profile: &Profile) -> Result<Option<Secret>> {
+        profile
+            .validate()
+            .map_err(|e| Error::Invalid(e.to_string()))?;
+        self.keys.get(&profile.name)
+    }
+
     /// Listing is a profile operation and requires no selected model.
     pub async fn models(&self, profile: &Profile) -> Result<Vec<String>> {
-        let key = self.keys.get(&profile.name)?;
+        let key = self.key(profile)?;
         self.llm
             .models(&endpoint(profile, &Model::default(), key))
             .await
@@ -95,7 +102,7 @@ impl Client {
 
     pub fn bind(&self, profile: &Profile, id: &str) -> Result<Target> {
         let model = resolve(profile, id);
-        let key = self.keys.get(&profile.name)?;
+        let key = self.key(profile)?;
         Ok(Target {
             llm: self.llm.clone(),
             endpoint: endpoint(profile, &model, key),

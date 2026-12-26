@@ -66,7 +66,7 @@ impl State {
             return Err(ApiError::Busy);
         }
         // The profile may have changed while the index was loading.
-        agent.set_endpoints(self.endpoints.clone());
+        agent.set_endpoints(self.endpoints.clone())?;
         let agent = Arc::new(agent);
         self.agent = Some(agent.clone());
         Ok(agent)
@@ -337,7 +337,26 @@ mod tests {
         assert!(matches!(bridge.agent().await, Err(ApiError::Busy)));
         assert_eq!(port.presence(false).await, Err(ApiError::Busy));
         assert!(bridge.tasks.empty());
+        // A reserved credential cannot replace a valid selection, even during a
+        // paused editor transaction or through the direct Agent entry point.
+        let good = Endpoints::from_toml(
+            "profile = [{ name='chat', base_url='http://localhost', wire_api='responses' }]",
+        )
+        .unwrap();
+        port.set_endpoints(&good).unwrap();
+        let mut bad = good.clone();
+        bad.profiles[0].name = api::port::PROXY_ACCOUNT.into();
+        assert!(matches!(
+            port.set_endpoints(&bad),
+            Err(ApiError::Invalid { .. })
+        ));
+        assert_eq!(bridge.state().endpoints, good);
         drop(pause);
+        {
+            let agent = bridge.agent().await.unwrap();
+            assert!(agent.set_endpoints(bad).is_err());
+            assert_eq!(agent.endpoints(), good);
+        }
         assert!(port.idle());
         assert!(bridge.agent().await.is_ok());
         port.switch_world(&save, None);

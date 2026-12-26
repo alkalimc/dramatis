@@ -33,7 +33,7 @@ impl model::Keys for Keys {
     fn get(&self, profile: &str) -> llm::Result<Option<llm::Secret>> {
         // Credentials for the network proxy never belong in model requests,
         // even if a hand-edited configuration bypassed profile validation.
-        if profile == PROXY_ACCOUNT {
+        if !api::endpoints::valid_profile_name(profile) {
             return Err(llm::Error::Invalid("reserved profile name".into()));
         }
         keychain::get(profile)
@@ -54,8 +54,8 @@ impl KeyStore for Keys {
         keychain::set(profile, key).map_err(failed)
     }
 
-    fn has(&self, profile: &str) -> bool {
-        keychain::has(profile).unwrap_or(false)
+    fn exists(&self, profile: &str) -> ApiResult<bool> {
+        keychain::has(profile).map_err(failed)
     }
 
     fn delete(&self, profile: &str) -> ApiResult<()> {
@@ -63,16 +63,12 @@ impl KeyStore for Keys {
     }
 
     fn rename(&self, from: &str, to: &str) -> ApiResult<()> {
-        if from == to {
-            return Ok(());
+        if !api::endpoints::valid_profile_name(from) || !api::endpoints::valid_profile_name(to) {
+            return Err(ApiError::Invalid {
+                field: "name".into(),
+            });
         }
-        match keychain::get(from).map_err(failed)? {
-            Some(key) => {
-                self.set(to, key.expose())?;
-                self.delete(from)
-            }
-            None => Ok(()),
-        }
+        keychain::rename(from, to).map_err(failed)
     }
 }
 

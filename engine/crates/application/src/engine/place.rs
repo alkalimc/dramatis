@@ -157,11 +157,7 @@ impl Engine {
         name: &str,
         model: &str,
     ) -> ApiResult<EndpointTest> {
-        let profile = self
-            .current_endpoints()
-            .profile(name)
-            .cloned()
-            .ok_or(ApiError::NotFound)?;
+        let (_access, profile) = self.saved_profile(name)?;
         let model = model.trim();
         if model.is_empty() || model.chars().any(char::is_whitespace) {
             return Err(invalid("model"));
