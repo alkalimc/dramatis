@@ -52,8 +52,11 @@ impl Engine {
                 .map(|c| CorpusCredits {
                     by: clean(&c.by),
                     url: link(&c.url),
-                    project: link(&c.project)
-                        .filter(|p| p.trim_end_matches('/') != update::REPOSITORY),
+                    // Older archives credit this same repository under its previous URL.
+                    project: link(&c.project).filter(|p| {
+                        let url = p.trim_end_matches('/');
+                        url != update::REPOSITORY && url != "https://github.com/alkalimc/dramatis"
+                    }),
                     licence: clean(&c.licence),
                 })
                 .filter(|c| c.by.is_some() || c.licence.is_some()),

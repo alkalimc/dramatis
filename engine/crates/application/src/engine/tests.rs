@@ -3640,11 +3640,15 @@ async fn the_corpus_credit_comes_from_its_manifest_and_only_links_https() {
     assert_eq!(c.project.as_deref(), Some("https://example.org/corpus"));
     assert_eq!(c.licence.as_deref(), Some("CC BY-NC-SA 4.0"));
     // The app's own repository is not repeated as the corpus's project.
-    let (e, _f) = open(Some(
-        r#"{"by":"someone","project":"https://github.com/alkalimc/sermo-chat/"}"#,
-    ));
-    let c = e.app_info().await.unwrap().corpus_credits.unwrap();
-    assert_eq!(c.project, None);
+    for url in [
+        "https://github.com/alkalimc/sermo-chat/",
+        "https://github.com/alkalimc/dramatis",
+    ] {
+        let (e, _f) = open(Some(&format!(r#"{{"by":"someone","project":"{url}"}}"#)));
+        let c = e.app_info().await.unwrap().corpus_credits.unwrap();
+        assert_eq!(c.by.as_deref(), Some("someone"));
+        assert_eq!(c.project, None);
+    }
     // A link that is not https is dropped, the rest stays.
     let (e, _f) = open(Some(r#"{"by":"someone","url":"http://example.org"}"#));
     let c = e.app_info().await.unwrap().corpus_credits.unwrap();
