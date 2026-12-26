@@ -21,6 +21,12 @@ pub enum Hook {
     ToolResult,
     /// A message was posted, by the user or by anyone answering. Observe only.
     Message,
+    /// Visible text only, before the definitive message.
+    MessageDelta,
+    /// Speaker activity, including completion and cancellation.
+    Turn,
+    /// Invalidate a removed message or a rewound suffix.
+    History,
 }
 
 impl Hook {
@@ -29,6 +35,9 @@ impl Hook {
             Hook::Prompt => "prompt",
             Hook::ToolResult => "tool_result",
             Hook::Message => "message",
+            Hook::MessageDelta => "message_delta",
+            Hook::Turn => "turn",
+            Hook::History => "history",
         }
     }
 }
@@ -83,6 +92,21 @@ pub enum ToolError {
     Unavailable,
 }
 
+/// A snapshot of the speaking turn, independent of the process and world locks.
+/// Projection runs on a worker, once per recipient. Only its chosen namespace
+/// and the current speaker's record may be included.
+pub trait Context: Send + Sync {
+    fn pack(&self) -> &str;
+    fn fields(&self, extension: Option<&str>) -> Value;
+}
+
+/// The queue owns its input until all recipients have been served.
+pub struct Notification {
+    pub hook: Hook,
+    pub params: Value,
+    pub context: std::sync::Arc<dyn Context>,
+}
+
 /// A host used by a conversation. Requests may block and run on a worker.
 /// Tool discovery must never launch a process and message delivery must be queued.
 pub trait Hooks: Send + Sync {
@@ -91,18 +115,25 @@ pub trait Hooks: Send + Sync {
         true
     }
 
-    fn tools(&self, session: Audience) -> Vec<ToolDecl>;
-    fn prompt_lines(&self, params: &Value) -> Vec<String>;
-    fn tool_result(&self, tool: &str, arguments: &str, output: String, context: &Value) -> String;
+    fn tools(&self, session: Audience, pack: &str) -> Vec<ToolDecl>;
+    fn prompt_lines(&self, text: &str, context: &dyn Context) -> Vec<String>;
+    fn tool_result(
+        &self,
+        tool: &str,
+        arguments: &str,
+        output: String,
+        context: &dyn Context,
+    ) -> String;
     /// Check the session's audience again at dispatch, even for a previously listed tool.
     fn call_tool(
         &self,
         session: Audience,
         name: &str,
         arguments: &str,
-        context: &Value,
+        context: &dyn Context,
     ) -> Result<String, ToolError>;
-    fn message(&self, event: Value);
+
+    fn notify(&self, event: Notification);
 }
 
 #[cfg(test)]

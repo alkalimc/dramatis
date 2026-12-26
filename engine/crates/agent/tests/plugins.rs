@@ -51,15 +51,7 @@ fn with_example(
     let host = Arc::new(plugin::Host::new(plugins.clone(), None, "test"));
     host.set_enabled("dice", true).unwrap();
     let e = env(WireApi::Chat);
-    let agent = Arc::try_unwrap(e.agent)
-        .ok()
-        .expect("one owner")
-        .with_plugins(host.clone());
-    let e = Env {
-        agent: Arc::new(agent),
-        ..e
-    };
-    (e, host, dir)
+    (attach(e, host.clone()), host, dir)
 }
 
 fn tools_of(body: &serde_json::Value) -> Vec<String> {
@@ -78,28 +70,32 @@ async fn hooks_reach_the_request_and_leave_the_prefix_alone() {
     let Some(py) = python() else {
         return eprintln!("skipped: no python");
     };
-    let (e, host, _dir) = with_example(py, |_, _| {});
+    let (e, _host, _dir) = with_example(py, |_, _| {});
     let ch = e.agent.open_direct(&p("ann")).unwrap();
     e.fake.push([
         call("dice__roll", json!({"sides": 6, "count": 2})),
         say("Rolled."),
-        say("Again."),
     ]);
     e.agent
         .send(ch, "roll for me, mail me at a@b.org", None)
         .await
         .unwrap();
-    // The message hook is asynchronous: wait until the plugin has counted the messages.
-    for _ in 0..100 {
-        if !host.prompt_lines(&json!({})).is_empty() {
+    // A notification is asynchronous. Poll through the real channel and session.
+    for _ in 0..10 {
+        tokio::time::sleep(Duration::from_millis(25)).await;
+        e.fake.push([say("Again.")]);
+        e.agent.send(ch, "once more", None).await.unwrap();
+        if e.fake
+            .json()
+            .last()
+            .unwrap()
+            .to_string()
+            .contains("Note from the dice plugin")
+        {
             break;
         }
-        tokio::time::sleep(Duration::from_millis(30)).await;
     }
-    e.agent.send(ch, "once more", None).await.unwrap();
-
     let bodies = e.fake.bodies();
-    assert_eq!(bodies.len(), 3);
     assert_prefix_chain(&bodies);
     let json = e.fake.json();
     for v in &json {
@@ -114,7 +110,7 @@ async fn hooks_reach_the_request_and_leave_the_prefix_alone() {
     // The tool ran in the plugin and its result went back to the model.
     assert!(text(1).contains("(total "));
     // The note joins a turn's own entry, after the cached prefix (asserted above).
-    assert!(text(2).contains("Note from the dice plugin"));
+    assert!(text(bodies.len() - 1).contains("Note from the dice plugin"));
     assert_eq!(segments(&e.agent, ch).len(), 1);
 }
 
@@ -164,4 +160,287 @@ async fn turning_a_plugin_off_rolls_the_segment_onto_the_smaller_tool_list() {
     let json = e.fake.json();
     assert!(tools_of(&json[0]).contains(&"dice__roll".to_string()));
     assert!(!tools_of(json.last().unwrap()).contains(&"dice__roll".to_string()));
+}
+
+// A protocol recorder only. Deliberately makes no assumptions about a renderer.
+fn recorder(dir: &Path, py: &str, name: &str, options: &str) {
+    let folder = dir.join(name);
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(
+        folder.join("plugin.toml"),
+        format!(
+            r#"
+name = "{name}"
+command = ["{py}", "record.py"]
+{options}
+"#
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        folder.join("record.py"),
+        r#"
+import sys, json
+for line in sys.stdin:
+    req = json.loads(line)
+    with open("events", "a", encoding="utf-8") as out:
+        print(json.dumps(req), file=out)
+    if "id" in req:
+        result = {"output":"accepted"} if req["method"] == "tool" else {}
+        print(json.dumps({"id":req["id"],"result":result}), flush=True)
+"#,
+    )
+    .unwrap();
+}
+
+async fn recorded(
+    path: &Path,
+    done: impl Fn(&[serde_json::Value]) -> bool,
+) -> Vec<serde_json::Value> {
+    let mut events = Vec::new();
+    for _ in 0..200 {
+        events = std::fs::read_to_string(path)
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|s| serde_json::from_str(s).ok())
+            .collect();
+        if done(&events) {
+            return events;
+        }
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+    panic!("missing notification at {path:?}: {events:?}");
+}
+
+fn attach(e: Env, host: Arc<plugin::Host>) -> Env {
+    let agent = Arc::try_unwrap(e.agent).ok().unwrap().with_plugins(host);
+    Env {
+        agent: Arc::new(agent),
+        ..e
+    }
+}
+
+#[tokio::test]
+async fn tracks_a_tool_before_speech_and_a_group_handoff() {
+    let Some(py) = python() else {
+        return eprintln!("skipped: no python");
+    };
+    let dir = tempdir::Dir::new();
+    let options = r#"
+protocol = 1
+packs = ["fixture"]
+extension = "voice"
+hooks = ["message", "message_delta", "turn", "prompt", "tool_result", "history"]
+[[tools]]
+name = "select"
+description = "Choose a cue."
+audience = "persons"
+[tools.parameters]
+required = ["cue"]
+[tools.parameters.properties.cue]
+type = "string"
+enum = ["hello", "idle"]
+"#;
+    recorder(&dir.0, py, "observer", options);
+    recorder(
+        &dir.0,
+        py,
+        "wrong",
+        &options.replace("fixture", "different"),
+    );
+    recorder(
+        &dir.0,
+        py,
+        "plain",
+        "protocol = 1\nhooks = ['message', 'prompt', 'tool_result']",
+    );
+    let host = Arc::new(plugin::Host::new(dir.0.clone(), None, "test"));
+    for name in ["observer", "wrong", "plain"] {
+        host.set_enabled(name, true).unwrap();
+    }
+    let ext = json!({
+        "voice":{"version":3,"defaults":{"locale":"en"},"persons":{
+            "ann":{"key":"ann-voice"},"bo":{"key":"bo-voice"},"dee":{"key":"private-key"}}},
+        "other":{"version":1,"defaults":{"key":"not-subscribed"},"persons":{}}
+    });
+    let e = attach(
+        env_in(
+            corpus_with_metadata(false, 0, None, Some(&ext.to_string())),
+            world::World::in_memory().unwrap(),
+            endpoints(WireApi::Chat, true, None),
+            retrieve(),
+            |_| {},
+        ),
+        host.clone(),
+    );
+    let ch = e.agent.create_group(&[p("ann"), p("bo")], None).unwrap();
+    e.fake.push([
+        call("observer__select", json!({"cue":"hello"})),
+        call("wrong__select", json!({"cue":"hello"})),
+        say("Welcome here.\n\u{2192} bo"),
+        say("Glad to be here."),
+    ]);
+    let sent = e.agent.send(ch, "ann, hello", None).await.unwrap();
+    let requests = e.fake.json();
+    assert!(tools_of(&requests[0]).contains(&"observer__select".into()));
+    assert!(!tools_of(&requests[0]).contains(&"wrong__select".into()));
+    assert!(requests[1].to_string().contains("accepted"));
+    assert!(!requests[0].to_string().contains("ann-voice"));
+    assert_prefix_chain(&e.fake.bodies());
+    e.agent.rewind(ch, sent).unwrap();
+    let events = recorded(&dir.0.join("observer/events"), |rows| {
+        rows.iter().any(|r| r["method"] == "history")
+    })
+    .await;
+    assert_eq!(events[0]["params"]["protocol"], 1);
+    let params = |method: &str| {
+        events
+            .iter()
+            .filter(|r| r["method"] == method)
+            .map(|r| &r["params"])
+            .collect::<Vec<_>>()
+    };
+    let prompt = params("prompt")[0];
+    let tool = params("tool")[0];
+    assert_eq!(tool["arguments"], json!({"cue":"hello"}));
+    let context = &tool["context"];
+    assert_eq!(
+        context["speaker"],
+        json!({"kind":"person","id":"ann","name":"ann"})
+    );
+    assert_eq!(context["pack"]["name"], "fixture");
+    assert_eq!(
+        context["channel"],
+        json!({"kind":"group","id":ch.0.to_string(),"persons":["ann","bo"]})
+    );
+    assert_eq!(
+        context["extension"],
+        json!({"namespace":"voice","version":3,"defaults":{"locale":"en"},"person":{"key":"ann-voice"}})
+    );
+    assert!(context["turn_id"].is_string());
+    assert_eq!(context["turn_id"], prompt["context"]["turn_id"]);
+    assert_eq!(params("tool_result")[0]["context"], *context);
+    let messages = params("message");
+    assert_eq!(messages.len(), 3);
+    assert!(
+        messages[0]["context"]["turn_id"].is_null()
+            && messages[0]["context"]["extension"]["person"].is_null()
+    );
+    assert_eq!(messages[1]["context"]["turn_id"], context["turn_id"]);
+    assert_eq!(messages[1]["text"], "Welcome here.");
+    assert_eq!(messages[2]["text"], "Glad to be here.");
+    assert_eq!(messages[2]["context"]["speaker"]["id"], "bo");
+    assert_eq!(
+        messages[2]["context"]["extension"]["person"]["key"],
+        "bo-voice"
+    );
+    assert_ne!(messages[2]["context"]["turn_id"], context["turn_id"]);
+    for m in &messages[1..] {
+        let deltas: Vec<_> = params("message_delta")
+            .into_iter()
+            .filter(|d| d["id"] == m["id"])
+            .collect();
+        assert_eq!(deltas[0]["index"], 1);
+        assert!(
+            deltas
+                .iter()
+                .all(|d| d["context"]["turn_id"] == m["context"]["turn_id"]
+                    && d["context"]["speaker"] == m["context"]["speaker"])
+        );
+        let text: String = deltas
+            .iter()
+            .map(|d| d["delta"].as_str().unwrap())
+            .collect();
+        assert_eq!(text.trim(), m["text"]);
+        let notifications: Vec<_> = events
+            .iter()
+            .filter(|r| {
+                r["params"]["context"]["turn_id"] == m["context"]["turn_id"]
+                    && r.get("id").is_none()
+            })
+            .collect();
+        assert_eq!(
+            notifications.first().unwrap()["params"]["state"]["kind"],
+            "thinking"
+        );
+        assert_eq!(
+            notifications.last().unwrap()["params"]["state"]["kind"],
+            "done"
+        );
+    }
+    assert_eq!(params("history")[0]["from"], sent.0.to_string());
+    assert!(events.iter().skip(1).all(|r| {
+        let p = &r["params"];
+        p["context"]["session_id"] == context["session_id"]
+    }));
+    assert!(!dir.0.join("wrong/events").exists());
+    let log = json!(events).to_string();
+    assert!(!log.contains("private-key") && !log.contains("not-subscribed"));
+    let plain = recorded(&dir.0.join("plain/events"), |rows| {
+        rows.iter().filter(|r| r["method"] == "message").count() == 3
+    })
+    .await;
+    assert!(
+        plain
+            .iter()
+            .all(|r| r["params"]["context"]["extension"].is_null())
+    );
+    assert!(!json!(plain).to_string().contains("ann-voice"));
+}
+
+#[tokio::test]
+async fn a_legacy_pack_supports_host_speech_history_and_cancellation() {
+    let Some(py) = python() else {
+        return eprintln!("skipped: no python");
+    };
+    let dir = tempdir::Dir::new();
+    recorder(
+        &dir.0,
+        py,
+        "observer",
+        "protocol = 1\nextension = 'unknown'\nhooks = ['turn','message','history']",
+    );
+    let host = Arc::new(plugin::Host::new(dir.0.clone(), None, "test"));
+    host.set_enabled("observer", true).unwrap();
+    let e = attach(env(WireApi::Chat), host);
+    let ch = e.agent.with_world(|w| world::channel::host(w).unwrap());
+    e.fake.push([say("Here to help."), Reply::Pending]);
+    e.agent.send(ch, "hello", None).await.unwrap();
+    let id = e.agent.history(ch, None, 1).unwrap()[0].id.0.clone();
+    e.agent
+        .delete_message(ch, world::MessageId(id.parse().unwrap()))
+        .unwrap();
+    let other = e.agent.open_direct(&p("ann")).unwrap();
+    let mut run = Box::pin(e.agent.send(other, "wait", None));
+    tokio::select! {
+        _ = &mut run => panic!("expected pending call"),
+        _ = async { while e.fake.left()!=0 {tokio::task::yield_now().await;} } => (),
+    }
+    drop(run);
+    let log = recorded(&dir.0.join("observer/events"), |rows| {
+        rows.iter()
+            .any(|r| r["params"]["state"]["reason"] == "cancelled")
+    })
+    .await;
+    assert!(
+        log.iter()
+            .any(|r| r["params"]["context"]["speaker"]["name"] == "Hostess"
+                && r["params"]["text"] == "Here to help.")
+    );
+    assert!(
+        log.iter()
+            .any(|r| r["params"]["kind"] == "removed" && r["params"]["id"] == id)
+    );
+    assert!(
+        log.iter().all(
+            |r| r["params"]["context"]["extension"].is_null() && r["method"] != "message_delta"
+        )
+    );
+    let end = &log.last().unwrap()["params"];
+    assert_eq!(end["context"]["speaker"]["id"], "ann");
+    assert!(
+        log.iter()
+            .any(|r| r["params"]["state"]["kind"] == "thinking"
+                && r["params"]["context"]["turn_id"] == end["context"]["turn_id"])
+    );
 }

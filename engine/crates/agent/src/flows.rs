@@ -405,13 +405,14 @@ impl Agent {
     /// what the enabled plugins add to this turn.
     pub(crate) async fn user_entry(
         &self,
+        turn: &Turn,
         seg: world::SegmentId,
         posted: &Posted,
         lines: &[String],
     ) -> Result<()> {
         // Plugin hook `prompt`: this turn's lines, after the cached prefix and before the
         // context line.
-        let plugin_lines = self.plugin_lines(posted.channel, &posted.text).await;
+        let plugin_lines = self.plugin_lines(turn, &posted.text).await;
         let text = self.user_entry_text(seg, posted, lines, &plugin_lines)?;
         self.append_user(seg, &text, posted.image.as_ref())
     }
@@ -478,7 +479,7 @@ impl Agent {
         let seg = self
             .ensure_segment(posted.channel, Some(posted.message))
             .await?;
-        self.user_entry(seg, posted, &[]).await?;
+        self.user_entry(&turn, seg, posted, &[]).await?;
         self.run(&mut turn, self.config.agent.turn_loop.max_steps)
             .await
     }
@@ -516,7 +517,7 @@ impl Agent {
         }
         let query = self.retrieval_query(posted.channel, &posted.text, Some(posted.message))?;
         lines.extend(self.attachment(seg, &mut turn, &query, &posted.text, Vec::new())?);
-        self.user_entry(seg, posted, &lines).await?;
+        self.user_entry(&turn, seg, posted, &lines).await?;
         self.drive(&mut turn, self.config.agent.turn_loop.max_steps)
             .await?;
         self.replied(posted.channel, person)?;
@@ -992,7 +993,7 @@ impl Agent {
         let mut turn = Turn::new(ch, Actor::Host, Shape::Host);
         turn.authorized = posted.is_some();
         match posted {
-            Some(p) => self.user_entry(seg, p, &lines).await?,
+            Some(p) => self.user_entry(&turn, seg, p, &lines).await?,
             None => {
                 lines.push(self.context_line(seg, None)?);
                 self.append_user(
@@ -1072,7 +1073,7 @@ impl Agent {
             ];
         let query = self.retrieval_query(posted.channel, &posted.text, Some(posted.message))?;
         lines.extend(self.attachment(seg, &mut turn, &query, &posted.text, Vec::new())?);
-        self.user_entry(seg, posted, &lines).await?;
+        self.user_entry(&turn, seg, posted, &lines).await?;
         self.drive(&mut turn, self.config.agent.turn_loop.max_steps)
             .await?;
         self.replied(posted.channel, &addressed)?;

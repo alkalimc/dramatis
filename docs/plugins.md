@@ -7,7 +7,7 @@ A plugin is an external program that `sermo` starts on demand and talks to over 
 - append context lines to a user-started turn (`prompt`),
 - expose custom tools to the host, to character sessions, or to both (`tool`),
 - inspect or rewrite any tool's output before the model reads it (`tool_result`), and
-- observe every posted message asynchronously (`message`).
+- observe speaker activity (`turn`), provisional text (`message_delta`), posted messages (`message`) and removals (`history`) asynchronously.
 
 The host runs plugins as child processes under your account. Enable only programs you trust. They may receive chat text and tool results. The host keeps credential storage separate from the plugin protocol and bounds how long it waits for replies.
 
@@ -34,7 +34,7 @@ Ask a character to roll two six-sided dice. With a tool-capable model, the turn 
 Any language that can read lines from `stdin` and flush lines to `stdout` works:
 
 1. Read one UTF-8 line from `stdin` and parse it as JSON. Exit cleanly when `stdin` closes.
-2. If the object has **no `id`**, it is a notification (`message`) — handle it and write nothing back.
+2. If the object has **no `id`**, it is a notification — handle it and write nothing back.
 3. Otherwise dispatch on `method` (`initialize`, `prompt`, `tool`, `tool_result`), write `{"id": <id>, "result": ...}\n` (or `{"id": <id>, "error": {"message": "..."}}\n`), and **flush `stdout` immediately**.
 4. Send all diagnostics to `stderr` (`$SERMO_HOME/logs/plugin-<name>.log`), never `stdout`.
 
@@ -42,11 +42,14 @@ Any language that can read lines from `stdin` and flush lines to `stdout` works:
 
 | Method | Kind | When called | Request `params` | Expected `result` | Limits |
 | --- | --- | --- | --- | --- | --- |
-| `initialize` | Request | Process start | `{protocol, app, version, plugin}` | `{}` | 3 s startup timeout |
-| `prompt` | Request | User starts a turn | `{channel, persons, text}` | `{"lines": ["..."]}` | `timeout_ms`, shared 4 s per prompt, up to 5 lines × 400 chars (1,500 chars total) |
-| `tool` | Request | Model calls `<plugin>__<tool>` | `{tool, arguments, context}` | `{"output": "..."}` | `timeout_ms`, `output` ≤ 8,000 chars |
-| `tool_result` | Request | After any tool runs | `{tool, arguments, output, context}` | `{}` or `{"output": "..."}` | `timeout_ms`, shared 4 s per result, `output` ≤ 8,000 chars |
-| `message` | Notification | Any message posted | `{id, channel, author, text, service, at}` | *(no reply)* | 256-event shared queue, drops newest when full |
+| `initialize` | Request | Process start | `{protocol, app, version, plugin}` | `{}` | 3 s |
+| `prompt` | Request | User starts a turn | `{text, context}` | `{"lines": ["..."]}` | 5 lines × 400 chars per plugin, 1,500 total |
+| `tool` | Request | Model calls `<plugin>__<tool>` | `{tool, arguments, context}` | `{"output": "..."}` | 8,000 chars |
+| `tool_result` | Request | Tool returns | `{tool, arguments, output, context}` | `{}` or `{"output": "..."}` | 8,000 chars |
+| `turn` | Notification | Activity changes | `{state, context}` | No reply | No wrap-up |
+| `message_delta` | Notification | Visible text streams | `{id, index, delta, truncated, context}` | No reply | 8,000 chars per piece |
+| `message` | Notification | Local agent posts a message | `{id, text, truncated, service, at, context}` | No reply | 8,000 chars |
+| `history` | Notification | Removal or rewind | `{kind, id or from, context}` | No reply | IDs only |
 
 The host rejects requests over **48 KiB** before sending them. Replies over **64 KiB** or containing invalid UTF-8 fail the call. Use a single line of UTF-8 JSON per message and flush after each reply.
 
@@ -69,6 +72,9 @@ description = "Shown in Settings."
 protocol = 1                          # must be 1
 command = ["python3", "dice.py"]      # argv (no shell); each arg <= 512 bytes
 hooks = ["prompt", "tool_result", "message"]
+# Optional top-level keys, before the first [[tools]] table:
+# packs = ["toy"]                    # exact pack names, omit for all
+# extension = "voice"                # request one pack namespace
 timeout_ms = 1000                     # per-call timeout; default 1000, clamped to 50..5000
 
 [[tools]]                             # optional, up to 8 tools per plugin
@@ -89,7 +95,9 @@ Manifest rules:
 
 - **`command` resolution**: runs with the plugin directory as working directory. If `command[0]` contains a path separator (`./run.sh`, `.venv/bin/python`), it is resolved inside the plugin directory and may not traverse outside it (`..` and rooted paths are rejected). Otherwise `command[0]` is looked up on `PATH`.
 - **Static tool declaration**: tools live in `plugin.toml` rather than in `initialize` so Settings can display a plugin's capabilities before starting it and conversation tool lists never depend on a live child process.
-- **Validation**: unknown top-level keys are ignored; an unknown hook name, bad tool name, or `protocol != 1` marks the manifest invalid (shown with the reason in Settings).
+- The optional `packs` list applies to **all** subscriptions and tools. The host checks it during tool discovery, dispatch and notification delivery. A missing list means any corpus. An empty list, a blank entry, unknown manifest or tool keys, unknown hooks and invalid names fail validation. Arbitrary schema keys belong inside `tools.parameters`.
+- `extension` selects one [pack namespace](corpus-packs.md#extension-data). Multiple implementations may use the same namespace. Selection alone neither enables the plugin nor makes any request. Missing data leaves ordinary hooks and tools usable.
+- Settings shows subscriptions and tool names without starting a process. A changed manifest is reread on the next scan. Before sending data under the new manifest, the host starts a fresh process.
 
 ## Process lifecycle, wire format, and environment
 
@@ -99,7 +107,7 @@ The four-second limit applies independently to each `prompt` invocation and each
 
 ### Handshake
 
-The protocol version is still 1. The `app` field now contains `sermo`. If your plugin checks this field and supports earlier clients, accept both `sermo` and `dramatis`. For plugin paths and names, the host exports both the `SERMO_PLUGIN_` and `DRAMATIS_PLUGIN_` variables.
+The process serves multiple channels and can outlive a save switch. Use the `context` on each call. Unknown response fields can be ignored. Plugins should tolerate additional fields and skip unfamiliar notifications.
 
 Immediately after spawning, the engine sends `initialize` and waits up to **3 seconds**:
 
@@ -115,7 +123,7 @@ Reply exactly once with the matching integer `id` and one outcome. A successful 
 Here is one exchange.
 
 ```json
-{"id": 2, "method": "prompt", "params": {"channel": {"id": 4, "kind": "direct"}, "persons": ["ann"], "text": "hello"}}
+{"id": 2, "method": "prompt", "params": {"text":"hello","context":{"session_id":"1","channel":{"id":"4","kind":"direct","persons":["Alice"]},"turn_id":"8","speaker":{"kind":"person","id":"Alice","name":"Alice"},"pack":{"name":"toy","version":"1.0.0","scene_marker":["*","*"]},"extension":null}}}
 {"id": 2, "result": {"lines": ["It is raining."]}}
 ```
 
@@ -128,7 +136,7 @@ If the request fails, send only this reply for that ID.
 Notifications omit `id` and must not be answered:
 
 ```json
-{"method": "message", "params": {"id": 17, "channel": 4, "author": {"kind": "user"}, "text": "hello", "service": false, "at": "2026-03-05T12:00:00+00:00"}}
+{"method": "message", "params": {"id":"17","text":"hello","truncated":false,"service":false,"at":"2026-03-05T12:00:00+00:00","context":{"session_id":"1","channel":{"id":"4"},"turn_id":null,"speaker":{"kind":"user"},"pack":{"name":"toy","version":"1.0.0","scene_marker":["*","*"]},"extension":null}}}
 ```
 
 ### Environment variables
@@ -136,9 +144,58 @@ Notifications omit `id` and must not be answered:
 The child process starts with a cleared environment containing only:
 
 - System essentials: `PATH`, `PATHEXT`, `SystemRoot`, `SYSTEMROOT`, `TEMP`, `TMP`, `TMPDIR`, `LANG`, `LC_ALL`
-- Plugin metadata: `SERMO_PLUGIN_DIR` (absolute path to the plugin folder) and `SERMO_PLUGIN_NAME`
+- Plugin metadata: `SERMO_PLUGIN_DIR` (absolute path to the plugin folder) and `SERMO_PLUGIN_NAME`. The `DRAMATIS_PLUGIN_` aliases are also set.
 
 User variables (`HOME`, `USERPROFILE`, `PYTHONPATH`, `VIRTUAL_ENV`, `APPDATA`, etc.) are **not** inherited.
+
+## Context
+
+Every method after initialization carries the same `params.context` structure. A tool can run before a single word appears. Associate it with a speaker using this object, even when the channel contains several people.
+
+```json
+{
+  "session_id": "1",
+  "channel": {"id":"4", "kind":"group", "persons":["Alice","Bob"]},
+  "turn_id": "8",
+  "speaker": {"kind":"person", "id":"Alice", "name":"Alice"},
+  "pack": {"name":"toy", "version":"1.0.0", "scene_marker":["*","*"]},
+  "extension": {"namespace":"voice","version":1,"defaults":{"locale":"en"},"person":{"profile":"keeper"}}
+}
+```
+
+- `session_id` is opaque and local to this running client. It changes when the agent is recreated, including on a save switch. Scope transient state by session and channel. Discard it on process restart.
+- `channel.id` is always a string. Requests also supply `kind` (`host`, `direct` or `group`) and `persons`, the roster IDs, when available. Notifications carry the ID alone.
+- `turn_id` identifies one speaker's run from prompt assembly through tools, streaming and completion. Hand-offs get a new ID. A posted user message, an independent post or a history event has `null`. Message IDs may be reused after a rewind.
+- `speaker` is the responding character on requests and the event's author on notifications. It is a person as above, `{"kind":"host","name":"Keeper"}`, `{"kind":"user"}` or `null` on history events. Use the pair `(pack.name, speaker.id)` for a person's resource mapping. Only persons have a roster ID.
+- `pack` supplies identity, version and the two delimiters for scene descriptions. `extension` is `null` unless the selected namespace is present and valid. Its `person` is `null` when the speaker has no record. Check the namespace's schema version and fall back to local defaults when unsupported. No other speaker's record, persona, file path or executable is provided by this mechanism.
+
+## Choosing hooks
+
+| Use | Subscribe to | Consumer behavior |
+| --- | --- | --- |
+| Live captions | `message_delta`, `message`, `turn` | Draft by turn, replace with stored text, clear unfinished drafts on failure. |
+| Read-aloud | `message` | Skip service notes and users. Pick a local voice from the speaker record. |
+| Activity display | `turn` | Show who is thinking or writing without collecting chat text. |
+| Transcript mirror | `message`, `history` | Upsert by session, channel and message ID. Invalidate removals and rewinds. |
+| Model-selected cues | Declare a tool, optionally add `turn` and `message` | Choose from plugin-owned actions using the supplied speaker. |
+
+For example, the following declaration goes in `plugin.toml`. No engine-specific action or change to a corpus is required.
+
+```toml
+[[tools]]
+name = "select_cue"
+description = "Choose a presentation cue for the current speaker."
+audience = "persons"
+[tools.parameters]
+type = "object"
+required = ["cue"]
+additionalProperties = false
+[tools.parameters.properties.cue]
+type = "string"
+enum = ["greet", "pause", "idle"]
+```
+
+The plugin receives `{"cue":"greet"}` in `params.arguments`. Validate the value locally against the permitted choices for `context.speaker`. A schema guides the model. The host requires a JSON object and the plugin must enforce its semantics. Return a short result promptly and do long-running work separately. A prompt hook may describe the current speaker's allowed subset. Keep the static tool schema stable across speakers in a group. Character sessions using emulated tools omit the tool list, so text observation should work independently of tool calls.
 
 ## Hook reference
 
@@ -147,8 +204,7 @@ User variables (`HOME`, `USERPROFILE`, `PYTHONPATH`, `VIRTUAL_ENV`, `APPDATA`, e
 Called in plugin name order when the user posts a message that starts a turn (`direct`, `group`, or `host`). Proactive openings, interjections, reminders, and wrap-up turns do not call `prompt`.
 
 - **Params**:
-  - `channel`: `{"id": <int>, "kind": "direct" | "group" | "host"}`
-  - `persons`: array of roster IDs in the channel (empty for `host`)
+  - `context` includes the intended responder, even though `text` is the user’s question.
   - `text`: user message text (clipped to 8,000 characters)
 - **Result**: `{"lines": ["...", "..."]}` (empty array to add nothing).
 - **Behavior & limits**:
@@ -161,7 +217,7 @@ Called in plugin name order when the user posts a message that starts a turn (`d
 Tools declared under `[[tools]]` appear as `<plugin>__<tool>` (for example `dice__roll`), ordered by plugin name then declaration order. The host checks `audience` (`"host"`, `"persons"` or `"all"`) both when listing tools and when dispatching a call. A guessed tool name cannot bypass that check. Wrap-up turns cannot use plugin tools. The audience setting applies only to that tool. The separate `message` and `tool_result` subscriptions have their own data access.
 
 ```json
-{"id": 9, "method": "tool", "params": {"tool": "roll", "arguments": {"sides": 6}, "context": {"channel": {"id": 4, "kind": "direct"}, "persons": ["ann"]}}}
+{"id": 9, "method": "tool", "params": {"tool": "roll", "arguments": {"sides": 6}, "context": {"session_id":"1","turn_id":"8","channel":{"id":"4","kind":"direct","persons":["Alice"]},"speaker":{"kind":"person","id":"Alice","name":"Alice"},"pack":{"name":"toy","version":"1.0.0","scene_marker":["*","*"]},"extension":null}}}
 {"id": 9, "result": {"output": "4 (total 4)"}}
 ```
 
@@ -178,16 +234,20 @@ Called in plugin name order after any built-in or plugin tool finishes (except d
   - `tool`: full tool name as called by the model (e.g. `"search"` or `"dice__roll"`)
   - `arguments`: parsed JSON object, or raw string (clipped to 8,000 characters) if malformed
   - `output`: tool output text (clipped to 8,000 characters)
-  - `context`: `{"channel": ..., "persons": ...}`
+  - `context` identifies the speaker who called the tool.
 - **Result**: `{}` to keep `output` unchanged, or `{"output": "replacement text"}` (clipped to 8,000 characters).
 - **Limits & care**: shares a **4-second total budget** across plugins per tool call. Be careful not to strip citation markers such as `[#u12]` from retrieval outputs if you want characters to cite sources.
 
-### `message` — observe posted messages
+### Turn and message notifications
 
-Queued for every message written to any channel (user, character, host, and `service: true` harness notes; attachments excluded).
+- `turn` sends `state.kind` as `thinking`, `writing`, `tool` (with `state.name`), `done` or `failed` (with `state.reason`, including `cancelled`). Thinking and writing may recur. A turn can end without a posted message. The host never sends hidden wrap-up activity.
+- `message_delta` follows the same provisional text as the UI after its streaming filters. Append `delta` in ascending `index` order starting at 1 for this turn. A gap or `truncated: true` means the preview is incomplete. The model's raw response and hidden reasoning are excluded.
+- `message` gives the authoritative text for `id`, limited to 8,000 characters, with `truncated`, `service` and ISO-8601 `at`. Replace the draft instead of appending twice. Service notes, user posts and other standalone messages can arrive without deltas. Attachments are excluded.
+- `history` carries `kind: "removed"` with `id` for one removed message, or `kind: "rewound"` with `from` for that ID and every later message on this channel. Compare decimal IDs numerically. A failed regeneration can restore a removed message via `message`.
 
-- **Params**: `id` (message ID), `channel` (channel ID), `author` (`{"kind": "user"}`, `{"kind": "host"}`, or `{"kind": "person", "id": "..."}`), `text` (clipped to 8,000 characters), `service` (boolean), `at` (ISO-8601 timestamp).
-- Fire-and-forget: queued on a bounded 256-item buffer so a slow plugin never stalls chat delivery.
+Notifications originate from this client's agent. They do not replay previous messages or mirror another client's save refresh. One FIFO preserves notification order. A synchronous tool request can overtake a queued notification. Cancellation cannot retract a request already submitted to a worker. Use the pair of `session_id` and `turn_id` to ignore late cues after a turn ends.
+
+Delivery is best effort. The shared queue holds 256 items and each process pipe holds 16. Deltas occupy at most three quarters of either output queue, reserving room for final messages. Expire stale indicators locally if notifications are lost.
 
 ## Failure handling and security
 
@@ -195,7 +255,7 @@ Queued for every message written to any channel (user, character, host, and `ser
 - **A busy process** can outlast a waiting caller's deadline. That caller skips the result. Expiring while waiting for the process lock does not count as a process fault.
 - **An explicit error** indicates that the process answered. It resets the consecutive fault count. A failed prompt contributes no text. A failed output filter preserves the previous result. Only an explicit tool refusal can send the plugin's explanation to the model.
 - **Account permissions** apply to plugins. The host limits inherited environment variables and supplies no API credentials through the protocol. A child still runs with the user's filesystem and network permissions. Keep secrets out of message text, tool output and diagnostics.
-- **Data access** depends on the declared hooks. `prompt` and `message` receive chat text. `tool_result` receives arguments and outputs, potentially including passages and memories. A plugin with no hooks or tools stays idle.
+- **Data access** depends on the declared hooks. `prompt`, `message_delta` and `message` receive chat text. `turn` exposes speaker activity and tool names. `history` exposes changed IDs. `tool_result` receives arguments and outputs, potentially including passages and memories. A plugin with no hooks or tools stays idle.
 
 ## Rust integration
 
@@ -220,7 +280,7 @@ The Cargo workspace requires `engine/core`. The [portable checks](development.md
   ```sh
   printf '%s\n%s\n' \
     '{"id":1,"method":"initialize","params":{"protocol":1,"app":"sermo","version":"1.2.0","plugin":"dice"}}' \
-    '{"id":2,"method":"tool","params":{"tool":"roll","arguments":{"sides":6,"count":2},"context":{"channel":{"id":1,"kind":"direct"},"persons":["ann"]}}}' \
+    '{"id":2,"method":"tool","params":{"tool":"roll","arguments":{"sides":6,"count":2},"context":{"session_id":"1","turn_id":"8","channel":{"id":"4","kind":"direct","persons":["Alice"]},"speaker":{"kind":"person","id":"Alice","name":"Alice"},"pack":{"name":"toy","version":"1.0.0","scene_marker":["*","*"]},"extension":null}}}' \
     | python3 examples/plugins/dice/dice.py
   ```
 

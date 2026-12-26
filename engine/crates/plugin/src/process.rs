@@ -13,6 +13,7 @@ use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -56,7 +57,9 @@ pub enum Fail {
     Exited,
     /// The reply was not the protocol's.
     BadReply(String),
-    /// A line was longer than the limit.
+    /// A request exceeded the host-side limit before any bytes were written.
+    RequestTooLong,
+    /// A reply was longer than the limit.
     TooLong,
     /// The plugin answered with an error of its own. The process is fine.
     Plugin(String),
@@ -73,6 +76,7 @@ impl fmt::Display for Fail {
             Fail::Timeout => f.write_str("timed out"),
             Fail::Exited => f.write_str("the process ended"),
             Fail::BadReply(e) => write!(f, "bad reply: {e}"),
+            Fail::RequestTooLong => f.write_str("request over the size limit"),
             Fail::TooLong => f.write_str("a line was over the size limit"),
             Fail::Plugin(e) => write!(f, "plugin error: {e}"),
             Fail::Stopped => f.write_str("stopped after repeated failures"),
@@ -90,13 +94,18 @@ enum Line {
 
 /// A running plugin.
 pub struct Proc {
+    manifest: Arc<Manifest>,
     child: Child,
-    out: SyncSender<Vec<u8>>,
+    out: crate::queue::Sender<Vec<u8>>,
     lines: Receiver<Line>,
     next: u64,
 }
 
 impl Proc {
+    pub(crate) fn manifest(&self) -> &Arc<Manifest> {
+        &self.manifest
+    }
+
     /// Start the plugin and complete the handshake.
     pub fn start(
         manifest: &Manifest,
@@ -105,7 +114,7 @@ impl Proc {
         app_version: &str,
     ) -> Result<Self, Fail> {
         Self::start_until(
-            manifest,
+            &Arc::new(manifest.clone()),
             dir,
             log,
             app_version,
@@ -114,7 +123,7 @@ impl Proc {
     }
 
     pub(crate) fn start_until(
-        manifest: &Manifest,
+        manifest: &Arc<Manifest>,
         dir: &Path,
         log: Option<&Path>,
         app_version: &str,
@@ -151,16 +160,26 @@ impl Proc {
             // No console window.
             cmd.creation_flags(0x0800_0000);
         }
-        let mut child = cmd.spawn().map_err(|e| Fail::Spawn(e.to_string()))?;
+        let mut child = {
+            // On macOS a concurrent fork can inherit another launch's error pipe
+            // before close-on-exec is set, blocking spawn until that child exits.
+            // Serialize plugin spawns only, never the handshake or subsequent I/O.
+            #[cfg(target_os = "macos")]
+            static LAUNCH: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+            #[cfg(target_os = "macos")]
+            let _launch = LAUNCH.try_lock_until(deadline).ok_or(Fail::Timeout)?;
+            cmd.spawn().map_err(|e| Fail::Spawn(e.to_string()))?
+        };
         let (Some(mut stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
             let _ = child.kill();
             let _ = child.wait();
             return Err(Fail::Spawn("no pipes".into()));
         };
-        let (out, out_rx) = mpsc::sync_channel::<Vec<u8>>(PIPE_QUEUE);
+        let (out, out_rx) = crate::queue::bounded::<Vec<u8>>(PIPE_QUEUE);
         let (line_tx, lines) = mpsc::sync_channel(PIPE_QUEUE);
         // From here on any failure (including thread creation) reaps the child.
         let mut proc = Self {
+            manifest: manifest.clone(),
             child,
             out,
             lines,
@@ -209,7 +228,7 @@ impl Proc {
         self.next += 1;
         let id = self.next;
         let line = json!({"id": id, "method": method, "params": params});
-        self.send(&line)?;
+        self.send(&line, false)?;
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
@@ -233,16 +252,19 @@ impl Proc {
 
     /// Send a notification: no answer is read.
     pub fn notify(&mut self, method: &str, params: Value) -> Result<(), Fail> {
-        self.send(&json!({"method": method, "params": params}))
+        self.send(
+            &json!({"method": method, "params": params}),
+            method == "message_delta",
+        )
     }
 
-    fn send(&mut self, value: &Value) -> Result<(), Fail> {
+    fn send(&mut self, value: &Value, delta: bool) -> Result<(), Fail> {
         let mut bytes = value.to_string().into_bytes();
         if bytes.len() > REQUEST_MAX {
-            return Err(Fail::TooLong);
+            return Err(Fail::RequestTooLong);
         }
         bytes.push(b'\n');
-        self.out.try_send(bytes).map_err(|e| match e {
+        self.out.send(bytes, delta).map_err(|e| match e {
             TrySendError::Full(_) => Fail::Timeout,
             TrySendError::Disconnected(_) => Fail::Exited,
         })

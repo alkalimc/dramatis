@@ -9,14 +9,16 @@
 //! Plugin tools are the one thing that reaches the tool list; a change in which are
 //! offered rolls the segment over like any other change of that list.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
+use api::events::Event;
 use api::tools::ToolSpec;
 use api::types::Author;
-use api::views::Message;
-use plugin_api::{Audience, Hook, Hooks, MESSAGE_CHARS, ToolError, clip};
+use plugin_api::{Audience, Context, Hook, Hooks, MESSAGE_CHARS, Notification, ToolError, clip};
 use serde_json::{Value, json};
-use world::{ChannelId, channel};
+use world::channel;
 
 use crate::agent::Agent;
 use crate::error::Result;
@@ -45,24 +47,172 @@ fn audience(kind: LogKind) -> Audience {
     }
 }
 
+/// Allocated before prompt assembly. A tool call can precede the first message row.
+#[derive(Clone, Copy)]
+pub(crate) struct TurnTag {
+    id: u64,
+    pub delta: u64,
+}
+
+impl TurnTag {
+    pub fn new() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        Self {
+            id: NEXT.fetch_add(1, Ordering::Relaxed),
+            delta: 0,
+        }
+    }
+}
+
+pub(crate) struct Plugins {
+    host: Arc<dyn Hooks>,
+    session: Arc<Session>,
+}
+
+/// Immutable data only. Queued work must not retain the agent or lock either database.
+struct Session {
+    id: u64,
+    pack: String,
+    version: String,
+    scene: (String, String),
+    host: String,
+    names: BTreeMap<String, String>,
+    extensions: BTreeMap<String, folio::Extension>,
+}
+
+struct Snapshot {
+    session: Arc<Session>,
+    turn: Option<TurnTag>,
+    author: Option<Author>,
+    channel: Value,
+}
+
+impl Context for Snapshot {
+    fn pack(&self) -> &str {
+        &self.session.pack
+    }
+
+    fn fields(&self, namespace: Option<&str>) -> Value {
+        let session = &self.session;
+        let mut speaker = json!(self.author);
+        let mut person = None;
+        match &self.author {
+            Some(Author::Host) => speaker["name"] = json!(session.host),
+            Some(Author::Person { id }) => {
+                speaker["name"] = json!(session.names.get(&id.0).unwrap_or(&id.0));
+                person = Some(&id.0);
+            }
+            _ => {}
+        }
+        let extension = namespace.and_then(|key| {
+            let ext = session.extensions.get(key)?;
+            Some(json!({
+                "namespace": key,
+                "version": ext.version,
+                "defaults": ext.defaults,
+                "person": person.and_then(|id| ext.persons.get(id)),
+            }))
+        });
+        json!({
+            "session_id": session.id.to_string(),
+            "turn_id": self.turn.map(|t| t.id.to_string()),
+            "speaker": speaker,
+            "channel": self.channel,
+            "pack": {"name": session.pack, "version": session.version, "scene_marker": session.scene},
+            "extension": extension,
+        })
+    }
+}
+
+impl Plugins {
+    /// Only client-visible events. Never read raw model streams, attachments or memory.
+    pub fn observe(&self, event: &Event, turn: Option<TurnTag>) {
+        let (hook, author, channel) = match event {
+            Event::MessageAdded(e) => (Hook::Message, Some(&e.message.author), &e.message.channel),
+            Event::MessageDelta(e) => (Hook::MessageDelta, Some(&e.author), &e.channel),
+            Event::TurnActivity(e) => (Hook::Turn, Some(&e.author), &e.channel),
+            Event::MessageRemoved(e) => (Hook::History, None, &e.channel),
+            Event::Rewound(e) => (Hook::History, None, &e.channel),
+            _ => return,
+        };
+        if !self.host.interested(hook) {
+            return;
+        }
+        let params = match event {
+            Event::MessageAdded(e) => {
+                let m = &e.message;
+                json!({
+                    "id": m.id, "truncated":m.text.chars().nth(MESSAGE_CHARS).is_some(),
+                    "text": clip(&m.text, MESSAGE_CHARS), "service": m.service, "at": m.at,
+                })
+            }
+            Event::MessageDelta(e) => json!({
+                "id":e.message, "index":turn.map(|t| t.delta),
+                "delta":clip(&e.delta, MESSAGE_CHARS), "truncated":e.delta.chars().nth(MESSAGE_CHARS).is_some(),
+            }),
+            Event::TurnActivity(e) => json!({"state":e.state}),
+            Event::MessageRemoved(e) => {
+                json!({"kind":"removed", "id":e.message})
+            }
+            Event::Rewound(e) => json!({"kind":"rewound", "from":e.from}),
+            _ => return,
+        };
+        self.host.notify(Notification {
+            hook,
+            params,
+            context: Arc::new(Snapshot {
+                session: self.session.clone(),
+                turn,
+                author: author.cloned(),
+                channel: json!({"id":channel}),
+            }),
+        });
+    }
+}
+
 impl Agent {
     /// Wire the plugin host in; called once, before the agent is shared.
     pub fn with_plugins(mut self, host: Arc<dyn Hooks>) -> Self {
-        self.plugins = Some(host);
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let folio = self
+            .index
+            .get_mut()
+            .unwrap_or_else(|e| e.into_inner())
+            .folio();
+        let session = Session {
+            id: NEXT.fetch_add(1, Ordering::Relaxed),
+            pack: folio.manifest().pack.clone(),
+            version: folio.manifest().pack_version.clone(),
+            scene: self.corpus.scene.clone(),
+            host: self.corpus.host_name.clone(),
+            names: folio
+                .persons()
+                .unwrap_or_default()
+                .into_iter()
+                .map(|p| (p.person_id, p.display))
+                .collect(),
+            extensions: folio.extensions().unwrap_or_default(),
+        };
+        self.plugins = Some(Plugins {
+            host,
+            session: Arc::new(session),
+        });
         self
     }
 
-    fn listener(&self, hook: Hook) -> Option<&Arc<dyn Hooks>> {
-        self.plugins.as_ref().filter(|host| host.interested(hook))
+    fn listener(&self, hook: Hook) -> Option<&Plugins> {
+        self.plugins.as_ref().filter(|p| p.host.interested(hook))
     }
 
     /// Hook `tool`: the specs of enabled plugins' tools for a session of this kind, to
     /// follow the built-in list.
     pub(crate) fn plugin_tools(&self, kind: LogKind) -> Vec<ToolSpec> {
-        let Some(host) = &self.plugins else {
+        let Some(plugins) = &self.plugins else {
             return Vec::new();
         };
-        host.tools(audience(kind))
+        plugins
+            .host
+            .tools(audience(kind), &plugins.session.pack)
             .into_iter()
             .map(|t| ToolSpec {
                 name: t.name,
@@ -73,9 +223,10 @@ impl Agent {
     }
 
     /// What a plugin is told about where it is called: the channel and who is in it.
-    fn plugin_context(&self, ch: ChannelId) -> Value {
+    fn plugin_context(&self, plugins: &Plugins, turn: &Turn) -> Snapshot {
+        let ch = turn.channel;
         let conn = self.db();
-        match channel::get(&conn, ch) {
+        let channel = match channel::get(&conn, ch) {
             Ok(c) => {
                 let kind = if c.is_host_channel() {
                     "host"
@@ -86,20 +237,27 @@ impl Agent {
                 };
                 let people = c.persons();
                 let persons: Vec<&str> = people.iter().map(|p| p.as_str()).collect();
-                json!({"channel": {"id": ch.0, "kind": kind}, "persons": persons})
+                json!({"id": ch.0.to_string(), "kind": kind, "persons": persons})
             }
-            Err(_) => json!({"channel": {"id": ch.0}}),
+            Err(_) => json!({"id": ch.0.to_string()}),
+        };
+        Snapshot {
+            session: plugins.session.clone(),
+            channel,
+            turn: Some(turn.tag),
+            author: Some(crate::view::author(&turn.speaker)),
         }
     }
 
     /// Hook `prompt`: lines for the entry of a turn the user started.
-    pub(crate) async fn plugin_lines(&self, ch: ChannelId, user_text: &str) -> Vec<String> {
-        let Some(host) = self.listener(Hook::Prompt).cloned() else {
+    pub(crate) async fn plugin_lines(&self, turn: &Turn, user_text: &str) -> Vec<String> {
+        let Some(plugins) = self.listener(Hook::Prompt) else {
             return Vec::new();
         };
-        let mut params = self.plugin_context(ch);
-        params["text"] = Value::String(clip(user_text, MESSAGE_CHARS));
-        off(move || host.prompt_lines(&params))
+        let context = self.plugin_context(plugins, turn);
+        let text = clip(user_text, MESSAGE_CHARS);
+        let host = plugins.host.clone();
+        off(move || host.prompt_lines(&text, &context))
             .await
             .unwrap_or_default()
     }
@@ -112,10 +270,11 @@ impl Agent {
         args: &str,
         output: String,
     ) -> String {
-        let Some(host) = self.listener(Hook::ToolResult).cloned() else {
+        let Some(plugins) = self.listener(Hook::ToolResult) else {
             return output;
         };
-        let context = self.plugin_context(turn.channel);
+        let context = self.plugin_context(plugins, turn);
+        let host = plugins.host.clone();
         let (name, args, kept) = (name.to_owned(), args.to_owned(), output.clone());
         off(move || host.tool_result(&name, &args, output, &context))
             .await
@@ -140,10 +299,11 @@ impl Agent {
                 &[("detail", ""), ("id", "")],
             )
         };
-        let Some(host) = self.plugins.clone().filter(|_| !turn.wrapup) else {
+        let Some(plugins) = self.plugins.as_ref().filter(|_| !turn.wrapup) else {
             return Ok(unavailable());
         };
-        let context = self.plugin_context(turn.channel);
+        let context = self.plugin_context(plugins, turn);
+        let host = plugins.host.clone();
         let (name, arguments) = (name.to_owned(), arguments.to_owned());
         let out = off(move || host.call_tool(audience(kind), &name, &arguments, &context)).await;
         Ok(match out {
@@ -155,26 +315,6 @@ impl Agent {
             ),
             _ => unavailable(),
         })
-    }
-
-    /// Hook `message`: a message was posted. Queued; never waits.
-    pub(crate) fn plugin_message(&self, m: &Message) {
-        let Some(host) = self.listener(Hook::Message) else {
-            return;
-        };
-        let author = match &m.author {
-            Author::User => json!({"kind": "user"}),
-            Author::Host => json!({"kind": "host"}),
-            Author::Person { id } => json!({"kind": "person", "id": id.0.as_str()}),
-        };
-        host.message(json!({
-            "id": m.id.0,
-            "channel": m.channel.0,
-            "author": author,
-            "text": clip(&m.text, MESSAGE_CHARS),
-            "service": m.service,
-            "at": m.at.0,
-        }));
     }
 }
 

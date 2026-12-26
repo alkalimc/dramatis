@@ -7,6 +7,16 @@ use std::process::Command;
 use plugin::{Audience, Fail, Host};
 use serde_json::json;
 
+struct Fixture;
+impl plugin_api::Context for Fixture {
+    fn pack(&self) -> &str {
+        "toy"
+    }
+    fn fields(&self, _: Option<&str>) -> serde_json::Value {
+        json!({"session_id":"1","channel":{"id":"4"}})
+    }
+}
+
 fn python() -> Option<&'static str> {
     ["python3", "python"].into_iter().find(|p| {
         Command::new(p)
@@ -88,8 +98,8 @@ fn disabled_by_default_and_listed() {
     std::fs::create_dir_all(dir.join("broken")).unwrap();
     std::fs::write(dir.join("broken/plugin.toml"), "name = \"x\"").unwrap();
     let h = host(&dir);
-    assert!(h.tools(Audience::Host).is_empty());
-    assert!(h.prompt_lines(&json!({})).is_empty());
+    assert!(h.tools(Audience::Host, "toy").is_empty());
+    assert!(h.prompt_lines("", &Fixture).is_empty());
     let list = h.list();
     assert_eq!(list.len(), 2);
     assert_eq!(list[0].name, "broken");
@@ -102,9 +112,9 @@ fn disabled_by_default_and_listed() {
     h.set_enabled("dice", true).unwrap();
     assert!(h.list()[1].enabled);
     // A second host over the same folder sees the same choice.
-    assert_eq!(host(&dir).tools(Audience::Persons).len(), 1);
+    assert_eq!(host(&dir).tools(Audience::Persons, "toy").len(), 1);
     h.set_enabled("dice", false).unwrap();
-    assert!(h.tools(Audience::Persons).is_empty());
+    assert!(h.tools(Audience::Persons, "toy").is_empty());
 }
 
 #[test]
@@ -117,7 +127,7 @@ fn example_plugin_hooks() {
     let h = host(&dir);
     h.set_enabled("dice", true).unwrap();
 
-    let tools = h.tools(Audience::Host);
+    let tools = h.tools(Audience::Host, "toy");
     assert_eq!(tools[0].name, "dice__roll");
     assert_eq!(
         tools[0].parameters["properties"]["sides"]["type"],
@@ -129,7 +139,7 @@ fn example_plugin_hooks() {
             Audience::Host,
             "dice__roll",
             r#"{"sides": 6, "count": 3}"#,
-            &json!({}),
+            &Fixture,
         )
         .unwrap();
     let (dice, total) = out.split_once(" (total ").unwrap();
@@ -140,23 +150,18 @@ fn example_plugin_hooks() {
 
     // A plugin's own error is returned, and does not count as a crash.
     let err = h
-        .call_tool(Audience::Host, "dice__roll", r#"{"sides": 1}"#, &json!({}))
+        .call_tool(Audience::Host, "dice__roll", r#"{"sides": 1}"#, &Fixture)
         .unwrap_err();
     assert!(matches!(err, Fail::Plugin(_)), "{err:?}");
     let hooks: &dyn plugin_api::Hooks = &h;
-    let refusal = hooks.call_tool(
-        Audience::Persons,
-        "dice__roll",
-        r#"{"sides": 1}"#,
-        &json!({}),
-    );
+    let refusal = hooks.call_tool(Audience::Persons, "dice__roll", r#"{"sides": 1}"#, &Fixture);
     assert!(matches!(refusal, Err(plugin_api::ToolError::Refused(_))));
     assert!(
-        h.call_tool(Audience::Host, "dice__roll", r#"{"sides": 6}"#, &json!({}))
+        h.call_tool(Audience::Host, "dice__roll", r#"{"sides": 6}"#, &Fixture)
             .is_ok()
     );
     assert!(matches!(
-        h.call_tool(Audience::Host, "dice__nope", "{}", &json!({})),
+        h.call_tool(Audience::Host, "dice__nope", "{}", &Fixture),
         Err(Fail::Off)
     ));
 
@@ -164,22 +169,27 @@ fn example_plugin_hooks() {
         "search",
         "{}",
         "write to a.b@example.org today".into(),
-        &json!({}),
+        &Fixture,
     );
     assert_eq!(masked, "write to [address] today");
     assert_eq!(
-        h.tool_result("search", "{}", "no address".into(), &json!({})),
+        h.tool_result("search", "{}", "no address".into(), &Fixture),
         "no address"
     );
 
     // The prompt hook is silent until messages were observed; the message hook is async.
-    assert!(h.prompt_lines(&json!({})).is_empty());
-    h.message(json!({"id": 1, "text": "hi"}));
-    h.message(json!({"id": 2, "text": "again"}));
+    assert!(h.prompt_lines("", &Fixture).is_empty());
+    for id in ["1", "2"] {
+        h.notify(plugin_api::Notification {
+            hook: plugin::Hook::Message,
+            params: json!({"id": id, "text":"hi"}),
+            context: std::sync::Arc::new(Fixture),
+        });
+    }
     let mut lines = Vec::new();
     for _ in 0..50 {
-        lines = h.prompt_lines(&json!({}));
-        if !lines.is_empty() {
+        lines = h.prompt_lines("", &Fixture);
+        if lines.iter().any(|line| line.contains('2')) {
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(40));
@@ -250,7 +260,7 @@ fn failures_are_isolated_and_stop_the_plugin() {
     }
     let started = std::time::Instant::now();
     for round in 0..4 {
-        let lines = h.prompt_lines(&json!({"text": "hi"}));
+        let lines = h.prompt_lines("hi", &Fixture);
         // Only the chatty plugin contributes; the others never break the turn.
         assert!(lines[0] == "one line", "{lines:?}");
         assert!(
@@ -316,7 +326,7 @@ fn plugins_get_a_minimal_environment() {
     );
     let h = host(&dir);
     h.set_enabled("env", true).unwrap();
-    let lines = h.prompt_lines(&json!({}));
+    let lines = h.prompt_lines("", &Fixture);
     assert_eq!(lines, vec!["SERMO_PLUGIN_DIR,SERMO_PLUGIN_NAME"]);
 }
 
@@ -343,11 +353,11 @@ audience = "host"
     let h = host(&dir);
     h.set_enabled("private", true).unwrap();
     let hooks: &dyn Hooks = &h;
-    assert_eq!(hooks.tools(Audience::Host).len(), 1);
-    assert!(hooks.tools(Audience::Persons).is_empty());
+    assert_eq!(hooks.tools(Audience::Host, "toy").len(), 1);
+    assert!(hooks.tools(Audience::Persons, "toy").is_empty());
     assert!(!hooks.interested(Hook::Prompt));
     assert_eq!(
-        hooks.call_tool(Audience::Persons, "private__notes", "{}", &json!({})),
+        hooks.call_tool(Audience::Persons, "private__notes", "{}", &Fixture),
         Err(ToolError::Unavailable)
     );
     // There was no attempt to start the nonexistent command.

@@ -123,6 +123,7 @@ cargo run --locked --manifest-path engine/Cargo.toml --release -p sermo-cli -- c
 | `identity` | `IdentityRules` | Maps alternate-form pages to canonical characters using explicit site signals. | `{{AltForm\|Alice}}` |
 | `chunking` | `ChunkPolicy` | Retrieval unit templates, character budgets, context headers, labels, and separators. | `lore`, `dialogue`, `profile` |
 | `roster` | `RosterRules` | Derives `birthday`, `topic_terms`, `faction`, and `reason` from merged dossier records. | `born`, `home`, `role` |
+| `extensions` | `Mapping[str, Extension]` | Optional, public metadata for [plugin consumers](plugins.md#context). | Empty by default |
 | `wording` | `Mapping[str, str]` | Overrides UI, CLI, harness, and tool strings (`wording_keys.txt`). | `host.name`, `user.title` |
 | `holidays` | `tuple[Holiday, ...]` | Real-calendar dates (`YYYY-MM-DD`) mentioned in the per-turn context line and chat footer. | `New Day`, `Mid Day` |
 | `scene_marker`, `year_offset`, `user_placeholder`, `stopwords` | runtime settings | Action-line delimiters (default `("*","*")`), `local_year - year_offset`, user name token (default `"{user}"`), query-side BM25 stopwords. | `("*","*")`, `100`, `"{user}"`, `("the","a")` |
@@ -246,6 +247,48 @@ To preview pack wording in the browser, export it from `forge/` to the ignored U
 (cd ../frontend/ui && pnpm install --frozen-lockfile && pnpm dev)
 ```
 
+### Extension data
+
+A pack can publish independent namespaces for consumers such as a voice selector, a captioner or a presentation controller. A namespace defines the meaning of its own data. Several plugins can read the same namespace. No plugin has to be installed to build, open or search the corpus.
+
+For example, add the following after defining the toy `PACK`.
+
+```python
+from dataclasses import replace
+from sermo_forge.pack import Extension
+
+PACK = replace(PACK, extensions={
+    "voice": Extension(
+        version=1,
+        defaults={"locale": "en"},
+        persons={"Alice": {"profile": "keeper"}},
+    ),
+    "captions": Extension(
+        version=1,
+        defaults={"style": "plain"},
+        persons={"Bob": {"label": "Harbour"}},
+    ),
+})
+```
+
+Use canonical roster IDs such as `Alice`. A display name or alternate page such as `Alice (Winter)` can change or refer to the same person. Forge rejects unknown IDs. For a large roster, `persons` also accepts a build-time function of [PersonSource](../forge/compiler/origo_compiler/pack.py). Return a small JSON object, or `None` to skip the person.
+
+```python
+def profile(person):
+    if person.facets.get("home") == "North Cape":
+        return {"profile": "coastal"}
+    return None
+
+voice = Extension(version=1, persons=profile)
+```
+
+- Names use `[a-z0-9][a-z0-9-]{0,31}`. Each namespace has a positive schema version (1 to 65535). Add optional fields compatibly. When their meaning changes, choose a new namespace version. The pack release and file format are independent.
+- Each `defaults` object and each person object may occupy up to 4,096 bytes in the compiler's UTF-8 JSON encoding. The entire `extensions` entry is limited to 2 MiB. Use string keys, arrays, finite numbers, booleans, strings and null, with depth up to 12 below the object root. Encode integers outside the safe range ±(2^53 − 1) as strings.
+- All records ship in the public artifact. Use logical IDs for locally installed resources. Exclude secrets, executable commands, media bytes and machine-specific paths. Treat values from downloaded corpora as untrusted data. The host never runs these values or adds them to model prompts or tool schemas automatically.
+- A plugin requesting `extension = "voice"` receives `context.extension` with `namespace`, `version`, `defaults` and just the current person's `person` record. The two objects stay separate so the consumer defines fallback behavior. A missing person yields `person: null`. Missing or invalid data yields `extension: null`. See [context and usage examples](plugins.md#context).
+
+A normal `./forge build` validates the data against the newly built roster. For static maps only, close clients using the file and run `./forge extensions` from `forge/` to replace the extension entry in an existing file of the same format, pack name and release. An empty mapping removes it. The update preserves personas and units, refreshes the build fingerprint and keeps a matching lexical cache usable. An error rolls back the change. A new fingerprint invalidates the derived model log cache on reopen. Stored messages and saves keep their format. `./forge wording` leaves extension data alone. Older files need no conversion.
+
 ## 8. Guards, reports, and unit testing
 
 Every `forge build` runs five automated guards; any **high-severity** finding or missed `FigureSpec.target` exits with status `1`:
@@ -299,6 +342,7 @@ The writer in `forge/compiler/origo_compiler/folio.py` creates a SQLite `.folio`
 | **Required** | `manifest` (`format_version = 2`), any listed `requires` (`neighbor_expand`), `chunks` (`id`, `ord`, `template`, `page`, `text`), `chunks_fts` (rowid = `ord`) | File is refused with an explicit error naming the missing part. |
 | **Roster & personas** | `persons`, `unit_persons`, `prompts` (`system`, `tone`, `capability`, `lines`, host `in_world`/`meta`/`coldstart`) | Empty roster or read-only library entries; search and neutral host still work. |
 | **Retrieval enrichment** | `aliases`, `cooccur`, `knowledge_scope`, `topic_terms`, `template_stats`, `chunks.span_*` | Plain global BM25 without alias expansion, first-hand boosts, or neighbor widening. |
+| **Plugin data** | `extensions` | Plugins use their local defaults. |
 | **Presentation** | `wording`, `holidays`, `credits`, `*_url_pattern`, `scene_marker`, `user_placeholder`, `clock.year_offset` | Neutral English defaults, initials instead of avatars, citations without links. |
 
 ## 11. Licence and distribution

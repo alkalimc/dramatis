@@ -40,6 +40,9 @@ pub struct Tool {
 /// A validated manifest.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Manifest {
+    /// Empty only for unrestricted manifests.
+    pub packs: Vec<String>,
+    pub extension: Option<String>,
     pub name: String,
     pub version: String,
     pub description: String,
@@ -51,6 +54,7 @@ pub struct Manifest {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct RawTool {
     name: String,
     #[serde(default)]
@@ -62,6 +66,7 @@ struct RawTool {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Raw {
     name: String,
     #[serde(default)]
@@ -69,6 +74,8 @@ struct Raw {
     #[serde(default)]
     description: String,
     protocol: u32,
+    packs: Option<Vec<String>>,
+    extension: Option<String>,
     command: Vec<String>,
     #[serde(default)]
     hooks: Vec<Hook>,
@@ -128,9 +135,21 @@ impl Manifest {
         }
         if raw.protocol != PROTOCOL {
             return Err(format!(
-                "protocol {} is not supported (this build speaks {PROTOCOL})",
+                "protocol {} is not supported (expected {PROTOCOL})",
                 raw.protocol
             ));
+        }
+        if let Some(packs) = &raw.packs
+            && (packs.is_empty() || packs.iter().any(|p| p.trim().is_empty() || p != p.trim()))
+        {
+            return Err("packs must contain one or more exact pack names".into());
+        }
+        if raw
+            .extension
+            .as_deref()
+            .is_some_and(|name| !plugin_name_ok(name))
+        {
+            return Err("invalid extension namespace".into());
         }
         if raw.command.is_empty() || raw.command.iter().any(|a| a.is_empty() || a.len() > 512) {
             return Err("command must be a non-empty list of non-empty strings".into());
@@ -189,6 +208,8 @@ impl Manifest {
             .unwrap_or(TIMEOUT_DEFAULT_MS)
             .clamp(50, TIMEOUT_MAX_MS);
         Ok(Self {
+            packs: raw.packs.unwrap_or_default(),
+            extension: raw.extension,
             name: raw.name,
             version: raw.version,
             description: raw.description,
@@ -197,6 +218,10 @@ impl Manifest {
             timeout: Duration::from_millis(timeout_ms),
             tools,
         })
+    }
+
+    pub fn accepts(&self, pack: &str) -> bool {
+        self.packs.is_empty() || self.packs.iter().any(|p| p == pack)
     }
 
     pub fn takes(&self, hook: Hook) -> bool {
@@ -270,7 +295,7 @@ type = "integer"
     fn rejects_bad_manifests() {
         let bad = |t: &str, folder: &str| Manifest::parse(t, folder).unwrap_err();
         assert!(bad(GOOD, "other").contains("folder"));
-        assert!(bad(&GOOD.replace("protocol = 1", "protocol = 2"), "dice").contains("protocol"));
+        assert!(bad(&GOOD.replace("protocol = 1", "protocol = 3"), "dice").contains("protocol"));
         assert!(bad(&GOOD.replace("\"roll\"", "\"a__b\""), "dice").contains("tool name"));
         assert!(
             bad(&GOOD.replace("hooks = [", "hooks = [\"nope\", "), "dice").contains("plugin.toml")
@@ -283,6 +308,23 @@ type = "integer"
             .contains("command")
         );
         assert!(bad(&GOOD.replace("name = \"dice\"", "name = \"Dice\""), "Dice").contains("name"));
+    }
+
+    #[test]
+    fn validates_hooks_and_scope() {
+        let live = GOOD
+            .replace("message", "message_delta")
+            .replace("prompt\"]", "prompt\", \"turn\", \"history\"]");
+        let scoped = format!("packs = ['toy']\nextension = 'voice'\n{live}");
+        let m = Manifest::parse(&scoped, "dice").unwrap();
+        assert!(m.accepts("toy") && !m.accepts("other"));
+        assert!(m.takes(Hook::Turn) && m.takes(Hook::History) && m.takes(Hook::MessageDelta));
+        assert_eq!(m.extension.as_deref(), Some("voice"));
+        for bad in ["packs = []", "paks = ['toy']", "extension = '../x'"] {
+            assert!(Manifest::parse(&format!("{bad}\n{live}"), "dice").is_err());
+        }
+        let misplaced = live.replace("[[tools]]", "[[tools]]\npacks = ['x']");
+        assert!(Manifest::parse(&misplaced, "dice").is_err());
     }
 
     #[test]

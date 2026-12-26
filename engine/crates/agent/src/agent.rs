@@ -155,7 +155,7 @@ pub struct Agent {
     /// Posts the host asked for during a turn, sent when the turn is over.
     pub(crate) posts: Mutex<Vec<HostPost>>,
     /// The plugin host, when the front end wires one ([`Agent::with_plugins`]).
-    pub(crate) plugins: Option<Arc<dyn plugin_api::Hooks>>,
+    pub(crate) plugins: Option<crate::plugins::Plugins>,
 }
 
 impl Agent {
@@ -257,9 +257,12 @@ impl Agent {
     }
 
     pub(crate) fn emit(&self, e: Event) {
-        // Plugin hook `message`: observe what is posted.
-        if let Event::MessageAdded(added) = &e {
-            self.plugin_message(&added.message);
+        self.emit_scoped(e, None);
+    }
+
+    pub(crate) fn emit_scoped(&self, e: Event, turn: Option<crate::plugins::TurnTag>) {
+        if let Some(plugins) = &self.plugins {
+            plugins.observe(&e, turn);
         }
         self.sink.emit(e);
     }

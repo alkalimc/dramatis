@@ -34,6 +34,7 @@ use crate::endpoint::ChatRole;
 use crate::error::{Error, Result};
 use crate::meter;
 use crate::persona;
+use crate::plugins::TurnTag;
 use crate::request::{self, Call, Image};
 use crate::text::Names;
 use prompt::guard::{self, Guard, Verdict};
@@ -50,6 +51,7 @@ pub(crate) enum LogKind {
 
 /// One flow's model-facing state on one channel.
 pub(crate) struct Turn {
+    pub tag: TurnTag,
     pub channel: ChannelId,
     pub speaker: Actor,
     pub shape: Shape,
@@ -92,6 +94,7 @@ pub(crate) struct Turn {
 impl Turn {
     pub fn new(channel: ChannelId, speaker: Actor, shape: Shape) -> Self {
         Self {
+            tag: TurnTag::new(),
             channel,
             speaker,
             shape,
@@ -131,6 +134,7 @@ impl Turn {
 /// cancelled turn never leaves an indicator behind.
 struct ActivityGuard<'a> {
     agent: &'a Agent,
+    tag: TurnTag,
     channel: ChannelId,
     speaker: Actor,
     ended: bool,
@@ -140,6 +144,7 @@ impl Drop for ActivityGuard<'_> {
     fn drop(&mut self) {
         if !self.ended {
             self.agent.announce(
+                self.tag,
                 self.channel,
                 &self.speaker,
                 ActivityState::Failed {
@@ -1258,12 +1263,16 @@ impl Agent {
         }
         let id = self.message_for(turn)?;
         self.set_activity(turn, ActivityState::Writing);
-        self.emit(Event::MessageDelta(MessageDelta {
-            channel: crate::view::channel_id(turn.channel),
-            message: crate::view::message_id(id),
-            author: crate::view::author(&turn.speaker),
-            delta,
-        }));
+        turn.tag.delta += 1;
+        self.emit_scoped(
+            Event::MessageDelta(MessageDelta {
+                channel: crate::view::channel_id(turn.channel),
+                message: crate::view::message_id(id),
+                author: crate::view::author(&turn.speaker),
+                delta,
+            }),
+            Some(turn.tag),
+        );
         Ok(())
     }
 
@@ -1317,12 +1326,15 @@ impl Agent {
         Ok(())
     }
 
-    fn announce(&self, channel: ChannelId, speaker: &Actor, state: ActivityState) {
-        self.emit(Event::TurnActivity(TurnActivity {
-            channel: crate::view::channel_id(channel),
-            author: crate::view::author(speaker),
-            state,
-        }));
+    fn announce(&self, tag: TurnTag, channel: ChannelId, speaker: &Actor, state: ActivityState) {
+        self.emit_scoped(
+            Event::TurnActivity(TurnActivity {
+                channel: crate::view::channel_id(channel),
+                author: crate::view::author(speaker),
+                state,
+            }),
+            Some(tag),
+        );
     }
 
     /// Announce the turn's activity if it changed. The wrap-up is invisible.
@@ -1330,7 +1342,7 @@ impl Agent {
         if turn.wrapup || turn.activity.as_ref() == Some(&state) {
             return;
         }
-        self.announce(turn.channel, &turn.speaker, state.clone());
+        self.announce(turn.tag, turn.channel, &turn.speaker, state.clone());
         turn.activity = Some(state);
     }
 
@@ -1339,6 +1351,7 @@ impl Agent {
     pub(crate) async fn run(&self, turn: &mut Turn, max_steps: u32) -> Result<()> {
         let mut guard = ActivityGuard {
             agent: self,
+            tag: turn.tag,
             channel: turn.channel,
             speaker: turn.speaker.clone(),
             ended: turn.wrapup,
@@ -1446,7 +1459,10 @@ impl Agent {
         turn.message = None;
         turn.text.clear();
         turn.actions.clear();
-        self.emit(Event::MessageAdded(MessageAdded { message: shown }));
+        self.emit_scoped(
+            Event::MessageAdded(MessageAdded { message: shown }),
+            Some(turn.tag),
+        );
         Ok(())
     }
 

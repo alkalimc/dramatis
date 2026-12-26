@@ -7,6 +7,7 @@ import json
 import os
 import shutil
 import sqlite3
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -16,7 +17,7 @@ from conftest import KNOWN_TERM, build
 from sermo_forge import corpus, segment
 from sermo_forge.archive import Archive
 from sermo_forge.folio import FOLIO_FORMAT_VERSION, Folio
-from sermo_forge.pack import PersonSource
+from sermo_forge.pack import Extension, PersonSource
 from sermo_forge.params import Params
 
 
@@ -192,9 +193,12 @@ def test_bigram_segmenter_on_cjk_placeholders():
     assert seg(han("ABC ab1 D")) == han("AB BC ab1 D")
 
 
-def test_contract_folio(built):
+def test_contract_folio(built, pack):
     """Always checks the shape; with SERMO_CONTRACT_OUT set, also exports the folio
     for the engine's contract tests (`engine/crates/{folio,index}/tests/contract.rs`)."""
+    voice = Extension(version=1, defaults={"locale": "en"}, persons={"Alice": {"profile": "keeper"}})
+    limits = Extension(version=1, defaults={"v": [1e-5] * 584})
+    build(replace(pack, extensions={"voice": voice, "limits": limits}), built)
     m = manifest(built.folio)
     assert {"format_version", "requires", "segmenter", "stopwords", "chunk_count"} <= set(m)
     out = os.environ.get("SERMO_CONTRACT_OUT")

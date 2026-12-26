@@ -229,7 +229,7 @@ Forge looks for an existing `sermo-artifacts/` directory in the workspace. If it
 ## Extending Sermo
 
 - **Write a corpus pack** using the [pack guide](docs/corpus-packs.md) and the [toy pack](forge/tests/toypack/packs/toy/__init__.py).
-- **Write a plugin** using the [plugin guide](docs/plugins.md) and the [dice example](examples/plugins/dice/). Plugins can add tools, prompt lines, output filters or message observers in any language.
+- **Write a plugin** using the [plugin guide](docs/plugins.md) and the [dice example](examples/plugins/dice/). Plugins can add tools, prompt lines and output filters, or observe speaker activity, live text and history changes. Each hook receives a [shared context](docs/plugins.md#context) with optional [pack data](docs/corpus-packs.md#extension-data).
 
 ## Licence
 

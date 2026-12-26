@@ -10,13 +10,12 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, SyncSender};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use plugin_api::{Context, Hooks, Notification, Settings, ToolError};
 pub use plugin_api::{Error, Listing, MESSAGE_CHARS, ToolDecl, clip};
-use plugin_api::{Hooks, Settings, ToolError};
 use serde_json::{Value, json};
 
 use crate::manifest::{Audience, Hook, Manifest, TOOL_SEP};
@@ -30,7 +29,7 @@ pub const FAILURES_MAX: u32 = 3;
 const REFRESH: Duration = Duration::from_millis(1000);
 /// What one hook may spend on all plugins together, per turn.
 const BUDGET: Duration = Duration::from_millis(4000);
-/// Pending `message` notifications; more are dropped.
+/// Pending notifications. Leave room for final messages and state changes.
 const EVENTS_QUEUE: usize = 256;
 
 /// Lines one plugin may add to a turn, the longest line, and all plugins' lines together.
@@ -55,6 +54,8 @@ struct Slot {
 }
 
 struct Found {
+    /// Suppress events queued before the plugin was enabled or changed scope.
+    since: Option<Instant>,
     folder: String,
     manifest: Result<Arc<Manifest>, String>,
 }
@@ -78,7 +79,7 @@ struct Inner {
 /// The plugins of one home. Cheap to share behind an `Arc`.
 pub struct Host {
     inner: Arc<Inner>,
-    events: OnceLock<SyncSender<Value>>,
+    events: OnceLock<crate::queue::Sender<(Instant, Notification)>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -185,10 +186,11 @@ impl Host {
 
     /// The tools of enabled plugins offered to `session` (`Host` or `Persons`), in a
     /// fixed order: by plugin name, then as declared. Starts no process.
-    pub fn tools(&self, session: Audience) -> Vec<ToolDecl> {
+    pub fn tools(&self, session: Audience, pack: &str) -> Vec<ToolDecl> {
         self.inner
-            .enabled_manifests()
+            .enabled_manifests(None)
             .iter()
+            .filter(|m| m.accepts(pack))
             .flat_map(|m| {
                 m.tools
                     .iter()
@@ -209,17 +211,18 @@ impl Host {
 
     // ---- hooks ----
 
-    /// The `prompt` hook: lines to add to this turn's harness entry. `params` is the
-    /// turn's description. Lines are single, short and few; the rest is dropped.
-    pub fn prompt_lines(&self, params: &Value) -> Vec<String> {
+    /// Short lines for the current entry only.
+    pub fn prompt_lines(&self, text: &str, context: &dyn Context) -> Vec<String> {
         let deadline = Instant::now() + BUDGET;
         let mut all = Vec::new();
         let mut room = LINES_TOTAL_CHARS;
-        for m in self.inner.hooked(Hook::Prompt) {
+        for m in self.inner.hooked(Hook::Prompt, context.pack(), None) {
             if Instant::now() >= deadline || room == 0 {
                 break;
             }
-            let Ok(reply) = self.inner.request(&m, "prompt", params.clone(), deadline) else {
+            let params = json!({"text":clip(text, MESSAGE_CHARS),
+                "context":context.fields(m.extension.as_deref())});
+            let Ok(reply) = self.inner.request(&m, "prompt", params, deadline) else {
                 continue;
             };
             let Some(lines) = reply.get("lines").and_then(Value::as_array) else {
@@ -244,16 +247,17 @@ impl Host {
         tool: &str,
         arguments: &str,
         output: String,
-        context: &Value,
+        context: &dyn Context,
     ) -> String {
         let deadline = Instant::now() + BUDGET;
         let arguments = serde_json::from_str::<Value>(arguments)
             .unwrap_or_else(|_| Value::String(clip(arguments, OUTPUT_CHARS)));
         let mut output = output;
-        for m in self.inner.hooked(Hook::ToolResult) {
+        for m in self.inner.hooked(Hook::ToolResult, context.pack(), None) {
             if Instant::now() >= deadline {
                 break;
             }
+            let context = context.fields(m.extension.as_deref());
             let params = json!({
                 "tool": tool,
                 "arguments": arguments,
@@ -276,22 +280,27 @@ impl Host {
         session: Audience,
         name: &str,
         arguments: &str,
-        context: &Value,
+        context: &dyn Context,
     ) -> Result<String, Fail> {
         let (plugin, tool) = name.split_once(TOOL_SEP).ok_or(Fail::Off)?;
         let m = self
             .inner
-            .enabled_manifests()
+            .enabled_manifests(None)
             .into_iter()
             .find(|m| {
                 m.name == plugin
+                    && m.accepts(context.pack())
                     && m.tools
                         .iter()
                         .any(|t| t.name == tool && t.audience.includes(session))
             })
             .ok_or(Fail::Off)?;
+        let context = context.fields(m.extension.as_deref());
         let arguments = serde_json::from_str::<Value>(arguments)
             .map_err(|e| Fail::BadReply(format!("arguments: {e}")))?;
+        if !arguments.is_object() {
+            return Err(Fail::BadReply("expected an arguments object".into()));
+        }
         let params = json!({"tool": tool, "arguments": arguments, "context": context});
         let deadline = Instant::now() + START_TIMEOUT + m.timeout;
         let reply = self.inner.request(&m, "tool", params, deadline)?;
@@ -301,28 +310,36 @@ impl Host {
         }
     }
 
-    /// The `message` hook: tell plugins a message was posted. Never waits: the event is
-    /// queued for a worker thread and dropped when the queue is full.
-    pub fn message(&self, event: Value) {
-        if !self.interested(Hook::Message) {
+    /// Notifications never wait on a process or a directory scan.
+    pub fn notify(&self, event: Notification) {
+        let hook = event.hook;
+        if matches!(hook, Hook::Prompt | Hook::ToolResult) || !self.interested(hook) {
             return;
         }
         let tx = self.events.get_or_init(|| {
-            let (tx, rx) = mpsc::sync_channel::<Value>(EVENTS_QUEUE);
+            let (tx, rx) = crate::queue::bounded::<(Instant, Notification)>(EVENTS_QUEUE);
             let inner = self.inner.clone();
-            // Dropping the receiver also makes try_send fail harmlessly on spawn failure.
+            // One FIFO keeps deltas before the final message and the end of the turn.
             let _ = thread::Builder::new()
                 .name("sermo-plugin-events".into())
                 .spawn(move || {
-                    for event in rx {
-                        for m in inner.hooked(Hook::Message) {
-                            inner.notify(&m, "message", event.clone());
+                    for (at, event) in rx {
+                        let hook = event.hook;
+                        for m in inner.hooked(hook, event.context.pack(), Some(at)) {
+                            let mut params = event.params.clone();
+                            if let Some(fields) = params.as_object_mut() {
+                                fields.insert(
+                                    "context".into(),
+                                    event.context.fields(m.extension.as_deref()),
+                                );
+                                inner.notify(&m, hook.name(), params);
+                            }
                         }
                     }
                 });
             tx
         });
-        let _ = tx.try_send(event);
+        let _ = tx.send((Instant::now(), event), hook == Hook::MessageDelta);
     }
 }
 
@@ -349,15 +366,21 @@ impl Hooks for Host {
             })
     }
 
-    fn tools(&self, session: Audience) -> Vec<ToolDecl> {
-        Host::tools(self, session)
+    fn tools(&self, session: Audience, pack: &str) -> Vec<ToolDecl> {
+        Host::tools(self, session, pack)
     }
 
-    fn prompt_lines(&self, params: &Value) -> Vec<String> {
-        Host::prompt_lines(self, params)
+    fn prompt_lines(&self, text: &str, context: &dyn Context) -> Vec<String> {
+        Host::prompt_lines(self, text, context)
     }
 
-    fn tool_result(&self, tool: &str, arguments: &str, output: String, context: &Value) -> String {
+    fn tool_result(
+        &self,
+        tool: &str,
+        arguments: &str,
+        output: String,
+        context: &dyn Context,
+    ) -> String {
         Host::tool_result(self, tool, arguments, output, context)
     }
 
@@ -366,7 +389,7 @@ impl Hooks for Host {
         session: Audience,
         name: &str,
         arguments: &str,
-        context: &Value,
+        context: &dyn Context,
     ) -> Result<String, ToolError> {
         Host::call_tool(self, session, name, arguments, context).map_err(|e| match e {
             Fail::Plugin(why) => ToolError::Refused(why),
@@ -374,8 +397,8 @@ impl Hooks for Host {
         })
     }
 
-    fn message(&self, event: Value) {
-        Host::message(self, event);
+    fn notify(&self, event: Notification) {
+        Host::notify(self, event);
     }
 }
 
@@ -434,6 +457,7 @@ impl Inner {
                     continue;
                 }
                 found.push(Found {
+                    since: None,
                     folder: folder.to_owned(),
                     manifest: Manifest::load(&path).map(Arc::new),
                 });
@@ -441,6 +465,20 @@ impl Inner {
         }
         found.sort_by(|a, b| a.folder.cmp(&b.folder));
         let enabled = self.read_enabled();
+        if snap.at.is_some() {
+            for f in &mut found {
+                f.since = match snap.found.iter().find(|prev| prev.folder == f.folder) {
+                    Some(prev)
+                        if snap.enabled.contains(&f.folder) && prev.manifest == f.manifest =>
+                    {
+                        // Preserve identity only through uninterrupted use of this manifest.
+                        f.manifest = prev.manifest.clone();
+                        prev.since
+                    }
+                    _ => Some(Instant::now()),
+                };
+            }
+        }
         for (name, slot) in lock(&self.slots).iter() {
             let live = enabled.contains(name)
                 && found
@@ -460,27 +498,30 @@ impl Inner {
         };
     }
 
-    fn enabled_manifests(&self) -> Vec<Arc<Manifest>> {
+    fn enabled_manifests(&self, queued: Option<Instant>) -> Vec<Arc<Manifest>> {
         self.refresh(false);
         let snap = lock(&self.snapshot);
         snap.found
             .iter()
             .filter(|f| snap.enabled.contains(&f.folder))
+            .filter(|f| !matches!((queued, f.since), (Some(at), Some(start)) if at < start))
             .filter_map(|f| f.manifest.as_ref().ok().cloned())
             .collect()
     }
 
     /// Enabled, running-capable plugins that take `hook`.
-    fn hooked(&self, hook: Hook) -> Vec<Arc<Manifest>> {
-        self.enabled_manifests()
+    fn hooked(&self, hook: Hook, pack: &str, queued: Option<Instant>) -> Vec<Arc<Manifest>> {
+        self.enabled_manifests(queued)
             .into_iter()
-            .filter(|m| m.takes(hook) && !lock(&self.slot(&m.name).health).stopped)
+            .filter(|m| {
+                m.accepts(pack) && m.takes(hook) && !lock(&self.slot(&m.name).health).stopped
+            })
             .collect()
     }
 
     fn with_proc<T>(
         &self,
-        m: &Manifest,
+        m: &Arc<Manifest>,
         deadline: Instant,
         f: impl FnOnce(&mut Proc) -> Result<T, Fail>,
     ) -> Result<T, Fail> {
@@ -488,8 +529,16 @@ impl Inner {
         let mut guard = slot.proc.try_lock_until(deadline).ok_or(Fail::Timeout)?;
         // The plugin could have been disabled or stopped while this request waited.
         // A timeout in the queue is not a process failure.
-        if !lock(&self.snapshot).enabled.contains(&m.name) {
-            return Err(Fail::Off);
+        {
+            let snap = lock(&self.snapshot);
+            if !snap.enabled.contains(&m.name)
+                || !snap
+                    .found
+                    .iter()
+                    .any(|f| f.manifest.as_ref().is_ok_and(|live| Arc::ptr_eq(live, m)))
+            {
+                return Err(Fail::Off);
+            }
         }
         if lock(&slot.health).stopped {
             return Err(Fail::Stopped);
@@ -498,6 +547,13 @@ impl Inner {
             return Err(Fail::Timeout);
         }
         let out = (|| {
+            // A manifest edit can change both the handshake and the data scope.
+            if guard
+                .as_ref()
+                .is_some_and(|p| !Arc::ptr_eq(p.manifest(), m))
+            {
+                *guard = None;
+            }
             if guard.is_none() {
                 let log = self
                     .logs
@@ -515,6 +571,8 @@ impl Inner {
         })();
         let mut health = lock(&slot.health);
         match &out {
+            // An oversized outbound context says nothing about process health.
+            Err(Fail::RequestTooLong) => {}
             Ok(_) => health.failures = 0,
             // The plugin answered, with an error of its own: it is alive.
             Err(Fail::Plugin(_)) => health.failures = 0,
@@ -533,7 +591,7 @@ impl Inner {
 
     fn request(
         &self,
-        m: &Manifest,
+        m: &Arc<Manifest>,
         method: &str,
         params: Value,
         deadline: Instant,
@@ -543,7 +601,7 @@ impl Inner {
         })
     }
 
-    fn notify(&self, m: &Manifest, method: &str, params: Value) {
+    fn notify(&self, m: &Arc<Manifest>, method: &str, params: Value) {
         let _ = self.with_proc(m, Instant::now() + START_TIMEOUT, |p| {
             p.notify(method, params)
         });
@@ -563,10 +621,43 @@ mod tests {
         let _in_use = slot.proc.lock();
         let deadline = Instant::now() + Duration::from_millis(5);
         assert_eq!(
-            host.inner.request(&manifest, "prompt", json!({}), deadline),
+            host.inner
+                .request(&Arc::new(manifest), "prompt", json!({}), deadline),
             Err(Fail::Timeout)
         );
         assert_eq!(lock(&slot.health).failures, 0);
+    }
+
+    #[test]
+    fn reenable_invalidates_work_already_selected_by_the_dispatcher() {
+        let dir = std::env::temp_dir().join(format!("sermo-reactivate-{}", std::process::id()));
+        let folder = dir.join("probe");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(
+            folder.join("plugin.toml"),
+            "name = 'probe'\ncommand = ['unused']\nhooks = ['message']",
+        )
+        .unwrap();
+        let host = Host::new(dir.clone(), None, "test");
+        host.set_enabled("probe", true).unwrap();
+        let queued = Instant::now();
+        let old = host
+            .inner
+            .hooked(Hook::Message, "toy", Some(queued))
+            .pop()
+            .unwrap();
+        host.list();
+        assert!(Arc::ptr_eq(&old, &host.inner.enabled_manifests(None)[0]));
+        host.set_enabled("probe", false).unwrap();
+        host.set_enabled("probe", true).unwrap();
+        assert!(host.inner.enabled_manifests(Some(queued)).is_empty());
+        assert_eq!(host.inner.enabled_manifests(None).len(), 1);
+        assert_eq!(
+            host.inner
+                .request(&old, "prompt", json!({}), Instant::now() + BUDGET),
+            Err(Fail::Off)
+        );
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

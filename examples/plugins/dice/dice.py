@@ -10,9 +10,15 @@ import json
 import random
 import re
 import sys
+from collections import OrderedDict
 
 EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
-seen = 0  # messages this process has been told about (a plugin may keep state)
+counts = OrderedDict()  # Bound state across channels and save switches.
+
+
+def channel(params):
+    context = params["context"]
+    return context["session_id"], context["channel"]["id"]
 
 
 def initialize(params):
@@ -21,9 +27,10 @@ def initialize(params):
 
 def prompt(params):
     # Lines for the turn's harness entry. Keep them short; the host cuts them anyway.
+    seen = counts.get(channel(params), 0)
     if seen == 0:
         return {"lines": []}
-    return {"lines": [f"Note from the dice plugin: {seen} messages have been posted so far."]}
+    return {"lines": [f"Note from the dice plugin: {seen} messages observed here."]}
 
 
 def tool(params):
@@ -49,8 +56,10 @@ def tool_result(params):
 
 
 def message(params):
-    global seen
-    seen += 1
+    key = channel(params)
+    counts[key] = counts.pop(key, 0) + 1
+    if len(counts) > 128:
+        counts.popitem(last=False)
 
 
 METHODS = {"initialize": initialize, "prompt": prompt, "tool": tool, "tool_result": tool_result}

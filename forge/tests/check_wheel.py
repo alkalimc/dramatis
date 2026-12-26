@@ -56,7 +56,7 @@ def check_wheel(dist: Path) -> None:
     assert Path(host.__file__).is_relative_to(installed)
     assert host.ENV_PACK == "SERMO_PACK" and wording_keys()
     runner = CliRunner()
-    for command in ("build", "persona", "wording"):
+    for command in ("build", "persona", "wording", "extensions"):
         result = runner.invoke(cli.app, [command, "--help"])
         assert result.exit_code == 0, result.output
 

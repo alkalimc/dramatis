@@ -5,7 +5,7 @@
 //! `plugins/enabled.toml`). Enabled, it is started on first use as a child process and
 //! spoken to in lines of JSON over its stdin and stdout ([`process`]). The hooks
 //! ([`host`]): lines for a turn's harness entry (`prompt`), a say over a tool's result
-//! (`tool_result`), tools of its own (`tool`) and a tap on posted messages (`message`).
+//! (`tool_result`), tools of its own (`tool`) and queued notifications for turns, visible text and history.
 //!
 //! The engine crates never link plugin code, and a plugin never sees the keychain: the
 //! process gets a minimal environment. Every call is bounded in time and size, and any
@@ -14,6 +14,7 @@
 pub mod host;
 pub mod manifest;
 pub mod process;
+mod queue;
 
 pub use host::{Error, Host, Listing, ToolDecl};
 pub use manifest::{Audience, Hook, Manifest, PROTOCOL, TOOL_SEP};
