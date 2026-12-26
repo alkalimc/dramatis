@@ -86,10 +86,10 @@ impl Client {
     }
 
     fn key(&self, profile: &Profile) -> Result<Option<Secret>> {
-        profile
-            .validate()
+        let origin = profile
+            .credential_origin()
             .map_err(|e| Error::Invalid(e.to_string()))?;
-        self.keys.get(&profile.name)
+        self.keys.get(&profile.name, &origin)
     }
 
     /// Listing is a profile operation and requires no selected model.
@@ -156,7 +156,9 @@ impl Target {
 
 /// Resolve a profile's API key. Local endpoints may use no key.
 pub trait Keys: Send + Sync {
-    fn get(&self, profile: &str) -> Result<Option<Secret>>;
+    /// Only the origin is needed to partition a cache. Paths, query parameters
+    /// and protocol choices are never passed to a credential reader.
+    fn get(&self, profile: &str, origin: &str) -> Result<Option<Secret>>;
 }
 
 /// Keys held in memory.
@@ -164,7 +166,7 @@ pub trait Keys: Send + Sync {
 pub struct StaticKeys(pub Vec<(String, Secret)>);
 
 impl Keys for StaticKeys {
-    fn get(&self, profile: &str) -> Result<Option<Secret>> {
+    fn get(&self, profile: &str, _: &str) -> Result<Option<Secret>> {
         Ok(self
             .0
             .iter()
@@ -204,10 +206,10 @@ mod tests {
     #[test]
     fn credentials_are_scoped_to_the_profile() {
         let keys = StaticKeys(vec![("p".into(), Secret::new("k"))]);
-        let k = keys.get("p").unwrap().unwrap();
+        let k = keys.get("p", "https://example.invalid").unwrap().unwrap();
         assert_eq!(k.expose(), "k");
         assert_eq!(k.expose().as_ptr(), keys.0[0].1.expose().as_ptr());
-        assert!(keys.get("q").unwrap().is_none());
+        assert!(keys.get("q", "https://example.invalid").unwrap().is_none());
     }
 
     #[test]

@@ -13,7 +13,7 @@ use llm::Transport;
 use llm::transport::{HttpRequest, Method};
 
 use crate::http::{Http, Network, Proxy, host_port, is_loopback};
-use crate::keychain;
+use crate::keychain::{Cached, Store, System};
 
 /// How long a reachability probe waits for the endpoint's host.
 const PROBE: Duration = Duration::from_millis(1500);
@@ -27,16 +27,16 @@ const TEST_TEXT: &str = "Reply with the single word: ready";
 const TEST_SHOWN: usize = 80;
 
 /// The system keychain, under the same service and accounts the agent reads.
-pub struct Keys;
+pub(crate) struct Keys<S = System>(pub(crate) Cached<S>);
 
-impl model::Keys for Keys {
-    fn get(&self, profile: &str) -> llm::Result<Option<llm::Secret>> {
+impl<S: Store> model::Keys for Keys<S> {
+    fn get(&self, profile: &str, origin: &str) -> llm::Result<Option<llm::Secret>> {
         // Credentials for the network proxy never belong in model requests,
         // even if a hand-edited configuration bypassed profile validation.
         if !api::endpoints::valid_profile_name(profile) {
             return Err(llm::Error::Invalid("reserved profile name".into()));
         }
-        keychain::get(profile)
+        self.0.get_at(profile, origin)
     }
 }
 
@@ -49,17 +49,17 @@ fn failed(e: llm::Error) -> ApiError {
     }
 }
 
-impl KeyStore for Keys {
+impl<S: Store + 'static> KeyStore for Keys<S> {
     fn set(&self, profile: &str, key: &str) -> ApiResult<()> {
-        keychain::set(profile, key).map_err(failed)
+        self.0.set(profile, key).map_err(failed)
     }
 
     fn exists(&self, profile: &str) -> ApiResult<bool> {
-        keychain::has(profile).map_err(failed)
+        self.0.has(profile).map_err(failed)
     }
 
     fn delete(&self, profile: &str) -> ApiResult<()> {
-        keychain::delete(profile).map_err(failed)
+        self.0.delete(profile).map_err(failed)
     }
 
     fn rename(&self, from: &str, to: &str) -> ApiResult<()> {
@@ -68,7 +68,7 @@ impl KeyStore for Keys {
                 field: "name".into(),
             });
         }
-        keychain::rename(from, to).map_err(failed)
+        self.0.rename(from, to).map_err(failed)
     }
 }
 
@@ -94,11 +94,12 @@ fn network_of(setting: &NetworkSetting, password: Option<String>) -> Network {
     }
 }
 
-fn proxy_password(setting: &NetworkSetting) -> Option<String> {
+fn proxy_password(setting: &NetworkSetting, keys: &Keys) -> Option<String> {
     if setting.mode != NetworkMode::Manual || setting.username.trim().is_empty() {
         return None;
     }
-    keychain::get(PROXY_ACCOUNT)
+    keys.0
+        .get_at(PROXY_ACCOUNT, &setting.proxy)
         .ok()
         .flatten()
         .map(|k| k.expose().to_owned())
@@ -107,8 +108,8 @@ fn proxy_password(setting: &NetworkSetting) -> Option<String> {
 /// The real transport for a saved network choice. A choice that cannot be built (a
 /// proxy address edited by hand into nonsense) leaves the system's way in place rather
 /// than keeping the app from starting.
-pub(crate) fn http_for(setting: &NetworkSetting) -> ApiResult<Http> {
-    let network = network_of(setting, proxy_password(setting));
+pub(crate) fn http_for(setting: &NetworkSetting, keys: &Keys) -> ApiResult<Http> {
+    let network = network_of(setting, proxy_password(setting, keys));
     Http::with_network(&network)
         .or_else(|_| Http::new())
         .map_err(failed)
@@ -257,7 +258,7 @@ fn classify(e: &llm::Error) -> TestFailure {
 /// (avatars) go through the shared client.
 pub(crate) enum Net {
     /// The system client can be reconfigured while requests are in flight.
-    Http(Arc<Http>),
+    Http(Arc<Http>, Arc<Keys>),
     /// Injected transports control their own connections.
     External(Arc<dyn Transport>),
 }
@@ -265,7 +266,7 @@ pub(crate) enum Net {
 impl Net {
     pub(crate) fn transport(&self) -> Arc<dyn Transport> {
         match self {
-            Self::Http(http) => http.clone(),
+            Self::Http(http, _) => http.clone(),
             Self::External(transport) => transport.clone(),
         }
     }
@@ -293,8 +294,8 @@ impl NetPort for Net {
     }
 
     fn set_network(&self, setting: &NetworkSetting) -> Result<(), String> {
-        if let Self::Http(http) = self {
-            let network = network_of(setting, proxy_password(setting));
+        if let Self::Http(http, keys) = self {
+            let network = network_of(setting, proxy_password(setting, keys));
             http.set_network(&network).map_err(|e| e.to_string())?;
         }
         Ok(())
@@ -329,7 +330,7 @@ mod tests {
     async fn unavailable_key_store_stops_the_probe_before_transport() {
         struct Locked;
         impl model::Keys for Locked {
-            fn get(&self, _: &str) -> llm::Result<Option<llm::Secret>> {
+            fn get(&self, _: &str, _: &str) -> llm::Result<Option<llm::Secret>> {
                 Err(llm::Error::Keychain("locked".into()))
             }
         }

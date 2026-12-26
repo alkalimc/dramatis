@@ -247,17 +247,24 @@ pub fn same_origin(first: &str, second: &str) -> bool {
 
 impl Profile {
     pub fn validate(&self) -> Result<(), Error> {
+        self.checked_address().map(drop)
+    }
+
+    /// The validated credential scope contains only scheme, host and effective port.
+    pub fn credential_origin(&self) -> Result<String, Error> {
+        Ok(self.checked_address()?.origin().ascii_serialization())
+    }
+
+    fn checked_address(&self) -> Result<url::Url, Error> {
         if !valid_profile_name(&self.name) {
             return Err(Error::InvalidProfileName);
         }
-        if !valid_base_url(&self.base_url) {
-            return Err(Error::InvalidAddress);
-        }
+        let url = address(&self.base_url).ok_or(Error::InvalidAddress)?;
         let mut ids = BTreeSet::new();
         if !self.models.iter().all(|m| ids.insert(&m.id)) {
             return Err(Error::DuplicateModel);
         }
-        Ok(())
+        Ok(url)
     }
 }
 

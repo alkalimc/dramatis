@@ -26,7 +26,7 @@ use std::sync::Arc;
 use agent::{Agent, Clock, Config, NoSink, Parts};
 use futures::StreamExt;
 use llm::transport::{HttpRequest, HttpResponse, StreamResponse, Transport};
-use model_service::{Http, Keys};
+use model_service::Http;
 
 struct UtcClock;
 
@@ -153,19 +153,18 @@ async fn two_turns_and_a_wrapup_hit_the_cache() {
         index,
         config,
         endpoints,
-        models: model::Client::new(
+        models: model_service::connect(
             if std::env::var_os("SERMO_SMOKE_USAGE").is_some()
                 || std::env::var_os("SERMO_SMOKE_DUMP").is_some()
             {
-                llm::Llm::new(
-                    Arc::new(ShowUsage(Http::new().unwrap())),
-                    Default::default(),
-                )
+                Some(Arc::new(ShowUsage(Http::new().unwrap())))
             } else {
-                llm::Llm::new(Arc::new(Http::new().unwrap()), Default::default())
+                None
             },
-            Arc::new(Keys),
-        ),
+            &Default::default(),
+        )
+        .unwrap()
+        .client,
         sink: Arc::new(NoSink),
         clock: Arc::new(UtcClock),
     })

@@ -234,7 +234,7 @@ async fn broken_pagination_never_returns_a_partial_list_or_loops() {
 async fn invalid_profiles_never_reach_the_keychain_or_transport() {
     struct Unreadable;
     impl model::Keys for Unreadable {
-        fn get(&self, _: &str) -> llm::Result<Option<Secret>> {
+        fn get(&self, _: &str, _: &str) -> llm::Result<Option<Secret>> {
             panic!("invalid profile reached the credential reader")
         }
     }

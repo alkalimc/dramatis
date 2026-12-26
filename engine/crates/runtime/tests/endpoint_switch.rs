@@ -49,7 +49,8 @@ impl KeyStore for Keys {
 }
 
 impl model::Keys for Keys {
-    fn get(&self, profile: &str) -> llm::Result<Option<Secret>> {
+    fn get(&self, profile: &str, origin: &str) -> llm::Result<Option<Secret>> {
+        assert_eq!(origin, "https://original.invalid");
         self.reads.fetch_add(1, Ordering::Relaxed);
         assert_eq!(profile, PROFILE);
         Ok(self.key.lock().unwrap().clone())

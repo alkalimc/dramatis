@@ -2,12 +2,12 @@
 //! A key is never read from the environment or a file, and never printed.
 //!
 //! Each read of a legacy keychain item can raise a macOS password prompt, so a key is
-//! read at most once per process: the first `get` keeps it in memory, `set` and `delete`
-//! keep the copy in step. Asking whether a key exists (`has`) requests only attributes.
+//! cached per runtime and server origin. Changing a key or reassigning an account
+//! invalidates the cached value. Asking whether a key exists (`has`) requests only attributes.
 //! A locked desktop credential store may still prompt for an unlock.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 
 use llm::{Error, Result, Secret};
 
@@ -19,7 +19,7 @@ pub fn account(profile: &str) -> String {
 }
 
 /// Where keys are kept. The system keychain in production, a fake in tests.
-trait Store: Send + Sync {
+pub(crate) trait Store: Send + Sync {
     /// `None` when the profile has no stored key. May prompt.
     fn read(&self, profile: &str) -> Result<Option<Secret>>;
     /// Whether a key is stored, without reading it.
@@ -31,18 +31,23 @@ trait Store: Send + Sync {
 /// Serialize a profile's store accesses and cache updates. A slow first read must
 /// never put a stale key back after another thread deletes or replaces it. A prompt
 /// for one profile still allows unrelated profiles to proceed.
-type Slot = Arc<Mutex<Option<Secret>>>;
+struct Entry {
+    origin: String,
+    secret: Secret,
+}
+
+type Slot = Arc<Mutex<Option<Entry>>>;
 
 /// A store with the keys it has read held in memory. Absent keys are not remembered:
 /// another process (the app, the terminal client) may add one at any time, and looking
 /// for a missing item never prompts.
-struct Cached<S> {
+pub(crate) struct Cached<S> {
     store: S,
     keys: Mutex<HashMap<String, Slot>>,
 }
 
 impl<S: Store> Cached<S> {
-    fn new(store: S) -> Self {
+    pub(crate) fn new(store: S) -> Self {
         Self {
             store,
             keys: Mutex::default(),
@@ -60,7 +65,7 @@ impl<S: Store> Cached<S> {
     fn with_slot<T>(
         &self,
         profile: &str,
-        operation: impl FnOnce(&mut Option<Secret>) -> Result<T>,
+        operation: impl FnOnce(&mut Option<Entry>) -> Result<T>,
     ) -> Result<T> {
         let slot = self.slot(profile);
         let mut key = slot.lock().unwrap_or_else(|e| e.into_inner());
@@ -80,50 +85,61 @@ impl<S: Store> Cached<S> {
         result
     }
 
-    fn get(&self, profile: &str) -> Result<Option<Secret>> {
-        self.with_slot(profile, |key| {
-            if key.is_none() {
-                *key = self.store.read(profile)?;
+    pub(crate) fn get_at(&self, profile: &str, origin: &str) -> Result<Option<Secret>> {
+        self.with_slot(profile, |cached| {
+            if let Some(entry) = cached
+                && entry.origin == origin
+            {
+                return Ok(Some(entry.secret.clone()));
             }
-            Ok(key.clone())
+            *cached = None;
+            let secret = self.store.read(profile)?;
+            if let Some(key) = &secret {
+                *cached = Some(Entry {
+                    origin: origin.to_owned(),
+                    secret: key.clone(),
+                });
+            }
+            Ok(secret)
         })
     }
 
-    fn has(&self, profile: &str) -> Result<bool> {
-        self.with_slot(profile, |key| {
-            Ok(key.is_some() || self.store.exists(profile)?)
+    pub(crate) fn has(&self, profile: &str) -> Result<bool> {
+        self.with_slot(profile, |cached| {
+            // A different client may have moved the item without notifying us.
+            let present = self.store.exists(profile)?;
+            if !present {
+                *cached = None;
+            }
+            Ok(present)
         })
     }
 
-    fn set(&self, profile: &str, key: &str) -> Result<()> {
+    pub(crate) fn set(&self, profile: &str, key: &str) -> Result<()> {
         self.with_slot(profile, |cached| {
             *cached = None;
-            self.store.write(profile, key)?;
-            *cached = Some(Secret::new(key));
-            Ok(())
+            self.store.write(profile, key)
         })
     }
 
     /// Lock both accounts in a fixed order. The destination must be unused,
     /// so a failed source deletion can safely roll the new entry back.
-    fn rename(&self, from: &str, to: &str) -> Result<()> {
+    pub(crate) fn rename(&self, from: &str, to: &str) -> Result<()> {
         if from == to {
             return Ok(());
         }
-        let move_key = |src: &mut Option<Secret>, dst: &mut Option<Secret>| {
-            if dst.is_some() || self.store.exists(to)? {
+        let move_key = |src: &mut Option<Entry>, dst: &mut Option<Entry>| {
+            *src = None;
+            *dst = None;
+            if self.store.exists(to)? {
                 return Err(Error::Keychain("destination account is occupied".into()));
             }
-            if src.is_none() {
-                *src = self.store.read(from)?;
-            }
-            if let Some(key) = src.as_ref() {
+            if let Some(key) = self.store.read(from)? {
                 self.store.write(to, key.expose())?;
                 if let Err(error) = self.store.remove(from) {
                     self.store.remove(to)?;
                     return Err(error);
                 }
-                *dst = src.take();
             }
             Ok(())
         };
@@ -134,7 +150,7 @@ impl<S: Store> Cached<S> {
         }
     }
 
-    fn delete(&self, profile: &str) -> Result<()> {
+    pub(crate) fn delete(&self, profile: &str) -> Result<()> {
         self.with_slot(profile, |key| {
             *key = None;
             self.store.remove(profile)
@@ -146,7 +162,7 @@ fn failed(e: impl ToString) -> Error {
     Error::Keychain(e.to_string())
 }
 
-struct System;
+pub(crate) struct System;
 
 impl System {
     fn entry(service: &str, profile: &str) -> Result<keyring::Entry> {
@@ -257,42 +273,15 @@ impl Store for System {
     }
 }
 
-fn system() -> &'static Cached<System> {
-    static KEYS: OnceLock<Cached<System>> = OnceLock::new();
-    KEYS.get_or_init(|| Cached::new(System))
-}
-
-/// `None` when the profile has no stored key. Prompts at most once per profile and
-/// process.
-pub fn get(profile: &str) -> Result<Option<Secret>> {
-    system().get(profile)
-}
-
-/// Whether the profile has a stored key. A locked store may require unlocking.
-pub fn has(profile: &str) -> Result<bool> {
-    system().has(profile)
-}
-
-pub fn set(profile: &str, key: &str) -> Result<()> {
-    system().set(profile, key)
-}
-
-pub fn rename(from: &str, to: &str) -> Result<()> {
-    system().rename(from, to)
-}
-
-pub fn delete(profile: &str) -> Result<()> {
-    system().delete(profile)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    const SERVER: &str = "https://example.invalid";
     use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 
-    #[derive(Default)]
+    #[derive(Clone, Default)]
     struct Fake {
-        items: Mutex<HashMap<String, String>>,
+        items: Arc<Mutex<HashMap<String, String>>>,
         reads: Arc<AtomicUsize>,
         probes: Arc<AtomicUsize>,
         locked: Option<String>,
@@ -329,30 +318,94 @@ mod tests {
         (Cached::new(fake), reads, probes)
     }
 
+    #[tokio::test]
+    async fn a_reopened_profile_and_settings_probe_never_reuse_another_servers_cached_key() {
+        use crate::ports::{Keys, Models};
+        use api::endpoints::{Profile, WireApi};
+        use api::port::LlmPort;
+        use api::views::TestFailure;
+        use llm::{Llm, MemoryTransport, Retry};
+
+        let store = Fake::default();
+        let current = Arc::new(Keys(Cached::new(store.clone())));
+        let writer = Cached::new(store.clone());
+        let network = Arc::new(MemoryTransport::new([]));
+        let client = model::Client::new(Llm::new(network.clone(), Retry::none()), current.clone());
+        let settings = Models {
+            client: client.clone(),
+        };
+        let mut profile = Profile {
+            name: "shared".into(),
+            base_url: "https://first.invalid/v1".into(),
+            wire_api: WireApi::Chat,
+            models: vec![],
+        };
+        writer.set("shared", "first").unwrap();
+        assert!(client.bind(&profile, "m").unwrap().has_key());
+        profile.base_url = "https://FIRST.invalid:443/gateway?tenant=two".into();
+        assert!(client.bind(&profile, "m").unwrap().has_key());
+        assert_eq!(store.reads.load(SeqCst), 1);
+
+        // A second runtime moves the first account and reuses its old name.
+        writer.rename("shared", "moved").unwrap();
+        profile.base_url = "https://second.invalid/v1".into();
+        assert_eq!(
+            settings.probe(&profile, "m").await.unwrap().failure,
+            Some(TestFailure::Key)
+        );
+        assert!(network.sent().is_empty());
+        assert!(!client.bind(&profile, "m").unwrap().has_key());
+        assert!(!current.0.has("shared").unwrap());
+
+        // A fresh runtime gets its own cache. The original instance also
+        // consults the store again instead of reusing the first entry.
+        writer.set("shared", "second").unwrap();
+        let reopened = Cached::new(store);
+        for cache in [&current.0, &reopened] {
+            assert_eq!(
+                cache
+                    .get_at("shared", "https://second.invalid")
+                    .unwrap()
+                    .unwrap()
+                    .expose(),
+                "second"
+            );
+        }
+    }
+
+    #[test]
+    fn a_rename_uses_the_current_store_value_after_an_external_change() {
+        let (c, _, _) = cache(&[("a", "previous")]);
+        c.get_at("a", "https://first.invalid").unwrap();
+        c.store.write("a", "current").unwrap();
+        c.rename("a", "b").unwrap();
+        assert_eq!(c.store.read("b").unwrap().unwrap().expose(), "current");
+    }
+
     #[test]
     fn renaming_never_overwrites_another_account_or_leaves_a_copy_on_failure() {
         let (mut c, _, _) = cache(&[("a", "ka"), ("b", "kb")]);
         assert!(c.rename("a", "b").is_err());
-        assert_eq!(c.get("b").unwrap().unwrap().expose(), "kb");
+        assert_eq!(c.get_at("b", SERVER).unwrap().unwrap().expose(), "kb");
         c.store.locked = Some("a".into());
         assert!(c.rename("a", "c").is_err());
         assert!(!c.has("c").unwrap());
-        assert_eq!(c.get("a").unwrap().unwrap().expose(), "ka");
+        assert_eq!(c.get_at("a", SERVER).unwrap().unwrap().expose(), "ka");
         c.store.locked = None;
         c.rename("a", "c").unwrap();
         assert!(!c.has("a").unwrap());
-        assert_eq!(c.get("c").unwrap().unwrap().expose(), "ka");
+        assert_eq!(c.get_at("c", SERVER).unwrap().unwrap().expose(), "ka");
         c.rename("c", "a").unwrap();
         assert!(!c.has("c").unwrap());
-        assert_eq!(c.get("a").unwrap().unwrap().expose(), "ka");
+        assert_eq!(c.get_at("a", SERVER).unwrap().unwrap().expose(), "ka");
     }
 
     #[test]
     fn many_turns_read_each_profile_once() {
         let (c, reads, _) = cache(&[("a", "ka"), ("b", "kb"), ("unused", "ku")]);
         for _ in 0..50 {
-            assert_eq!(c.get("a").unwrap().unwrap().expose(), "ka");
-            assert_eq!(c.get("b").unwrap().unwrap().expose(), "kb");
+            assert_eq!(c.get_at("a", SERVER).unwrap().unwrap().expose(), "ka");
+            assert_eq!(c.get_at("b", SERVER).unwrap().unwrap().expose(), "kb");
         }
         assert_eq!(reads.load(SeqCst), 2);
     }
@@ -365,7 +418,7 @@ mod tests {
             for _ in 0..8 {
                 scope.spawn(|| {
                     start.wait();
-                    assert_eq!(c.get("a").unwrap().unwrap().expose(), "key");
+                    assert_eq!(c.get_at("a", SERVER).unwrap().unwrap().expose(), "key");
                 });
             }
         });
@@ -379,20 +432,28 @@ mod tests {
         assert!(!c.has("b").unwrap());
         assert_eq!(reads.load(SeqCst), 0);
         assert_eq!(probes.load(SeqCst), 2);
-        c.get("a").unwrap();
+        c.get_at("a", SERVER).unwrap();
         assert!(c.has("a").unwrap());
-        assert_eq!(probes.load(SeqCst), 2, "a cached key needs no probe");
+        assert_eq!(
+            probes.load(SeqCst),
+            3,
+            "account ownership may change in another client"
+        );
     }
 
     #[test]
     fn set_and_delete_keep_the_copy_in_step() {
         let (c, reads, _) = cache(&[("a", "old")]);
-        assert_eq!(c.get("a").unwrap().unwrap().expose(), "old");
+        assert_eq!(c.get_at("a", SERVER).unwrap().unwrap().expose(), "old");
         c.set("a", "new").unwrap();
-        assert_eq!(c.get("a").unwrap().unwrap().expose(), "new");
-        assert_eq!(reads.load(SeqCst), 1, "set keeps the value it wrote");
+        assert_eq!(c.get_at("a", SERVER).unwrap().unwrap().expose(), "new");
+        assert_eq!(
+            reads.load(SeqCst),
+            2,
+            "a write invalidates the scoped entry"
+        );
         c.delete("a").unwrap();
-        assert!(c.get("a").unwrap().is_none());
+        assert!(c.get_at("a", SERVER).unwrap().is_none());
         assert!(!c.has("a").unwrap());
     }
 
@@ -402,14 +463,18 @@ mod tests {
         for i in 0..1_000 {
             let name = i.to_string();
             assert!(!cache.has(&name).unwrap());
-            assert!(cache.get(&name).unwrap().is_none());
+            assert!(cache.get_at(&name, SERVER).unwrap().is_none());
         }
         assert!(cache.keys.lock().unwrap().is_empty());
 
         let waiter = cache.slot("a");
         cache.delete("a").unwrap();
         cache.set("a", "new").unwrap();
-        assert_eq!(waiter.lock().unwrap().as_ref().unwrap().expose(), "new");
+        cache.get_at("a", SERVER).unwrap();
+        assert_eq!(
+            waiter.lock().unwrap().as_ref().unwrap().secret.expose(),
+            "new"
+        );
         drop(waiter);
         cache.delete("a").unwrap();
         assert!(cache.keys.lock().unwrap().is_empty());
@@ -418,9 +483,9 @@ mod tests {
     #[test]
     fn a_missing_key_is_looked_for_again() {
         let (c, reads, _) = cache(&[]);
-        assert!(c.get("a").unwrap().is_none());
+        assert!(c.get_at("a", SERVER).unwrap().is_none());
         c.store.write("a", "late").unwrap();
-        assert_eq!(c.get("a").unwrap().unwrap().expose(), "late");
+        assert_eq!(c.get_at("a", SERVER).unwrap().unwrap().expose(), "late");
         assert_eq!(reads.load(SeqCst), 2);
     }
 }
