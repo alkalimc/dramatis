@@ -96,6 +96,8 @@ pub(crate) struct Turn {
     private_items: Vec<Message>,
     /// A visiting colleague receives only their persona and this question.
     pub guest_context: Option<(String, String)>,
+    /// Temporary instruction for a response that needs only this conversation.
+    pub guidance: Option<String>,
 }
 
 impl Turn {
@@ -126,7 +128,12 @@ impl Turn {
             private_instructions: None,
             private_items: Vec::new(),
             guest_context: None,
+            guidance: None,
         }
+    }
+
+    pub(crate) fn speech_only(&self) -> bool {
+        self.guest_context.is_some() || self.guidance.is_some()
     }
 
     fn private_request(&self) -> bool {
@@ -261,7 +268,7 @@ impl Agent {
         names: &Names,
         summary: Option<&Summary>,
         tail: Option<Tail>,
-    ) -> Result<[String; 3]> {
+    ) -> Result<([String; 3], Vec<i64>)> {
         let ctx = self.ctx(names);
         let c = channel::get(conn, ch)?;
         // Before the corpus lock below: `recent` takes it too.
@@ -300,7 +307,7 @@ impl Agent {
                     here: Vec::new(),
                 },
             );
-            return Ok([a, String::new(), c_block]);
+            return Ok(([a, String::new(), c_block], Vec::new()));
         }
         // The character and its choices survive switching tool transports.
         let a = assemble::block_a(&ctx, c.kind == ChannelKind::Group, false);
@@ -354,9 +361,7 @@ impl Agent {
             None => Vec::new(),
         };
         let keep = self.config.agent.opening.memories as usize;
-        if memories.len() > keep {
-            memories.drain(..memories.len() - keep);
-        }
+        crate::focus::opening_memories(&mut memories, ch, c.person(), keep);
         let owner = (people.len() == 1).then(|| names_of[0].as_str());
         // A direct chat tells its person which groups he is in, fixed for the segment. A
         // group's log is shared by all its members, so it lists none: its members are the
@@ -433,7 +438,12 @@ impl Agent {
                 },
             },
         );
-        Ok([a, b, c_block])
+        let pending = memories
+            .iter()
+            .filter(|f| world::fact::is_open(f))
+            .map(|f| f.id.0)
+            .collect();
+        Ok(([a, b, c_block], pending))
     }
 
     /// Rehydrate the same attribution as a freshly forwarded message. The stored
@@ -510,12 +520,12 @@ impl Agent {
         let (role, _) = self.role_for(kind)?;
         let names = self.names_now(&conn)?;
         let shape = self.shape_for(&role, kind, &names);
-        let [a, b, c] = self.prefix(&conn, ch, &names, summary, tail)?;
+        let ([a, b, c], pending) = self.prefix(&conn, ch, &names, summary, tail)?;
         let id = log::open_segment(
             &conn,
             ch,
             [a.as_bytes(), b.as_bytes(), c.as_bytes()],
-            &shape.to_json(),
+            &shape.to_json_with_pending(pending),
             summary,
             &self.corpus.digest,
             self.now().ms,
@@ -623,6 +633,14 @@ impl Agent {
         if self.memories_revoked(ids)? {
             return Ok(Some(Roll::Revoked));
         }
+        if !stored.pending.is_empty() {
+            let conn = self.db();
+            for id in stored.pending {
+                if world::fact::get(&conn, world::FactId(id))?.outcome == Some(Outcome::Done) {
+                    return Ok(Some(Roll::Settled));
+                }
+            }
+        }
         if rename {
             return Ok(Some(Roll::Rename));
         }
@@ -662,6 +680,11 @@ impl Agent {
             None => {}
             Some(Roll::Fresh) => {
                 self.open_without_log(ch, before)?;
+            }
+            Some(Roll::Settled) => {
+                // A manual completion changes the prefix, not what people said.
+                // Do not ask the stale segment to judge the same plan again.
+                self.open_segment(ch, None, Some(Tail { before, span: None }))?;
             }
             Some(Roll::Revoked) => {
                 // A summary or a message tail may repeat the withdrawn information.
@@ -809,6 +832,15 @@ impl Agent {
     /// cached prefix, and is written every turn: a clock quoted once would sit far back in
     /// the log by the time someone asks the time.
     pub(crate) fn context_line(&self, seg: SegmentId, since: Option<i64>) -> Result<String> {
+        self.dated_context(seg, since, false)
+    }
+
+    pub(crate) fn dated_context(
+        &self,
+        seg: SegmentId,
+        since: Option<i64>,
+        future: bool,
+    ) -> Result<String> {
         let now = self.now();
         let d = world::clock::in_world_date(now, self.corpus.year_offset);
         let date = format!("{:04}-{:02}-{:02}", d.year, d.month, d.day);
@@ -831,15 +863,24 @@ impl Agent {
             ("part", w.get(&part)),
         ];
         let mut line = w.fill("harness.context", &names, &fields);
-        // The two days before, named by date, so "yesterday" and "the day before" in the
-        // user's words land on the right day whatever the hour.
-        let before = |days: i64| self.day_label(now.ms - days * world::clock::DAY_MS);
+        // Keep the date anchors beside the original message so wrap-up
+        // and later turns can resolve relative dates after midnight.
+        let day =
+            |offset: i64| self.day_label(now.ms.saturating_add(offset * world::clock::DAY_MS));
         line.push(' ');
-        line.push_str(&w.fill(
-            "harness.context.days",
-            &names,
-            &[("yesterday", &before(1)), ("before", &before(2))],
-        ));
+        if future {
+            line.push_str(&w.fill(
+                "harness.context.future",
+                &names,
+                &[("tomorrow", &day(1)), ("after", &day(2))],
+            ));
+        } else {
+            line.push_str(&w.fill(
+                "harness.context.days",
+                &names,
+                &[("yesterday", &day(-1)), ("before", &day(-2))],
+            ));
+        }
         for clause in self.holiday_clauses(now, &names) {
             line.push(' ');
             line.push_str(&clause);
@@ -920,13 +961,22 @@ impl Agent {
         }
         let mode = crate::tool_mode::Mode::for_model(&role.model);
         let text_mode = mode == crate::tool_mode::Mode::Text;
-        let last = choice == ToolChoice::None;
+        let last = choice == ToolChoice::None || turn.speech_only();
         let mut log = self.log(seg)?;
         if let Some((persona, question)) = &turn.guest_context {
             shape.tools.clear();
             log.system[1] = persona.clone();
             log.system[2].clear();
             log.items = vec![request::user(question, None)];
+        } else if let Some(guide) = &turn.guidance {
+            shape.tools.clear();
+            log.system[0] = assemble::speech_only(&self.ctx(&names));
+            // Attach only to this request's copy of the final harness entry.
+            // The next speaker sees the actual conversation, never this cue.
+            if let Some(Part::Text(text)) = log.items.last_mut().and_then(|m| m.parts.first_mut()) {
+                text.push_str("\n\n");
+                text.push_str(guide);
+            }
         } else if let Some(instructions) = &turn.private_instructions {
             shape.tools.retain(|t| !request::private_host_tool(&t.name));
             log.system[2].push_str("\n\n");
@@ -1481,7 +1531,7 @@ impl Agent {
     }
 
     async fn run_steps(&self, turn: &mut Turn, max_steps: u32) -> Result<()> {
-        let max_steps = if turn.guest_context.is_some() {
+        let max_steps = if turn.speech_only() {
             1
         } else {
             max_steps.max(1)
@@ -1504,7 +1554,7 @@ impl Agent {
                 }
                 turn.text.push_str(&text);
             }
-            if calls.is_empty() || turn.guest_context.is_some() {
+            if calls.is_empty() || turn.speech_only() {
                 break;
             }
             let seg = self.current_segment(turn.channel)?;
@@ -1663,8 +1713,8 @@ impl Agent {
         let closing = assemble::split_closing(&turn.text, marks);
         turn.text = closing.text.clone();
         let mut reply = None;
-        // A visitor may answer the question, but cannot act on the conversation.
-        if turn.guest_context.is_none() {
+        // Guests and guided replies can speak but cannot take actions.
+        if !turn.speech_only() {
             turn.hand_off = closing.hand_off.clone();
             reply = closing.reply;
             if let Some((group, words)) = &closing.say {
@@ -1688,7 +1738,7 @@ impl Agent {
             }
         }
         // Marks that name no source (a memory id, a tag, a made-up id) are not speech.
-        let cites = if turn.guest_context.is_none() {
+        let cites = if !turn.speech_only() {
             self.citations(turn.channel, &turn.text, &turn.shown)?
         } else {
             Vec::new()
@@ -1804,6 +1854,7 @@ enum Roll {
     Stale,
     Unreadable,
     Revoked,
+    Settled,
     Rename,
     Material,
     Window,

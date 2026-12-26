@@ -554,6 +554,38 @@ pub fn is_open(f: &Fact) -> bool {
     f.kind == FactKind::Plan && !f.retracted && matches!(f.outcome, None | Some(Outcome::Raised))
 }
 
+/// Private reminders belong to the person's direct conversation. Seeing
+/// a group plan elsewhere does not grant authority to settle it there.
+pub fn belongs_here(f: &Fact, channel: ChannelId, partner: Option<&PersonId>) -> bool {
+    if f.kind == FactKind::Plan
+        && let (Some(p), Some(Subject::Person(subject))) = (partner, &f.subject)
+        && p != subject
+    {
+        return false;
+    }
+    match &f.audience {
+        Audience::Participants(c) => *c == channel,
+        Audience::Own(p) => Some(p) == partner,
+        Audience::World => false,
+    }
+}
+
+/// Rank by deadline before limiting. Use the same selection for listing and
+/// validation, including promises already raised but still open.
+pub fn review_plans(
+    conn: &Connection,
+    channel: ChannelId,
+    person: &PersonId,
+    limit: u32,
+) -> Result<Vec<Fact>> {
+    let ch = channel::get(conn, channel)?;
+    let mut plans = visible_to(conn, Some(person), channel)?;
+    plans.retain(|f| is_open(f) && belongs_here(f, channel, ch.person()));
+    plans.sort_unstable_by_key(|f| (f.due, f.id));
+    plans.truncate(limit as usize);
+    Ok(plans)
+}
+
 /// Settle a plan as `Done` or `Dropped`, from what was said or what the user marked.
 /// Returns whether it had been open: only then did the plan change from open to ended, which
 /// is what trust counts for a kept promise. Settling again, or a plan that is not one,

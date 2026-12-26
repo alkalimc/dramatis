@@ -214,7 +214,10 @@ async fn a_persona_carries_the_rules_and_its_own_lines_and_ignores_the_old_fallb
     assert!(!ann.contains("Not sure"));
     assert!(!system(&json[1]).contains("Lines bo has said"));
     // Reply shape and how not knowing is played.
-    assert!(ann.contains("two to five sentences") && ann.contains("every reply with a question"));
+    assert!(
+        ann.contains("Follow the latest request for length")
+            && ann.contains("every reply with a question")
+    );
     assert!(ann.contains("never talk about whether they have evidence"));
 }
 
@@ -265,7 +268,7 @@ async fn wrapup_uses_json_when_a_native_tool_cannot_be_forced() {
         });
         e.fake.push([say("Noted."), say(&doc.to_string())]);
         e.agent
-            .send(ch, "I prefer jasmine tea", None)
+            .send(ch, "Do you have jasmine tea?", None)
             .await
             .unwrap();
         e.agent.wrapup(ch).await.unwrap();
@@ -383,6 +386,19 @@ async fn wrapup_closes(wire: WireApi) {
 async fn the_wrapup_shows_the_memories_already_held_after_the_cached_prefix() {
     let e = env(WireApi::Responses);
     let ch = direct(&e, "ann");
+    e.agent.with_world(|w| {
+        fact::write(
+            w,
+            &NewFact::new(
+                Actor::User,
+                Audience::Participants(ch),
+                FactKind::Event,
+                "Made a lantern together.",
+            ),
+            T0 - 1000,
+        )
+        .unwrap();
+    });
     e.fake
         .push([say("Mm."), call("wrapup", json!({"facts": []}))]);
     e.agent.send(ch, "hello", None).await.unwrap();
@@ -407,6 +423,7 @@ async fn the_wrapup_shows_the_memories_already_held_after_the_cached_prefix() {
     let last = String::from_utf8(bodies.last().unwrap().clone()).unwrap();
     assert!(last.contains("Memories already held"));
     assert!(last.contains("ann holds a jasmine habit"));
+    assert_eq!(last.matches("Made a lantern together.").count(), 1);
     assert!(!last.contains("bob holds a mint habit"));
 }
 
@@ -2433,6 +2450,20 @@ async fn a_forward_reaches_the_recipient_with_its_author_and_is_answered() {
     assert!(
         entry.contains("forwards you this message") && entry.contains("Cooler water, then."),
         "{entry}"
+    );
+    // A follow-up to the forward must still name its original author.
+    e.fake.push([say("That was Ann.")]);
+    let reply = e
+        .agent
+        .post_reply(ch, "Who suggested this?", None, Some(raw_id(&msgs[0])))
+        .unwrap();
+    e.agent.respond(reply).await.unwrap();
+    let quote = last_entry(&e);
+    assert!(
+        quote.contains("forwards you this message")
+            && quote.contains("ann")
+            && quote.contains("Cooler water"),
+        "{quote}"
     );
     assert!(matches!(
         e.agent
@@ -5055,4 +5086,113 @@ async fn a_wrapup_that_leaves_the_segment_going_is_cut_off_again_so_the_next_one
         last.matches("only what is new since the last one").count(),
         0
     );
+}
+
+#[tokio::test]
+async fn recollection_reaches_a_shared_note_outside_the_opening_without_copying_a_private_one() {
+    let e = env_with(endpoints(WireApi::Chat, true, None), |c| {
+        c.agent.opening.memories = 0
+    });
+    let ch = direct(&e, "ann");
+    let other = direct(&e, "bo");
+    e.agent.with_world(|w| {
+        for (channel, who, line) in [
+            (ch, "ann", "The lantern signal was green."),
+            (other, "bo", "The lantern signal was blue."),
+        ] {
+            let note = NewFact::new(
+                Actor::Person(p(who)),
+                Audience::Participants(channel),
+                FactKind::Event,
+                line,
+            );
+            fact::write(w, &note, T0 - 1000).unwrap();
+        }
+    });
+    e.fake.push([say("Green."), say("Yes.")]);
+    e.agent
+        .send(ch, "Remember when we chose a lantern signal?", None)
+        .await
+        .unwrap();
+    let raw = last_entry(&e);
+    assert!(
+        raw.contains("signal was green") && !raw.contains("signal was blue"),
+        "{raw}"
+    );
+    e.agent
+        .send(ch, "Tell me about jasmine tea.", None)
+        .await
+        .unwrap();
+    assert!(
+        !e.fake.json()[1]
+            .to_string()
+            .contains("for this recollection")
+    );
+}
+
+#[tokio::test]
+async fn opening_and_review_keep_the_nearest_local_plan_and_ignore_guessed_ids() {
+    let e = env_with(endpoints(WireApi::Chat, true, None), |c| {
+        c.agent.opening.memories = 1;
+        c.world.wrapup.plans = 1;
+    });
+    let ch = direct(&e, "ann");
+    let group = e
+        .agent
+        .create_group(&[p("ann"), p("bo")], Some("Other"))
+        .unwrap();
+    let soon = write_plan(&e, ch, "Repair the broken clock", T0 + 2000);
+    let later = write_plan(&e, ch, "Meet at the tower", T0 + 5000);
+    let elsewhere = write_plan(&e, group, "Buy red flags", T0 + 1000);
+    e.agent.with_world(|w| {
+        assert!(fact::can_see(w, &p("ann"), elsewhere).unwrap());
+        fact::raise(w, soon).unwrap();
+    });
+    e.fake.push([
+        say("The clock works."),
+        call(
+            "wrapup",
+            json!({"facts":[],"plans":[
+                {"id":later.0,"state":"done"},{"id":elsewhere.0,"state":"done"},
+                {"id":soon.0,"state":"done"},{"id":soon.0,"state":"dropped"}
+            ]}),
+        ),
+    ]);
+    e.agent.send(ch, "Hello.", None).await.unwrap();
+    let first = e.fake.json()[0].to_string();
+    assert!(
+        first.contains("broken clock") && !first.contains("tower") && !first.contains("red flags")
+    );
+    e.agent.wrapup(ch).await.unwrap();
+    let listed = last_entry(&e);
+    assert!(
+        listed.contains("broken clock")
+            && !listed.contains("tower")
+            && !listed.contains("red flags")
+    );
+    assert_eq!(outcome_of(&e, soon), Some(world::Outcome::Done));
+    assert_eq!(outcome_of(&e, later), None);
+    assert_eq!(outcome_of(&e, elsewhere), None);
+}
+
+#[tokio::test]
+async fn completing_a_plan_refreshes_its_status_once_and_keeps_recent_speech() {
+    let e = env(WireApi::Chat);
+    let ch = direct(&e, "ann");
+    let id = write_plan(&e, ch, "Repair the clock", T0 + 2000);
+    e.fake
+        .push([say("Good morning."), say("Yes."), say("All set.")]);
+    e.agent.send(ch, "Hello.", None).await.unwrap();
+    e.agent
+        .with_world(|w| fact::settle(w, id, world::Outcome::Done).unwrap());
+    e.agent.send(ch, "How are you?", None).await.unwrap();
+    e.agent.send(ch, "Thanks.", None).await.unwrap();
+    let requests = e.fake.json();
+    assert_eq!(requests.len(), 3);
+    assert!(!requests[0].to_string().contains(", done)"));
+    for req in &requests[1..] {
+        let text = req.to_string();
+        assert!(text.contains("Good morning.") && text.contains(", done)"));
+    }
+    assert_prefix_chain(&e.fake.bodies()[1..]);
 }

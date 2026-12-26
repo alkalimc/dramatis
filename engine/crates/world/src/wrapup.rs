@@ -141,20 +141,20 @@ pub fn apply(
 
         let mut done = false;
         if !args.plans.is_empty() {
-            let open: Vec<FactId> = match author.person() {
-                Some(person) => fact::visible_to(conn, Some(person), channel)?
+            let mut open: std::collections::HashSet<FactId> = match author.person() {
+                Some(person) => fact::review_plans(conn, channel, person, params.plans)?
                     .into_iter()
-                    .filter(fact::is_open)
                     .map(|f| f.id)
                     .collect(),
-                None => Vec::new(),
+                None => Default::default(),
             };
             for r in &args.plans {
-                if r.state == PlanState::Open {
+                // One report per offered plan, including an explicit "still open".
+                if !open.remove(&r.id) {
+                    out.skipped.push(Skipped::UnknownPlan { id: r.id });
                     continue;
                 }
-                if !open.contains(&r.id) {
-                    out.skipped.push(Skipped::UnknownPlan { id: r.id });
+                if r.state == PlanState::Open {
                     continue;
                 }
                 let outcome = match r.state {

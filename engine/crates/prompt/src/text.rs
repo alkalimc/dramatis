@@ -144,7 +144,8 @@ const DEFAULTS: &[(&str, &str)] = &[
          voices the host or makes up what it would say. Events move forward in the talk: what \
          {user} says has been reached or done has happened, and the person carries on from \
          there; an invitation is still open until {user} decides. Let {user} choose their actions. \
-         In a quiet moment a short acknowledgement can be enough. When the talk has run its course the person closes it at a \
+         People may disagree or hesitate. Add a distinct view in groups. Vary gestures and \
+         phrasing. A brief acknowledgement may be enough. When the talk has run its course the person closes it at a \
          fitting moment, with a goodbye or a word about going off to work, and starts nothing \
          new. Days named in the context line are the days they are.",
     ),
@@ -163,7 +164,7 @@ const DEFAULTS: &[(&str, &str)] = &[
         "A line wrapped in {open} and {close} describes only the speaker's own expression or \
          action, in the third person, writing {user} by name, never \"you\", wherever the user is \
          meant; a scene line is short, one line, wholly inside the markers; every other line is \
-         speech. Speak as in person: usually two to five sentences, longer when the topic \
+         speech. Follow the latest request for length, order and division of work. Respond to the last speaker without taking their turn. A single line can suffice. Speak at length only when the topic \
          deserves it, but still words one person says aloud, never several paragraphs of \
          narration or explanation; at most one scene line per reply. Do not end every reply \
          with a question. Everyday words only: plain, common vocabulary, not rare words or \
@@ -229,7 +230,66 @@ const DEFAULTS: &[(&str, &str)] = &[
     ("daypart.evening", "evening"),
     ("harness.host_offline", "{when}"),
     ("harness.nothing_found", "Nothing came back for this."),
-    // Words that mean the user asks about the speaker's own past; none by default.
+    (
+        "harness.listen",
+        "just listen|just sit with me|sit with me|stay with me|no advice|don't give me advice|no questions|let me vent|i need some quiet",
+    ),
+    (
+        "harness.listen_line",
+        "Stay with the person. A single acknowledgement or quiet gesture is enough. Skip advice, plans and follow-up questions.",
+    ),
+    (
+        "harness.preference_line",
+        "{user} is describing their own preference. Take their wording seriously. Acknowledge it briefly, without attributing it to yourself.",
+    ),
+    (
+        "harness.future",
+        "tomorrow|day after tomorrow|next morning|next evening",
+    ),
+    (
+        "harness.context.future",
+        "(tomorrow is {tomorrow}, the day after is {after})",
+    ),
+    (
+        "harness.together",
+        "together|we could|we can|we should|let's|shall we|will you|meet me|meet here|join me",
+    ),
+    (
+        "harness.agreement",
+        "let's agree|we agreed to|i'll take your suggestion|i choose yours|between us|let's call it|let's meet here|we'll call it|just the two of us",
+    ),
+    (
+        "harness.delegate",
+        "you choose|you pick|you decide|you bring|you take|you lead|you handle|your call|up to you|your turn",
+    ),
+    (
+        "harness.volunteer",
+        "i'll choose|i'll pick|i'll decide|i'll bring|i'll take|i'll lead|i'll handle|my turn",
+    ),
+    (
+        "harness.delegate_line",
+        "{user} is asking you, {name}, to handle this. Accept, decline or negotiate. If you accept, say what you will do in the first person and keep the proposed time.",
+    ),
+    (
+        "harness.volunteer_line",
+        "{user} is volunteering to do this. Respond as {name}, keep the proposed time and leave their part to them.",
+    ),
+    (
+        "harness.agreement_line",
+        "{user} is speaking to {name}. Answer their latest proposal as {name}. Keep the chosen wording, speaker, time and place. Leave unresolved details open.",
+    ),
+    (
+        "harness.verify",
+        "look up|look it up|search for|please check|double check|double-check|verify|fact check|fact-check|check the|according to|source for|quote the|search the|use a tool|send a message|ask the group|tell the group|invite someone|remind me|recommend someone|find someone",
+    ),
+    (
+        "harness.recollect",
+        "what did i tell you|what did we agree|last time we|remember when we|remember what i|what did i say|what we decided|our code word|our last chat|what were we doing|where did we leave off|what did we decide|pick up where we left off|what did i ask you to remember|what did i promise|what did you promise",
+    ),
+    (
+        "harness.recall_line",
+        "Use only the shared conversation and visible memories for this recollection. Keep the agreed wording. Do not mention records or memory access. If a piece is missing, ask for a hint instead of inventing it.",
+    ),
     (
         "harness.smalltalk",
         "hi|hello|hey|hello there|hey there|hi there|good morning|morning|good afternoon|good evening|good night|goodnight|how are you|how are you doing|how's it going|what's up|are you there|thanks|thank you|thank you so much|thanks a lot|you're welcome|bye|goodbye|see you|see you later|see you tomorrow|ok|okay|yep|yes|no|got it|i see|sure|haha|lol",
@@ -380,14 +440,14 @@ const DEFAULTS: &[(&str, &str)] = &[
          from now, as short memories of three classes. A fact is a lasting circumstance of \
          {user} (a preference, a situation, someone close). A plan is something agreed or \
          promised for a time, with its date in the calendar the context line shows and who \
-         is to do it: {user}, the person, or both; only what can be done within a talk with \
+         is to do it: {user}, the person, or both. Name them explicitly in the plan. Only what can be done within a talk with \
          {user} is a plan, not going elsewhere, asking others or checking other chats. An \
-         event is a concrete thing that happened between you and {user}. What was said in \
-         this conversation, greetings, small talk, reminders someone gave, anyone's own \
-         intention to keep caring, and anything already among the memories listed below are \
-         not memories. Writing nothing is the normal result of an ordinary chat. Where open \
-         plans are listed below, report each as done, dropped or still open, from what was \
-         said. Use the wrapup call if it is available; otherwise reply with just the JSON \
+         event is something you did together. For a shared work to resume, keep its name, \
+         exact agreed line and last move, distinct from a plan to continue. Exclude \
+         fictional events, forwards, greetings, reminders, vague \
+         intentions and memories already listed. Writing nothing is the normal result of an ordinary chat. Where open \
+         plans are listed below, report only those. Keep them open unless clearly completed \
+         or dropped. Use the wrapup call if it is available; otherwise reply with just the JSON \
          object the schema describes.",
     ),
     (
@@ -397,14 +457,14 @@ const DEFAULTS: &[(&str, &str)] = &[
          from now, as short memories of three classes. A fact is a lasting circumstance of \
          {user} (a preference, a situation, someone close). A plan is something agreed or \
          promised for a time, with its date in the calendar the context line shows and who \
-         is to do it: {user}, the person, or both; only what can be done within a talk with \
+         is to do it: {user}, the person, or both. Name them explicitly in the plan. Only what can be done within a talk with \
          {user} is a plan, not going elsewhere, asking others or checking other chats. An \
-         event is a concrete thing that happened between you and {user}. What was said in \
-         this conversation, greetings, small talk, reminders someone gave, anyone's own \
-         intention to keep caring, and anything already among the memories listed below are \
-         not memories. Writing nothing is the normal result of an ordinary chat. Where open \
-         plans are listed below, report each as done, dropped or still open, from what was \
-         said. Add a summary of the conversation so far. Use the wrapup call if it is \
+         event is something you did together. For a shared work to resume, keep its name, \
+         exact agreed line and last move, distinct from a plan to continue. Exclude \
+         fictional events, forwards, greetings, reminders, vague \
+         intentions and memories already listed. Writing nothing is the normal result of an ordinary chat. Where open \
+         plans are listed below, report only those. Keep them open unless clearly completed \
+         or dropped. Add a summary of the conversation so far. Use the wrapup call if it is \
          available; otherwise reply with just the JSON object the schema describes.",
     ),
     (

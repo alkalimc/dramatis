@@ -129,11 +129,11 @@ impl ActiveSave<'_> {
         let trust = &self.params.world.trust;
         fact::mark(&w, f, outcome, trust).map_err(world_err)?;
         drop(w);
-        let mut changes = vec![WorldChange::Fact { id: id.clone() }];
-        if mark == PlanMark::Done {
-            changes.push(WorldChange::Digest);
-        }
-        self.changed(changes);
+        // Both outcomes remove the plan from the list of due reminders.
+        self.changed(vec![
+            WorldChange::Fact { id: id.clone() },
+            WorldChange::Digest,
+        ]);
         Ok(())
     }
 }

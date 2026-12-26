@@ -65,7 +65,7 @@ impl Agent {
         let names = self.segment_names(seg)?;
         let kind = self.turn_kind(turn)?;
         // Enforce the visibility rules even for unsolicited native calls to hidden tools.
-        if turn.guest_context.is_some()
+        if turn.speech_only()
             || (turn.wrapup && name != "wrapup")
             || (kind == LogKind::Host
                 && crate::request::private_host_tool(name)

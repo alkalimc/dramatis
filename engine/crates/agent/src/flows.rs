@@ -451,7 +451,12 @@ impl Agent {
             .rev()
             .find(|m| m.author == Actor::User)
             .map(|m| m.at);
-        let context = self.context_line(seg, since)?;
+        let future = crate::focus::matches(
+            &self.corpus.wording,
+            "harness.future",
+            &posted.text.to_ascii_lowercase(),
+        );
+        let context = self.dated_context(seg, since, future)?;
         // The id a later reply may quote this message by.
         let tag = assemble::message_tag(posted.message);
         let words = match self.reply_line(seg, posted)? {
@@ -470,7 +475,7 @@ impl Agent {
         let Some(target) = posted.reply_to else {
             return Ok(None);
         };
-        let Ok(quoted) = message::get(&self.db(), target) else {
+        let Ok(mut quoted) = message::get(&self.db(), target) else {
             return Ok(None);
         };
         let names = self.segment_names(seg)?;
@@ -481,10 +486,13 @@ impl Agent {
         };
         let w = &self.corpus.wording;
         let ctx = self.ctx(&names);
-        let mut snippet = assemble::snippet(&quoted.text, ctx.scene, REPLY_SNIPPET_CHARS);
-        if snippet.is_empty() {
-            snippet = w.fill("harness.reply_to.picture", &names, &[]);
+        // Bound the quoted words before adding attribution, which can itself
+        // be longer than the entire snippet in some languages.
+        quoted.text = assemble::snippet(&quoted.text, ctx.scene, REPLY_SNIPPET_CHARS);
+        if quoted.text.is_empty() {
+            quoted.text = w.fill("harness.reply_to.picture", &names, &[]);
         }
+        let snippet = self.history_text(&names, &quoted)?;
         Ok(Some(w.fill(
             "harness.reply_to",
             &names,
@@ -537,8 +545,12 @@ impl Agent {
                     .fill("harness.speaker", &names, &[("name", &name)]),
             );
         }
-        let query = self.posted_query(posted, &self.display(person.as_str())?)?;
-        lines.extend(self.attachment(seg, &mut turn, &query, &posted.text, Vec::new())?);
+        lines.extend(self.posted_material(
+            seg,
+            &mut turn,
+            posted,
+            &self.display(person.as_str())?,
+        )?);
         self.user_entry(&turn, seg, posted, &lines).await?;
         self.drive(&mut turn, Some(&posted.text)).await?;
         self.replied(posted.channel, person)?;
@@ -555,6 +567,20 @@ impl Agent {
             Actor::Person(p) => Some(p),
             _ => None,
         }))
+    }
+
+    fn posted_material(
+        &self,
+        seg: world::SegmentId,
+        turn: &mut Turn,
+        posted: &Posted,
+        name: &str,
+    ) -> Result<Vec<String>> {
+        if let Some(material) = self.conversation_material(seg, turn, posted.message)? {
+            return Ok(material);
+        }
+        let query = self.posted_query(posted, name)?;
+        self.attachment(seg, turn, &query, &posted.text, Vec::new())
     }
 
     /// A quoted message is a more precise anchor than the most recent topic.
@@ -1091,8 +1117,7 @@ impl Agent {
                     .wording
                     .fill("harness.speaker", &names, &[("name", &name)]),
             ];
-        let query = self.posted_query(posted, &name)?;
-        lines.extend(self.attachment(seg, &mut turn, &query, &posted.text, Vec::new())?);
+        lines.extend(self.posted_material(seg, &mut turn, posted, &name)?);
         self.user_entry(&turn, seg, posted, &lines).await?;
         self.drive(&mut turn, Some(&posted.text)).await?;
         self.replied(posted.channel, &addressed)?;
@@ -1105,7 +1130,7 @@ impl Agent {
         let queue = turns.iter().skip(1).cloned().collect();
         self.round(posted.channel, &mut spoken, queue, &handed)
             .await?;
-        if spoken.len() > 1 {
+        if spoken.len() > 1 || turn.speech_only() {
             return Ok(());
         }
 
@@ -1202,11 +1227,12 @@ impl Agent {
     /// Whether the text holds one of the corpus's collective address words
     /// (`harness.collective`, whitespace separated): it speaks to the whole group.
     fn is_collective(&self, text: &str) -> bool {
+        let text = text.to_ascii_lowercase();
         self.corpus
             .wording
             .get("harness.collective")
             .split_whitespace()
-            .any(|w| text.contains(w))
+            .any(|w| crate::focus::contains(&text, w))
     }
 
     /// Who replies, in order, when the message speaks to several members; empty when the
@@ -1271,12 +1297,21 @@ impl Agent {
             .into_iter()
             .rev()
             .find(|m| m.author == Actor::User);
-        let last_user = match last_user {
-            Some(m) => self.retrieval_query(ch, &m.text, Some(m.id))?,
-            None => String::new(),
-        };
         let mut lines = vec![self.corpus.wording.fill(key, &names, &[("name", &name)])];
-        lines.extend(self.attachment(seg, &mut turn, &last_user, "", vec![person.0.clone()])?);
+        if let Some(m) = last_user {
+            if let Some(material) = self.conversation_material(seg, &mut turn, m.id)? {
+                lines.extend(material);
+            } else {
+                let query = self.retrieval_query(ch, &m.text, Some(m.id))?;
+                lines.extend(self.attachment(
+                    seg,
+                    &mut turn,
+                    &query,
+                    "",
+                    vec![person.0.clone()],
+                )?);
+            }
+        }
         lines.push(self.context_line(seg, None)?);
         self.append_user(
             seg,
@@ -1634,10 +1669,12 @@ impl Agent {
             (false, true) => "harness.wrapup.again",
         };
         let mut line = self.corpus.wording.fill(key, &names, &[]);
-        if let Some(known) = self.wrapup_known(ch, &author, &names)? {
+        if let Some(known) = self.wrapup_known(seg, ch, &author, &names)? {
             line = format!("{line}\n\n{known}");
         }
-        if let Some(plans) = self.wrapup_plans(ch, &author, &names)? {
+        let offered = fact::review_plans(&self.db(), ch, &author, self.config.world.wrapup.plans)?;
+        if !offered.is_empty() {
+            let plans = self.wrapup_plans(&offered, &names);
             line = format!("{line}\n\n{plans}");
         }
         if structured {
@@ -1685,6 +1722,9 @@ impl Agent {
                 self.note_wrapup(ch, "wrapup without a call", &reply.text());
                 return Ok(None);
             };
+            // A promise may have been added or edited while the model was responding.
+            args.plans
+                .retain(|report| offered.iter().any(|plan| plan.id == report.id));
             wrapup_json::keep_undated(&mut args, self.now(), self.corpus.year_offset);
             if let Some(hurt) = &args.hurt
                 && !self.user_said_in(ch, seg, hurt.quote.trim())?
@@ -1756,6 +1796,7 @@ impl Agent {
     /// request, so the cached prefix is unchanged.
     fn wrapup_known(
         &self,
+        seg: world::SegmentId,
         ch: ChannelId,
         author: &PersonId,
         names: &Names,
@@ -1768,6 +1809,13 @@ impl Agent {
         let keep = WRAPUP_KNOWN_MAX;
         if known.len() > keep {
             known.drain(..known.len() - keep);
+        }
+        // Bound the recency window before omitting notes already in the prefix.
+        if !known.is_empty() {
+            let prefix = world::log::get(&conn, seg)?.prefix_c;
+            let text = String::from_utf8_lossy(&prefix);
+            let shown: HashSet<_> = request::full_ids(&text).collect();
+            known.retain(|f| !shown.contains(assemble::memory_id(f).as_str()));
         }
         if known.is_empty() {
             return Ok(None);
@@ -1783,29 +1831,8 @@ impl Agent {
         )))
     }
 
-    /// The plans still open between the author and the user here (the latest few, soonest
-    /// due first), listed after the wrap-up line for the model to report on. Like the known
-    /// memories it goes at the end of the request, so the cached prefix is unchanged. A
-    /// group lists only what every member may recall.
-    fn wrapup_plans(
-        &self,
-        ch: ChannelId,
-        author: &PersonId,
-        names: &Names,
-    ) -> Result<Option<String>> {
-        let conn = self.db();
-        let mut open: Vec<_> = world::fact::visible_to(&conn, Some(author), ch)?
-            .into_iter()
-            .filter(world::fact::is_open)
-            .collect();
-        let keep = self.config.world.wrapup.plans as usize;
-        if open.len() > keep {
-            open.drain(..open.len() - keep);
-        }
-        if open.is_empty() {
-            return Ok(None);
-        }
-        open.sort_by_key(|f| (f.due, f.id));
+    /// List exactly the promises eligible for settlement in this conversation.
+    fn wrapup_plans(&self, open: &[fact::Fact], names: &Names) -> String {
         let w = &self.corpus.wording;
         let list: Vec<String> = open
             .iter()
@@ -1828,11 +1855,7 @@ impl Agent {
                 )
             })
             .collect();
-        Ok(Some(w.fill(
-            "harness.wrapup.plans",
-            names,
-            &[("list", &list.join("\n"))],
-        )))
+        w.fill("harness.wrapup.plans", names, &[("list", &list.join("\n"))])
     }
 
     /// Whether the segment already carries a full wrap-up instruction.

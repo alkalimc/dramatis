@@ -30,15 +30,13 @@ impl Ctx<'_> {
     }
 }
 
-/// Block A: the global static text, identical for every person of this user. A group's
-/// log adds how a member hands the turn on.
-pub fn block_a(ctx: &Ctx<'_>, group: bool, proposing: bool) -> String {
-    block_a_with(ctx, "harness.rules", group, proposing)
+/// The part of a person's instructions that applies when no tools, citations,
+/// proposals or hand-offs are available. The stored prefix stays intact.
+pub fn speech_only(ctx: &Ctx<'_>) -> String {
+    speech_parts(ctx, "harness.rules").join("\n\n")
 }
 
-/// [`block_a`] with the key of the world's rules: the people meet the user in person, while
-/// the host is reached through the terminal.
-fn block_a_with(ctx: &Ctx<'_>, rules: &str, group: bool, proposing: bool) -> String {
+fn speech_parts(ctx: &Ctx<'_>, rules: &str) -> Vec<String> {
     let mut parts = vec![ctx.fill(rules, &[])];
     // The user's words go in as written, so the line is filled, never substituted into.
     if let Some(about) = ctx.names.about() {
@@ -52,6 +50,19 @@ fn block_a_with(ctx: &Ctx<'_>, rules: &str, group: bool, proposing: bool) -> Str
         },
         &[("open", ctx.scene.0), ("close", ctx.scene.1)],
     ));
+    parts
+}
+
+/// Block A: the global static text, identical for every person of this user. A group's
+/// log adds how a member hands the turn on.
+pub fn block_a(ctx: &Ctx<'_>, group: bool, proposing: bool) -> String {
+    block_a_with(ctx, "harness.rules", group, proposing)
+}
+
+/// [`block_a`] with the key of the world's rules: the people meet the user in person, while
+/// the host is reached through the terminal.
+fn block_a_with(ctx: &Ctx<'_>, rules: &str, group: bool, proposing: bool) -> String {
+    let mut parts = speech_parts(ctx, rules);
     parts.push(ctx.fill("harness.citation", &[]));
     // Only a person quotes; the host's own turns have no such line.
     if rules == "harness.rules" {
@@ -259,6 +270,26 @@ pub fn memory_id(fact: &Fact) -> String {
     format!("m{}", fact.id)
 }
 
+/// Use the same dates and attribution on an opening and a later recollection.
+pub fn memory_line(ctx: &Ctx<'_>, f: &Fact, day: Option<&str>, due: Option<&str>) -> String {
+    let line = format!("[#{}] {}", memory_id(f), ctx.names.sub(f.text.trim()));
+    // An event says when it happened, anything else when it was written down.
+    let key = if f.kind == FactKind::Event {
+        "harness.memory.event"
+    } else {
+        "harness.memory.day"
+    };
+    let line = match day {
+        Some(day) => format!("{line}{}", ctx.fill(key, &[("day", day)])),
+        None => line,
+    };
+    // A plan says when it is due and who is to do it, or that it is done.
+    match due {
+        Some(due) => format!("{line}{}", plan_note(ctx, f, due)),
+        None => line,
+    }
+}
+
 /// Block C.
 pub fn block_c(ctx: &Ctx<'_>, o: &Opening<'_>) -> String {
     let mut parts = Vec::new();
@@ -317,22 +348,12 @@ pub fn block_c(ctx: &Ctx<'_>, o: &Opening<'_>) -> String {
             .iter()
             .enumerate()
             .map(|(i, f)| {
-                let line = format!("[#{}] {}", memory_id(f), ctx.names.sub(f.text.trim()));
-                // An event says when it happened, anything else when it was written down.
-                let key = if f.kind == FactKind::Event {
-                    "harness.memory.event"
-                } else {
-                    "harness.memory.day"
-                };
-                let line = match o.memory_days.get(i) {
-                    Some(day) => format!("{line}{}", ctx.fill(key, &[("day", day)])),
-                    None => line,
-                };
-                // A plan says when it is due and who is to do it, or that it is done.
-                match o.memory_dues.get(i).and_then(Option::as_ref) {
-                    Some(due) => format!("{line}{}", plan_note(ctx, f, due)),
-                    None => line,
-                }
+                memory_line(
+                    ctx,
+                    f,
+                    o.memory_days.get(i).map(String::as_str),
+                    o.memory_dues.get(i).and_then(Option::as_deref),
+                )
             })
             .collect();
         parts.push(format!("{head}\n{}", lines.join("\n")));

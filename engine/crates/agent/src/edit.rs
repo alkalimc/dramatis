@@ -235,6 +235,19 @@ impl<A: Deref<Target = Agent>> Pending<A> {
             .as_ref()
             .filter(|m| crate::flows::original_user(m))
             .map(|m| m.text.clone());
+        if matches!(shape, Shape::Direct | Shape::Group | Shape::Interject) && seeds.is_empty() {
+            let asked = if answers {
+                before.clone()
+            } else {
+                message::history(&agent.db(), ch, Some(id), 8)?
+                    .into_iter()
+                    .rev()
+                    .find(|m| m.author == Actor::User)
+            };
+            if let Some(asked) = asked {
+                agent.guide_reply(agent.current_segment(ch)?, &mut turn, &asked)?;
+            }
+        }
         let taken = agent.take(&m, before.as_ref(), seeds)?;
         let pending = Self {
             agent,

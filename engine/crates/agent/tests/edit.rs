@@ -545,3 +545,74 @@ async fn a_reply_is_written_again_after_the_log_rolled_over() {
         "{sent}"
     );
 }
+
+#[tokio::test]
+async fn the_original_speaker_and_date_stay_clear_on_regeneration_and_on_a_new_topic() {
+    let e = env(WireApi::Chat);
+    let ch = direct(&e, "ann");
+    e.fake.push([
+        say("I'll pick."),
+        say("I'll choose."),
+        say("Tea."),
+        say("Source."),
+    ]);
+    e.agent
+        .send(ch, "Let's meet here tomorrow. You pick the book.", None)
+        .await
+        .unwrap();
+    let old = id_of(&e, ch, "I'll pick.");
+    e.agent.regenerate(ch, old).await.unwrap();
+    for req in e.fake.json() {
+        let text = req.to_string();
+        assert!(
+            text.contains("Doc is asking you, ann, to handle")
+                && text.contains("tomorrow is 2026-03-11 Wednesday"),
+            "{text}"
+        );
+        assert!(req["tools"].as_array().is_none_or(Vec::is_empty));
+    }
+    let log = log_bytes(&e.agent, ch);
+    assert!(
+        log.contains("tomorrow is 2026-03-11 Wednesday")
+            && !log.contains("Doc is asking you, ann, to handle")
+    );
+    e.agent
+        .send(ch, "I prefer jasmine tea without sugar.", None)
+        .await
+        .unwrap();
+    let text = last_request(&e);
+    assert!(
+        text.contains("Doc is describing their own preference")
+            && !text.contains("Doc is asking you, ann, to handle")
+    );
+    e.agent
+        .send(
+            ch,
+            "I like teas. Please check the source for jasmine tea.",
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(
+        e.fake.json()[3]["tools"]
+            .as_array()
+            .is_some_and(|t| !t.is_empty())
+    );
+    assert!(!last_request(&e).contains("Doc is describing their own preference"));
+
+    e.fake.push([say("All yours."), say("Deal.")]);
+    e.agent
+        .send(ch, "Let's meet here tomorrow. I'll pick the book.", None)
+        .await
+        .unwrap();
+    assert!(last_request(&e).contains("Doc is volunteering to do this"));
+    e.agent
+        .send(
+            ch,
+            "Let's meet here tomorrow. I'll pick, you bring tea.",
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(last_request(&e).contains("Doc is speaking to ann."));
+}

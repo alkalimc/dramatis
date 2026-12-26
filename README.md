@@ -141,6 +141,10 @@ Use the passage's `citation` such as `[#log:42]` in the answer. An `in_context` 
 
 ### Conversations and sources
 
+In a direct chat, expand **Open plans** for a draft follow-up or to confirm that an agreement is complete or dropped. Both choices stop reminders without sending a message. The nearest deadline has priority when a new conversation segment opens. Asking about an earlier shared experience draws on visible memories. Ask for sources explicitly to search the corpus.
+
+Select a message search result or a quote to load older messages and jump to the original. After following a quote, return to the reply in one step.
+
 In the desktop app, select a passage to start a question about its topic. You can also ask another person independently from the forward panel. The new draft carries only your question. Review the attributed copy before sending a forward. Open someone's profile to revisit a shared event or a pending plan.
 
 In a group, explicit mentions choose the first speakers in order. A quoted reply selects its author when there are no explicit mentions. A guest invited for a single answer receives the current question, their role and general context. The guest leaves after that answer. A group host keeps its tool work separate from the conversation and cannot browse private chats there.

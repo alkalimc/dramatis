@@ -47,12 +47,16 @@ fn cues<'a>(w: &'a Wording, key: &'static str) -> impl Iterator<Item = &'a str> 
         .filter(|s| !s.is_empty())
 }
 
-fn contains(text: &str, phrase: &str) -> bool {
+pub(crate) fn contains(text: &str, phrase: &str) -> bool {
     text.match_indices(phrase).any(|(i, _)| {
         !phrase.is_ascii()
             || (!text[..i].ends_with(|c: char| c.is_ascii_alphanumeric())
                 && !text[i + phrase.len()..].starts_with(|c: char| c.is_ascii_alphanumeric()))
     })
+}
+
+pub(crate) fn matches(w: &Wording, key: &'static str, text: &str) -> bool {
+    cues(w, key).any(|cue| contains(text, cue))
 }
 
 /// Existing packs use space-separated past cues. A multi-word English phrase
@@ -83,7 +87,7 @@ pub(crate) fn intent(w: &Wording, text: &str) -> Intent {
         Intent::Conversation
     } else if exact("harness.followup") {
         Intent::Followup
-    } else if past(w, &text) || mentions("harness.lookup") || mentions("harness.switch") {
+    } else if past(w, &text) || mentions("harness.lookup") {
         Intent::Topic
     } else if mentions("harness.company") || mentions("harness.preference") {
         Intent::Conversation
@@ -184,4 +188,47 @@ pub(crate) fn material(
         out.text.push('…');
         return out;
     }
+}
+
+/// Keep the nearest deadline, a shared experience and a personal fact even
+/// after a burst of new notes. Fill remaining slots by recency, preserving
+/// the order in which memories were made. Visibility is checked upstream.
+pub(crate) fn opening_memories(
+    memories: &mut Vec<world::fact::Fact>,
+    channel: world::ChannelId,
+    partner: Option<&world::PersonId>,
+    keep: usize,
+) {
+    use world::{FactKind, Outcome, fact};
+    let local = |f: &fact::Fact| fact::belongs_here(f, channel, partner);
+    memories.retain(|f| !fact::is_open(f) || local(f));
+    if memories.len() <= keep {
+        return;
+    }
+    let mut chosen = HashSet::new();
+    let mut promises: Vec<_> = memories.iter().filter(|f| fact::is_open(f)).collect();
+    promises.sort_unstable_by_key(|f| (f.due, f.id));
+    let shared = memories
+        .iter()
+        .rev()
+        .find(|f| local(f) && (f.kind == FactKind::Event || f.outcome == Some(Outcome::Done)));
+    let preference = memories
+        .iter()
+        .rev()
+        .find(|f| f.kind == FactKind::Fact && local(f));
+    for item in promises
+        .iter()
+        .take(1)
+        .copied()
+        .chain(shared)
+        .chain(preference)
+        .chain(promises.iter().skip(1).take(1).copied())
+        .chain(memories.iter().rev())
+    {
+        if chosen.len() == keep {
+            break;
+        }
+        chosen.insert(item.id);
+    }
+    memories.retain(|f| chosen.contains(&f.id));
 }

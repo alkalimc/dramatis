@@ -297,6 +297,9 @@ pub struct StoredShape {
     /// Earlier group logs may contain private host tool results.
     #[serde(default)]
     pub projected: bool,
+    /// Plans described as pending in this frozen prefix, not in later messages.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending: Vec<i64>,
     pub wire: WireApi,
     pub model: String,
     pub reasoning: Option<String>,
@@ -311,6 +314,7 @@ impl Shape {
     pub fn stored(&self) -> StoredShape {
         StoredShape {
             projected: true,
+            pending: Vec::new(),
             wire: self.wire,
             model: self.model.clone(),
             reasoning: self.reasoning.clone(),
@@ -321,7 +325,13 @@ impl Shape {
     }
 
     pub fn to_json(&self) -> String {
-        serde_json::to_string(&self.stored()).expect("shape serialises")
+        self.to_json_with_pending(Vec::new())
+    }
+
+    pub(crate) fn to_json_with_pending(&self, pending: Vec<i64>) -> String {
+        let mut stored = self.stored();
+        stored.pending = pending;
+        serde_json::to_string(&stored).expect("shape serialises")
     }
 
     pub fn parse(s: &str) -> Option<StoredShape> {

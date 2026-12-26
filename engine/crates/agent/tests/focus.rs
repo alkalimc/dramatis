@@ -50,7 +50,12 @@ async fn a_greeting_company_and_preferences_do_not_attach_search_results() {
             assert!(line.contains(&text), "{line}");
             no_material(&line);
         }
-        assert_prefix_chain(&e.fake.bodies());
+        // Plain turns retain the usual menu. Replies about the current
+        // speaker and quiet company do not need an external search.
+        assert_prefix_chain(&e.fake.bodies()[..2]);
+        for body in &e.fake.json()[2..] {
+            assert!(body["tools"].as_array().is_none_or(Vec::is_empty));
+        }
     }
 }
 

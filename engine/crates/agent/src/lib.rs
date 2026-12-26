@@ -9,6 +9,7 @@
 mod address;
 pub mod agent;
 mod channel_locks;
+mod conversation;
 pub mod diag;
 mod discovery;
 mod dispatch;
