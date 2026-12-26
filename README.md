@@ -21,7 +21,7 @@ The current commands are `sermo-cli`, `sermo-migrate` and `sermo-forge`. The des
 
 New installations default to `~/.sermo`. If only `~/.dramatis` exists, Sermo uses it in place. The desktop and terminal clients also check the previous configuration directory for the home pointer when the new directory is absent. No files are moved. Existing keychain entries keep the `dramatis` service name and the app keeps its bundle identifier. The `.folio` and save formats are unchanged by the rename.
 
-Use `SERMO_HOME`, `SERMO_CONFIG` and `SERMO_FOLIO` for new setups. The corresponding `DRAMATIS_` settings remain fallbacks. For a relocated home, pass `--endpoints` to Forge or set `SERMO_HOME` explicitly. Update external packs to import `sermo_forge`.
+Use `SERMO_HOME`, `SERMO_CONFIG` and `SERMO_FOLIO` for new setups. The corresponding `DRAMATIS_` settings remain fallbacks. For a relocated home, pass `--endpoints` to Forge or set `SERMO_HOME` explicitly. Update external packs to import `sermo_forge`. Plugins that check the client name should accept `sermo` in the [initialization message](docs/plugins.md#handshake).
 
 ## Source checkout
 

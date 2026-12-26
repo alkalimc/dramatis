@@ -1,4 +1,4 @@
-"""sermo-forge — the offline half of sermo.
+"""Sermo Forge builds local corpora for Sermo.
 
 The forge turns a collaborative wiki into the artifacts the runtime consumes:
 

@@ -99,6 +99,8 @@ The four-second limit applies independently to each `prompt` invocation and each
 
 ### Handshake
 
+The protocol version is still 1. The `app` field now contains `sermo`. If your plugin checks this field and supports earlier clients, accept both `sermo` and `dramatis`. For plugin paths and names, the host exports both the `SERMO_PLUGIN_` and `DRAMATIS_PLUGIN_` variables.
+
 Immediately after spawning, the engine sends `initialize` and waits up to **3 seconds**:
 
 ```json

@@ -26,7 +26,7 @@ use std::path::PathBuf;
     version,
     about = "Terminal chat client and corpus CLI: chat, inspect, search and evaluate",
     after_help = concat!(
-        "sermo ",
+        "sermo-cli ",
         env!("CARGO_PKG_VERSION"),
         ", made by ",
         env!("CARGO_PKG_AUTHORS"),
