@@ -17,6 +17,7 @@ mod storage;
 mod update;
 mod uploads;
 
+use saves::ActiveSave;
 pub use uploads::{Face, GROUP_TILES, GroupFaces};
 
 use std::collections::{BTreeMap, HashMap};
@@ -111,6 +112,8 @@ pub struct Engine {
     /// The name of the save `world` is; empty while none is open (`world` is then an empty
     /// stand-in, as for a locked save).
     save: Mutex<String>,
+    /// Logical reservation only. Callbacks and futures may outlive a database guard.
+    selection: tokio::sync::RwLock<()>,
     /// The recorded last save that was not there at start, for the picker to mention.
     missing_save: Mutex<Option<String>>,
     /// The open save is encrypted and was not unlocked: `world` is an empty stand-in.
@@ -197,12 +200,7 @@ impl Engine {
                 });
                 if waits {
                     passwords.extend(password.map(|p| (save.clone(), p)));
-                    (
-                        String::new(),
-                        None,
-                        World::in_memory().map_err(world_err)?,
-                        false,
-                    )
+                    (String::new(), None, saves::stand_in()?, false)
                 } else {
                     held = Some(SaveLock::shared(&path)?);
                     match World::open_existing(&path, password.as_deref()) {
@@ -211,19 +209,12 @@ impl Engine {
                             passwords.extend(password.map(|p| (save.clone(), p)));
                             (save, None, w, false)
                         }
-                        Err(world::Error::Locked) => {
-                            (save, None, World::in_memory().map_err(world_err)?, true)
-                        }
+                        Err(world::Error::Locked) => (save, None, saves::stand_in()?, true),
                         Err(e) => return Err(crate::saves::open_err(&path, e)),
                     }
                 }
             }
-            Start::Pick { missing } => (
-                String::new(),
-                missing,
-                World::in_memory().map_err(world_err)?,
-                false,
-            ),
+            Start::Pick { missing } => (String::new(), missing, saves::stand_in()?, false),
         };
         let endpoints = match std::fs::read_to_string(home.endpoints()) {
             Ok(text) => Endpoints::from_toml(&text).map_err(io)?,
@@ -247,6 +238,7 @@ impl Engine {
             ports,
             world: Mutex::new(world),
             save: Mutex::new(save),
+            selection: tokio::sync::RwLock::new(()),
             missing_save: Mutex::new(missing),
             locked: AtomicBool::new(locked),
             held: Mutex::new(held),
@@ -495,7 +487,9 @@ impl Engine {
             world::quota::status(&w, tier, now.ms, &self.params.world.quota).map_err(world_err)?;
         convert::quota_status(&w, &status, now, &self.params.world).map_err(world_err)
     }
+}
 
+impl ActiveSave<'_> {
     fn set_tier_impl(&self, tier: Tier) -> ApiResult<()> {
         world::settings::set(
             &self.w(),
@@ -537,7 +531,9 @@ impl Engine {
         }
         Ok(())
     }
+}
 
+impl Engine {
     fn settings_impl(&self) -> ApiResult<Settings> {
         let w = self.w();
         Ok(Settings {
@@ -558,7 +554,9 @@ impl Engine {
             notifications: world::settings::notifications(&w).map_err(world_err)?,
         })
     }
+}
 
+impl ActiveSave<'_> {
     async fn update_settings_impl(&self, s: Settings) -> ApiResult<()> {
         let invalid = |field: &str| ApiError::Invalid {
             field: field.into(),
@@ -661,7 +659,7 @@ impl Api for Engine {
         self.home.set_auto_update_check(auto).map_err(io)
     }
     async fn presence(&self) -> ApiResult<Digest> {
-        self.presence_impl().await
+        self.active_save()?.presence_impl().await
     }
     async fn coldstart(&self) -> ApiResult<Vec<Candidate>> {
         self.coldstart_impl()
@@ -682,7 +680,7 @@ impl Api for Engine {
         self.find_people_impl(&topic)
     }
     async fn set_mode(&self, target: Target, mode: Mode) -> ApiResult<()> {
-        self.set_mode_impl(target, mode)
+        self.active_save()?.set_mode_impl(target, mode)
     }
     async fn channels(&self) -> ApiResult<Vec<ChannelSummary>> {
         self.channels_impl()
@@ -699,10 +697,10 @@ impl Api for Engine {
         self.history_impl(&channel, before.as_ref(), limit)
     }
     async fn open_direct(&self, person: PersonId) -> ApiResult<ChannelId> {
-        self.open_direct_impl(&person)
+        self.active_save()?.open_direct_impl(&person)
     }
     async fn host_channel(&self) -> ApiResult<ChannelId> {
-        self.host_channel_impl()
+        self.active_save()?.host_channel_impl()
     }
     async fn send_message(
         &self,
@@ -711,42 +709,46 @@ impl Api for Engine {
         image: Option<ImagePart>,
         reply_to: Option<MessageId>,
     ) -> ApiResult<MessageId> {
-        self.send_message_impl(channel, text, image, reply_to).await
+        self.active_save()?
+            .send_message_impl(channel, text, image, reply_to)
+            .await
     }
     async fn rewind(&self, channel: ChannelId, message: MessageId) -> ApiResult<String> {
-        self.rewind_impl(channel, message).await
+        self.active_save()?.rewind_impl(channel, message).await
     }
     async fn delete_message(&self, channel: ChannelId, message: MessageId) -> ApiResult<()> {
-        self.delete_message_impl(channel, message).await
+        self.active_save()?
+            .delete_message_impl(channel, message)
+            .await
     }
     async fn regenerate(&self, channel: ChannelId, message: MessageId) -> ApiResult<()> {
-        self.regenerate_impl(channel, message).await
+        self.active_save()?.regenerate_impl(channel, message).await
     }
 
     async fn wrapup(&self, channel: ChannelId) -> ApiResult<()> {
-        self.wrapup_impl(channel).await
+        self.active_save()?.wrapup_impl(channel).await
     }
     async fn forward(&self, message: MessageId, to: ForwardTo) -> ApiResult<ChannelId> {
-        self.forward_impl(message, to).await
+        self.active_save()?.forward_impl(message, to).await
     }
     async fn favorites_channel(&self) -> ApiResult<ChannelId> {
-        self.favorites_channel_impl()
+        self.active_save()?.favorites_channel_impl()
     }
     async fn delete_saved(&self, message: MessageId) -> ApiResult<()> {
-        self.delete_saved_impl(&message)
+        self.active_save()?.delete_saved_impl(&message)
     }
     async fn mark_read(&self, channel: ChannelId, up_to: MessageId) -> ApiResult<()> {
-        self.mark_read_impl(&channel, &up_to)
+        self.active_save()?.mark_read_impl(&channel, &up_to)
     }
     async fn create_group(
         &self,
         members: Vec<PersonId>,
         topic: Option<String>,
     ) -> ApiResult<ChannelId> {
-        self.create_group_impl(members, topic)
+        self.active_save()?.create_group_impl(members, topic)
     }
     async fn open_offer(&self, message: MessageId, action: u32) -> ApiResult<ChannelId> {
-        self.open_offer_impl(&message, action).await
+        self.active_save()?.open_offer_impl(&message, action).await
     }
     async fn open_found(
         &self,
@@ -754,7 +756,9 @@ impl Api for Engine {
         action: u32,
         person: PersonId,
     ) -> ApiResult<ChannelId> {
-        self.open_found_impl(&message, action, &person).await
+        self.active_save()?
+            .open_found_impl(&message, action, &person)
+            .await
     }
     async fn open_invite(
         &self,
@@ -762,47 +766,55 @@ impl Api for Engine {
         action: u32,
         person: PersonId,
     ) -> ApiResult<ChannelId> {
-        self.open_invite_impl(&message, action, &person).await
+        self.active_save()?
+            .open_invite_impl(&message, action, &person)
+            .await
     }
     async fn delete_group(&self, channel: ChannelId) -> ApiResult<()> {
-        self.delete_group_impl(&channel)
+        self.active_save()?.delete_group_impl(&channel)
     }
     async fn add_members(&self, channel: ChannelId, persons: Vec<PersonId>) -> ApiResult<()> {
-        self.add_members_impl(&channel, persons).await
+        self.active_save()?
+            .add_members_impl(&channel, persons)
+            .await
     }
     async fn remove_member(&self, channel: ChannelId, person: PersonId) -> ApiResult<()> {
-        self.remove_member_impl(&channel, &person).await
+        self.active_save()?
+            .remove_member_impl(&channel, &person)
+            .await
     }
     async fn rename_channel(&self, channel: ChannelId, name: Option<String>) -> ApiResult<()> {
-        self.rename_channel_impl(&channel, name).await
+        self.active_save()?
+            .rename_channel_impl(&channel, name)
+            .await
     }
     async fn set_topic(&self, channel: ChannelId, topic: Option<String>) -> ApiResult<()> {
-        self.set_topic_impl(&channel, topic).await
+        self.active_save()?.set_topic_impl(&channel, topic).await
     }
     async fn set_channel_avatar(
         &self,
         channel: ChannelId,
         image: Option<ImagePart>,
     ) -> ApiResult<Option<MediaFile>> {
-        self.set_channel_avatar_impl(&channel, image)
+        self.active_save()?.set_channel_avatar_impl(&channel, image)
     }
     async fn archive_channel(&self, channel: ChannelId, archived: bool) -> ApiResult<()> {
-        self.archive_channel_impl(&channel, archived)
+        self.active_save()?.archive_channel_impl(&channel, archived)
     }
     async fn facts(&self, filter: FactFilter) -> ApiResult<FactList> {
         self.facts_impl(filter)
     }
     async fn edit_fact(&self, fact: FactId, text: String) -> ApiResult<FactId> {
-        self.edit_fact_impl(&fact, &text)
+        self.active_save()?.edit_fact_impl(&fact, &text)
     }
     async fn delete_fact(&self, fact: FactId) -> ApiResult<()> {
-        self.retract_impl(&fact, true)
+        self.active_save()?.retract_impl(&fact, true)
     }
     async fn restore_fact(&self, fact: FactId) -> ApiResult<()> {
-        self.retract_impl(&fact, false)
+        self.active_save()?.retract_impl(&fact, false)
     }
     async fn settle_plan(&self, fact: FactId, mark: PlanMark) -> ApiResult<()> {
-        self.settle_plan_impl(&fact, mark)
+        self.active_save()?.settle_plan_impl(&fact, mark)
     }
     async fn search_corpus(
         &self,
@@ -831,7 +843,7 @@ impl Api for Engine {
         self.user_avatar_impl().await
     }
     async fn set_user_avatar(&self, image: Option<ImagePart>) -> ApiResult<Option<MediaFile>> {
-        self.set_user_avatar_impl(image).await
+        self.active_save()?.set_user_avatar_impl(image).await
     }
     async fn storage_usage(&self) -> ApiResult<StorageUsage> {
         self.storage_usage_impl()
@@ -846,25 +858,25 @@ impl Api for Engine {
         self.tts_voices_impl().await
     }
     async fn set_voice(&self, person: PersonId, voice: Option<String>) -> ApiResult<()> {
-        self.set_voice_impl(&person, voice)
+        self.active_save()?.set_voice_impl(&person, voice)
     }
     async fn quota(&self) -> ApiResult<QuotaStatus> {
         self.quota_view()
     }
     async fn set_tier(&self, tier: Tier) -> ApiResult<()> {
-        self.set_tier_impl(tier)
+        self.active_save()?.set_tier_impl(tier)
     }
     async fn away(&self) -> ApiResult<bool> {
         world::away::is_away(&self.w()).map_err(world_err)
     }
     async fn set_away(&self, away: bool) -> ApiResult<()> {
-        self.set_away_impl(away).await
+        self.active_save()?.set_away_impl(away).await
     }
     async fn settings(&self) -> ApiResult<Settings> {
         self.settings_impl()
     }
     async fn update_settings(&self, settings: Settings) -> ApiResult<()> {
-        self.update_settings_impl(settings).await
+        self.active_save()?.update_settings_impl(settings).await
     }
     async fn saves(&self) -> ApiResult<Vec<SaveInfo>> {
         Ok(self.saves_impl())

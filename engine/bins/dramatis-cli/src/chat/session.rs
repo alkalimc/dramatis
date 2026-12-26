@@ -1874,7 +1874,10 @@ impl Session {
                 self.term.note(&self.msg("cli.resend.busy"));
             }
             Some(Err(e)) => self.fail(&e),
-            _ => {}
+            // Aborting schedules the task's cleanup. Wait for its original
+            // reply to be restored before another command can read history.
+            None => self.bridge.idle().await,
+            Some(Ok(())) => {}
         }
         self.report_failures();
         self.offer();

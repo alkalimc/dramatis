@@ -342,6 +342,41 @@ async fn ctrl_c_cancels_a_hung_turn_and_the_session_goes_on() {
     assert!(r.run("again").await.contains("Back."));
 }
 
+#[tokio::test]
+async fn ctrl_c_during_regeneration_restores_history_before_the_next_command() {
+    let mut r = rig().await;
+    r.run("/talk ann").await;
+    r.script
+        .0
+        .lock()
+        .unwrap()
+        .extend([Reply::Say("First answer."), Reply::Hang]);
+    r.run("how is the tea?").await;
+    let interrupt = r.interrupt.clone();
+    let script = r.script.clone();
+    let cancel = async move {
+        // Deliver the interrupt only once the replacement request is in flight.
+        while !script.0.lock().unwrap().is_empty() {
+            tokio::task::yield_now().await;
+        }
+        interrupt.hit();
+    };
+    let (out, ()) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        tokio::join!(r.run("/regen"), cancel)
+    })
+    .await
+    .expect("Ctrl-C ends regeneration");
+    assert!(out.contains("cancelled"), "{out}");
+    let history = r.run("/history 10").await;
+    assert!(history.contains("First answer."), "{history}");
+    r.script
+        .0
+        .lock()
+        .unwrap()
+        .push_back(Reply::Say("Second answer."));
+    assert!(r.run("/regen").await.contains("Second answer."));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_streamed_reply_is_rendered_and_the_session_survives_a_failure() {
     let mut r = rig().await;

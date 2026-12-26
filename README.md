@@ -118,6 +118,7 @@ Pass a person's ID, name or alias after `chat` to open their channel. `--library
 | `/talk <person>` · `/host` | Open a direct channel (by ID, name, form, or alias) or switch to the host |
 | `/group <p1> <p2> ...` | Start a group channel (`@name` addresses a member; `/members`, `/topic`) |
 | `/history [n]` · `/reply <n> <text>` | Show numbered history and reply to message `n` |
+| `/regen` | Replace the latest reply. **Ctrl+C** during generation restores the original reply. |
 | `/forward <n> <person\|host\|fav>` | Forward message `n` to someone or save it to `/fav` |
 | `/sources [n]` · `/search <query>` | Inspect cited passages or run a no-LLM retrieval query as the current speaker |
 | `/memories [person]` | View/manage memories (`/forget`, `/restore`, `/edit`, `/done`, `/drop`) |

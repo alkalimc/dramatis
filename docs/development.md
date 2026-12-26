@@ -51,9 +51,19 @@ The full-screen adapter in `chat/session/panel.rs` builds a view of the current 
 
 ### Save transitions
 
-Hold the guard returned by `AgentPort::pause` throughout any transition that requires an idle agent. A reservation fails with `Busy` if a model command, background task or database open is in progress. While the guard lives, new work also fails with `Busy`. Dropping the guard resumes admission on success and on error.
+Implement commands that write to the selected save or start a turn on `ActiveSave`. Obtain it with `Engine::active_save()` at the API boundary and keep it through the last event callback and awaited agent hook. Concurrent commands can share the selection. A conflicting switch, logout, rename, password change or home relocation returns `Busy` immediately, even when requested by an event listener. A cancelled command releases its reservation when its future drops.
+
+Use `Engine::pause_save()` for transitions. It reserves the selection exclusively and holds `AgentPause` until both connections have switched. A running agent, a cold database open or another foreground writer makes the reservation fail with `Busy`. External file replacement can still detach both connections immediately. Another save cannot be selected while the old command is running.
+
+The picker and the terminal can read settings and other startup defaults before unlock. Their temporary SQLite connection has `query_only` enabled. Save writes return `NotFound` with no selection and `Locked` for an encrypted or externally invalidated save. Reopen an externally changed save before unlocking it.
 
 Use `LockedSave` for renames, deletes and password changes. It owns the exclusive sidecar lock. A stable `.catalog.lock` in the saves directory serializes lock conversions and name changes. Readers hold the catalog only while acquiring their shared save lock. A rename keeps the catalog reserved until commit or rollback and moves the save lock to the destination. Deletion and downgrade consume the guard. A staged database lives in its own temporary directory next to the destination, so cleanup includes the SQLite journal. New saves use no-clobber publication. An explicit export must target a path outside the managed saves directory. A verified rewrite can replace the original.
+
+### Cancelling a regenerated reply
+
+Call `begin_regenerate` on an `Arc<Agent>` for background work. The returned handle keeps the original agent, channel lock, withdrawn reply, log entries and seed links together. Inline callers can still use `Agent::regenerate` with a borrowed agent.
+
+An ordinary error or task cancellation restores the original in a transaction before releasing the channel, even if the worker never ran. `WithdrawnReply::restore` restores history without requiring the speaker to remain enabled or unarchiving the conversation. The CLI waits for cleanup before accepting the next command. The recovery state lives in memory and cannot survive a process kill or power loss.
 
 ### Model transport
 

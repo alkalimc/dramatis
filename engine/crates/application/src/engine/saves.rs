@@ -14,6 +14,7 @@
 use std::path::Path;
 use std::sync::atomic::Ordering;
 
+use tokio::sync::{RwLockReadGuard, RwLockWriteGuard};
 use world::World;
 
 use super::{Engine, io};
@@ -22,8 +23,32 @@ use crate::saves;
 use crate::saves::LockedSave;
 use crate::update;
 use api::error::{ApiError, ApiResult};
+use api::port::AgentPause;
 use api::views::{SaveCheck, SaveInfo, VersionChange, VersionStamp};
 use projection::convert::world_err;
+
+/// Startup reads (settings, roster, quota) work before a save is chosen. Even
+/// a new handler that misses the command guard cannot persist to this connection.
+pub(super) fn stand_in() -> ApiResult<World> {
+    let world = World::in_memory().map_err(world_err)?;
+    world.pragma_update(None, "query_only", true).map_err(io)?;
+    Ok(world)
+}
+
+/// A foreground command stays with one selection through callbacks and awaits.
+/// No database or selection metadata mutex is held by this capability.
+pub(super) struct ActiveSave<'a> {
+    engine: &'a Engine,
+    _lease: RwLockReadGuard<'a, ()>,
+}
+
+impl std::ops::Deref for ActiveSave<'_> {
+    type Target = Engine;
+
+    fn deref(&self) -> &Engine {
+        self.engine
+    }
+}
 
 /// The versions running now for a given corpus.
 pub(crate) fn running_stamp(corpus: Option<&crate::corpus::Corpus>) -> VersionStamp {
@@ -46,6 +71,28 @@ pub(crate) fn stamp_opened(w: &World, corpus: Option<&crate::corpus::Corpus>) ->
 }
 
 impl Engine {
+    pub(super) fn active_save(&self) -> ApiResult<ActiveSave<'_>> {
+        let lease = self.selection.try_read().map_err(|_| ApiError::Busy)?;
+        let open = self.save.lock().unwrap_or_else(|e| e.into_inner());
+        if open.is_empty() {
+            return Err(ApiError::NotFound);
+        }
+        if self.locked.load(Ordering::Relaxed) || self.elsewhere.load(Ordering::Relaxed) {
+            return Err(ApiError::Locked);
+        }
+        Ok(ActiveSave {
+            engine: self,
+            _lease: lease,
+        })
+    }
+
+    /// A callback can request a switch from inside a command. Never wait for
+    /// that same command to finish. Pause the agent before touching either world.
+    pub(super) fn pause_save(&self) -> ApiResult<(AgentPause, RwLockWriteGuard<'_, ()>)> {
+        let lease = self.selection.try_write().map_err(|_| ApiError::Busy)?;
+        Ok((self.ports.agent.pause()?, lease))
+    }
+
     pub(crate) fn open_save(&self) -> String {
         self.save.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
@@ -135,7 +182,7 @@ impl Engine {
         if open.as_str() == name && !reopening {
             return Ok(());
         }
-        let _pause = self.ports.agent.pause()?;
+        let _pause = self.pause_save()?;
         // Held before the file is read, and kept only if the save opens (or is the one
         // already open): the lock of the save being left stays until then.
         let lock = {
@@ -189,8 +236,8 @@ impl Engine {
         if open.is_empty() {
             return Ok(());
         }
-        let _pause = self.ports.agent.pause()?;
-        let empty = World::in_memory().map_err(world_err)?;
+        let _pause = self.pause_save()?;
+        let empty = stand_in()?;
         self.home.clear_current_save().map_err(io)?;
         self.elsewhere.store(false, Ordering::Relaxed);
         *self.w() = empty;
@@ -216,26 +263,28 @@ impl Engine {
             world::Error::Locked => ApiError::WrongPassword,
             other => world_err(other),
         })?;
+        if open.as_str() != name || !self.locked.load(Ordering::Relaxed) {
+            self.remember(name, Some(&password));
+            return Ok(());
+        }
+        let _pause = self.pause_save()?;
         self.remember(name, Some(&password));
-        if open.as_str() == name && self.locked.load(Ordering::Relaxed) {
-            let waits =
-                !saves::changes(&saves::stamp_view(saved), &self.running_stamp()).is_empty();
-            if waits {
-                // Back to the picker, where choosing the save shows what differs.
-                self.held.lock().unwrap_or_else(|e| e.into_inner()).take();
-                self.reset_watch();
-                self.locked.store(false, Ordering::Relaxed);
-                open.clear();
-                return Ok(());
-            }
-            let next = World::open_existing(&path, Some(&password))
-                .map_err(|e| saves::open_err(&path, e))?;
-            stamp_opened(&next, self.corpus.as_deref())?;
-            *self.w() = next;
+        let waits = !saves::changes(&saves::stamp_view(saved), &self.running_stamp()).is_empty();
+        if waits {
+            // Back to the picker, where choosing the save shows what differs.
+            self.held.lock().unwrap_or_else(|e| e.into_inner()).take();
             self.reset_watch();
             self.locked.store(false, Ordering::Relaxed);
-            self.ports.agent.switch_world(&path, Some(&password));
+            open.clear();
+            return Ok(());
         }
+        let next =
+            World::open_existing(&path, Some(&password)).map_err(|e| saves::open_err(&path, e))?;
+        stamp_opened(&next, self.corpus.as_deref())?;
+        *self.w() = next;
+        self.reset_watch();
+        self.locked.store(false, Ordering::Relaxed);
+        self.ports.agent.switch_world(&path, Some(&password));
         Ok(())
     }
 
@@ -262,7 +311,7 @@ impl Engine {
         if self.locked.load(Ordering::Relaxed) || self.elsewhere.load(Ordering::Relaxed) {
             return Err(ApiError::Locked);
         }
-        let _pause = self.ports.agent.pause()?;
+        let _pause = self.pause_save()?;
         // The file is replaced, so no other process may have it open.
         let exclusive = self.exclusive(&open)?;
         let done = self.rewrite_password(&exclusive, &open, old, new);
@@ -286,10 +335,7 @@ impl Engine {
             return Err(invalid("old"));
         }
         let mut world = self.w();
-        drop(std::mem::replace(
-            &mut *world,
-            World::in_memory().map_err(world_err)?,
-        ));
+        drop(std::mem::replace(&mut *world, stand_in()?));
         self.reset_watch();
         // The agent's connection goes too: Windows will not replace a file that is open.
         self.ports.agent.switch_world(Path::new(""), None);
@@ -306,10 +352,12 @@ impl Engine {
         } else {
             self.password_of(open)
         };
-        self.ports.agent.switch_world(&path, key.as_deref());
         let reopened = World::open_existing(&path, key.as_deref()).map_err(world_err);
         match reopened {
-            Ok(w) => *world = w,
+            Ok(w) => {
+                *world = w;
+                self.ports.agent.switch_world(&path, key.as_deref());
+            }
             Err(e) => {
                 // The engine would otherwise keep writing to a blank world nobody sees:
                 // it stays locked until the save opens again.
@@ -336,7 +384,7 @@ impl Engine {
             self.move_password(from, to);
             return Ok(());
         }
-        let _pause = self.ports.agent.pause()?;
+        let _pause = self.pause_save()?;
         let mut exclusive = self.exclusive(from)?;
         let moved = self.rename_open(&mut exclusive, &mut open, from, to);
         self.settle(exclusive)?;
@@ -354,18 +402,14 @@ impl Engine {
         // move whole.
         let key = self.password_of(from);
         let mut world = self.w();
-        drop(std::mem::replace(
-            &mut *world,
-            World::in_memory().map_err(world_err)?,
-        ));
+        drop(std::mem::replace(&mut *world, stand_in()?));
         let locked = self.locked.load(Ordering::Relaxed);
         let reopen = |name: &str| {
             if locked {
-                World::in_memory()
+                stand_in()
             } else {
-                World::open_existing(self.home.save_path(name), key.as_deref())
+                World::open_existing(self.home.save_path(name), key.as_deref()).map_err(world_err)
             }
-            .map_err(world_err)
         };
         self.reset_watch();
         // The agent's connection goes too: Windows will not move a file that is open.
@@ -390,11 +434,15 @@ impl Engine {
                     self.elsewhere.store(true, Ordering::Relaxed);
                     return Err(rollback);
                 }
-                self.ports
-                    .agent
-                    .switch_world(&self.home.save_path(from), key.as_deref());
                 match reopen(from) {
-                    Ok(w) => *world = w,
+                    Ok(w) => {
+                        *world = w;
+                        if !locked {
+                            self.ports
+                                .agent
+                                .switch_world(&self.home.save_path(from), key.as_deref());
+                        }
+                    }
                     // Nothing writable is open: say so rather than let writes vanish.
                     Err(_) => self.locked.store(true, Ordering::Relaxed),
                 }
@@ -404,9 +452,11 @@ impl Engine {
         *world = w;
         drop(world);
         self.move_password(from, to);
-        self.ports
-            .agent
-            .switch_world(&self.home.save_path(to), key.as_deref());
+        if !locked {
+            self.ports
+                .agent
+                .switch_world(&self.home.save_path(to), key.as_deref());
+        }
         *open = to.to_owned();
         Ok(())
     }

@@ -98,7 +98,7 @@ impl Engine {
             return Err(invalid("home"));
         }
         // A copy is a picture of the saves at one moment; nothing may be writing meanwhile.
-        let _pause = self.ports.agent.pause()?;
+        let _pause = self.pause_save()?;
         let fresh = match &path {
             Some(typed) => relocate::check_target(&self.home, typed)?,
             None => home::default_root(),

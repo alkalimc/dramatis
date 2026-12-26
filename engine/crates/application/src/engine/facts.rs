@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use world::fact;
 
-use super::Engine;
+use super::{ActiveSave, Engine};
 use api::error::{ApiError, ApiResult};
 use api::events::WorldChange;
 use api::types::*;
@@ -79,7 +79,9 @@ impl Engine {
             items,
         })
     }
+}
 
+impl ActiveSave<'_> {
     pub(crate) fn edit_fact_impl(&self, id: &FactId, text: &str) -> ApiResult<FactId> {
         let text = text.trim();
         if text.is_empty() {

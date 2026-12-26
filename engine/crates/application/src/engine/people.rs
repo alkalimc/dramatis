@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 use world::{bond, channel};
 
-use super::{Engine, io};
+use super::{ActiveSave, Engine, io};
 use api::error::{ApiError, ApiResult};
 use api::events::{ModeChanged, RosterChanged};
 use api::port::Event;
@@ -64,14 +64,18 @@ impl Engine {
         }
         Ok(Digest { items })
     }
+}
 
+impl ActiveSave<'_> {
     pub(crate) async fn presence_impl(&self) -> ApiResult<Digest> {
         let digest = self.digest_impl()?;
         // What the model adds arrives as events; a failure there never hides the panel.
         let _ = self.ports.agent.presence(true).await;
         Ok(digest)
     }
+}
 
+impl Engine {
     pub(crate) fn coldstart_impl(&self) -> ApiResult<Vec<Candidate>> {
         let Some(c) = &self.corpus else {
             return Ok(Vec::new());
@@ -297,7 +301,9 @@ impl Engine {
             })
             .collect())
     }
+}
 
+impl ActiveSave<'_> {
     pub(crate) fn set_mode_impl(&self, target: Target, mode: Mode) -> ApiResult<()> {
         match &target {
             Target::Person { id } => {
@@ -330,7 +336,9 @@ impl Engine {
         self.emit(Event::ModeChanged(ModeChanged { target, mode }));
         Ok(())
     }
+}
 
+impl Engine {
     /// The portrait from the cache, else fetched by page title from the source site.
     /// Offline, or no pattern in the corpus: `None`, and the UI draws a letter block.
     pub(crate) async fn avatar_impl(&self, person: &PersonId) -> ApiResult<Option<MediaFile>> {

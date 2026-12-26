@@ -165,19 +165,87 @@ pub fn delete_saved(conn: &Connection, id: MessageId) -> Result<()> {
 pub fn remove(conn: &Connection, id: MessageId) -> Result<Message> {
     crate::atomic(conn, |conn| {
         let m = get(conn, id)?;
-        conn.execute(
-            "DELETE FROM seed WHERE kind = 'words' AND ref = ?1",
-            [id.0.to_string()],
-        )?;
-        conn.execute("DELETE FROM message WHERE id = ?1", [id])?;
-        conn.execute(
-            "UPDATE channel SET read_up_to = (SELECT max(id) FROM message WHERE channel = ?1)
-             WHERE id = ?1 AND read_up_to >= ?2",
-            (m.channel, id),
-        )?;
-        crate::picture::drop_orphans(conn)?;
+        remove_row(conn, &m)?;
         Ok(m)
     })
+}
+
+fn remove_row(conn: &Connection, m: &Message) -> Result<()> {
+    let id = m.id;
+    conn.execute(
+        "DELETE FROM seed WHERE kind = 'words' AND ref = ?1",
+        [id.0.to_string()],
+    )?;
+    conn.execute("DELETE FROM message WHERE id = ?1", [id])?;
+    conn.execute(
+        "UPDATE channel SET read_up_to = (SELECT max(id) FROM message WHERE channel = ?1)
+         WHERE id = ?1 AND read_up_to >= ?2",
+        (m.channel, id),
+    )?;
+    crate::picture::drop_orphans(conn)?;
+    Ok(())
+}
+
+/// A reply removed for replacement. Only a previously stored row can be restored
+/// without applying the rules for sending a new message.
+#[must_use]
+pub struct WithdrawnReply {
+    original: Message,
+    was_read: bool,
+}
+
+impl WithdrawnReply {
+    pub fn take(conn: &Connection, id: MessageId) -> Result<Self> {
+        crate::atomic(conn, |conn| {
+            let original = get(conn, id)?;
+            if original.author == Actor::User {
+                return Err(Error::Invalid("cannot regenerate a user message".into()));
+            }
+            let was_read = conn.query_row(
+                "SELECT coalesce(read_up_to >= ?2, 0) FROM channel WHERE id = ?1",
+                (original.channel, id),
+                |r| r.get(0),
+            )?;
+            remove_row(conn, &original)?;
+            Ok(Self { original, was_read })
+        })
+    }
+
+    pub fn original(&self) -> &Message {
+        &self.original
+    }
+
+    /// Restore history even if the speaker was disabled or the group changed
+    /// during the request. Preserve a newer archive choice and never overwrite
+    /// a row another connection has inserted using the same id.
+    pub fn restore(self, conn: &Connection) -> Result<Message> {
+        let m = self.original;
+        crate::atomic(conn, |conn| {
+            conn.execute(
+                "INSERT INTO message(id, channel, author, text, tool_calls, attachment, at, reply_to)
+                 VALUES (CASE WHEN EXISTS(SELECT 1 FROM message WHERE id = ?1) THEN NULL ELSE ?1 END,
+                         ?2, ?3, ?4, ?5, ?6, ?7,
+                         (SELECT id FROM message WHERE id = ?8 AND channel = ?2))",
+                (
+                    m.id, m.channel, &m.author, &m.text,
+                    m.tool_calls.as_ref().map(Value::to_string),
+                    m.attachment.as_ref().map(Value::to_string), m.at, m.reply_to,
+                ),
+            )?;
+            let id = MessageId(conn.last_insert_rowid());
+            // A new rowid must not mark intervening messages as read.
+            if self.was_read {
+                conn.execute(
+                    "UPDATE channel SET read_up_to = max(coalesce(read_up_to, ?2), ?2)
+                     WHERE id = ?1 AND NOT EXISTS (
+                         SELECT 1 FROM message WHERE channel = ?1 AND id >= ?3 AND id < ?2
+                     )",
+                    (m.channel, id, m.id),
+                )?;
+            }
+            get(conn, id)
+        })
+    }
 }
 
 /// Fill in a message written empty: a streamed reply needs its id before its text is
@@ -443,6 +511,27 @@ mod tests {
         // A deleted group's messages are gone from the search.
         channel::delete_group(&w, g, 4).unwrap();
         assert_eq!(search(&w, &words(&["tea", "noon"]), 10).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn restoring_a_reply_preserves_its_quote_and_leaves_a_reused_id_unread() {
+        let w = world();
+        let c = channel::direct(&w, &p("a")).unwrap();
+        let who = Actor::Person(p("a"));
+        let question = append(&w, c, &Actor::User, "question", None, None, 1).unwrap();
+        assert!(WithdrawnReply::take(&w, question).is_err());
+        let old = append(&w, c, &who, "original", None, None, 2).unwrap();
+        set_reply_to(&w, old, question).unwrap();
+        channel::mark_read(&w, c, old).unwrap();
+        let pending = WithdrawnReply::take(&w, old).unwrap();
+        let later = append(&w, c, &who, "later", None, None, 3).unwrap();
+        assert_eq!(old, later);
+        let back = pending.restore(&w).unwrap();
+        assert_ne!(back.id, later);
+        assert_eq!(back.text, "original");
+        assert_eq!(back.reply_to, Some(question));
+        assert_eq!(get(&w, later).unwrap().text, "later");
+        assert_eq!(channel::get(&w, c).unwrap().read_up_to, Some(question));
     }
 
     #[test]

@@ -25,6 +25,8 @@ pub const WIRES: [WireApi; 3] = [WireApi::Chat, WireApi::Responses, WireApi::Mes
 pub enum Reply {
     Say(String),
     Call(String, Value),
+    /// Leave this request open until the caller cancels it.
+    Pending,
     /// A recorded SSE body, replayed as is.
     Raw(String),
     Fail(String),
@@ -408,6 +410,9 @@ impl Transport for Fake {
 
     async fn open(&self, req: HttpRequest) -> llm::Result<StreamResponse> {
         let (wire, reply, usage) = self.take(&req).await;
+        if matches!(reply, Reply::Pending) {
+            return std::future::pending().await;
+        }
         if let Reply::Limited(retry_after) = reply {
             return Ok(StreamResponse {
                 status: 429,

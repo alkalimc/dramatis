@@ -216,6 +216,8 @@ impl AgentPort for Spy {
         Ok(())
     }
     async fn group_changed(&self, c: ChannelId, what: api::port::GroupChange) -> ApiResult<()> {
+        // A real agent can wait for the group's channel lock here.
+        tokio::task::yield_now().await;
         self.calls
             .lock()
             .unwrap()
@@ -1984,6 +1986,90 @@ async fn the_host_avatar_is_fetched_once_and_absent_without_a_url() {
 }
 
 #[tokio::test]
+async fn a_group_rename_cannot_send_its_service_line_to_another_save() {
+    struct Switching(std::sync::Weak<Engine>);
+    impl Sink for Switching {
+        fn emit(&self, event: Event) {
+            if matches!(event, Event::WorldChanged(_)) {
+                let engine = self.0.upgrade().unwrap();
+                // The callback may re-enter the engine. No blocking lock is held.
+                assert!(engine.save.try_lock().is_ok());
+                assert!(engine.world.try_lock().is_ok());
+                assert_eq!(engine.switch_save_impl("second"), Err(ApiError::Busy));
+            }
+        }
+    }
+    let mut r = rig();
+    let a = r
+        .engine
+        .create_group(vec![id("amy"), id("kal")], None)
+        .await
+        .unwrap();
+    r.engine.new_save("second".into()).await.unwrap();
+    r.engine.switch_save_impl("second").unwrap();
+    let b = r
+        .engine
+        .create_group(vec![id("amy"), id("kal")], None)
+        .await
+        .unwrap();
+    assert_eq!(a, b);
+    r.engine.switch_save_impl("default").unwrap();
+    r.spy.calls.lock().unwrap().clear();
+    let e = Arc::new_cyclic(|engine| {
+        r.engine.ports.sink = Arc::new(Switching(engine.clone()));
+        r.engine
+    });
+    e.rename_channel(a.clone(), Some("Only in A".into()))
+        .await
+        .unwrap();
+    assert_eq!(e.open_save(), "default");
+    assert_eq!(
+        *r.spy.calls.lock().unwrap(),
+        [format!("changed {} Renamed(Some(\"Only in A\"))", a.0)]
+    );
+    e.switch_save("second".into()).await.unwrap();
+    assert_eq!(
+        world::channel::get(&e.w(), convert::world_channel(&b).unwrap())
+            .unwrap()
+            .name,
+        None
+    );
+}
+
+#[tokio::test]
+async fn a_pending_group_hook_pins_only_the_selection_until_cancelled() {
+    let r = rig();
+    let e = &r.engine;
+    let g = e
+        .create_group(vec![id("amy"), id("kal")], None)
+        .await
+        .unwrap();
+    e.new_save("second".into()).await.unwrap();
+    let mut rename = e.rename_channel(g, Some("Only in A".into()));
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    assert!(rename.as_mut().poll(&mut cx).is_pending());
+    assert_eq!(e.switch_save("second".into()).await, Err(ApiError::Busy));
+    assert_eq!(e.log_out().await, Err(ApiError::Busy));
+    assert_eq!(
+        e.rename_save("default".into(), "moved".into()).await,
+        Err(ApiError::Busy)
+    );
+    assert_eq!(
+        e.set_password(None, Some("pw".into())).await,
+        Err(ApiError::Busy)
+    );
+    // Other foreground work on the same save is still admitted.
+    e.set_tier(Tier::Low).await.unwrap();
+    drop(rename);
+    e.switch_save("second".into()).await.unwrap();
+    // A transition also excludes a new command, before it can write or emit.
+    let pause = e.pause_save().unwrap();
+    assert_eq!(e.set_tier(Tier::High).await, Err(ApiError::Busy));
+    drop(pause);
+    e.set_tier(Tier::High).await.unwrap();
+}
+
+#[tokio::test]
 async fn channels_carry_a_name_an_avatar_and_an_archive_flag() {
     let r = rig();
     let e = &r.engine;
@@ -2563,6 +2649,29 @@ fn reopen(r: &Rig, password: Option<&str>) -> Engine {
 }
 
 #[tokio::test]
+async fn a_locked_save_rejects_writes_and_resumes_only_after_unlock() {
+    let r = rig();
+    r.engine.set_tier(Tier::Low).await.unwrap();
+    r.engine
+        .set_password(None, Some("pw".into()))
+        .await
+        .unwrap();
+    let e = reopen(&r, None);
+    assert!(e.app_status().await.unwrap().locked);
+    let settings = e.settings().await.unwrap();
+    assert_eq!(e.set_tier(Tier::High).await, Err(ApiError::Locked));
+    assert_eq!(e.update_settings(settings).await, Err(ApiError::Locked));
+    assert_eq!(e.set_away(true).await, Err(ApiError::Locked));
+    assert_eq!(e.open_direct(id("amy")).await, Err(ApiError::Locked));
+    assert_eq!(e.host_channel().await, Err(ApiError::Locked));
+    assert!(e.channels().await.unwrap().is_empty());
+    e.unlock("default".into(), "pw".into()).await.unwrap();
+    assert_eq!(e.quota().await.unwrap().tier, Tier::Low);
+    e.set_tier(Tier::High).await.unwrap();
+    assert_eq!(e.quota().await.unwrap().tier, Tier::High);
+}
+
+#[tokio::test]
 async fn encryption_turns_on_changes_and_off_and_a_locked_start_waits_for_the_password() {
     let r = rig();
     let e = &r.engine;
@@ -2853,6 +2962,25 @@ async fn a_home_with_no_save_shows_the_picker_and_a_switch_opens_and_records_one
     assert_eq!(e.app_status().await.unwrap().save.as_deref(), Some("first"));
     assert_eq!(home.current_save().as_deref(), Some("first"));
     assert!(e.saves().await.unwrap()[0].current);
+}
+
+#[tokio::test]
+async fn the_picker_can_read_defaults_but_the_stand_in_is_read_only() {
+    let r = rig();
+    let e = &r.engine;
+    e.log_out().await.unwrap();
+    assert_eq!(e.set_tier(Tier::High).await, Err(ApiError::NotFound));
+    assert_eq!(e.presence().await, Err(ApiError::NotFound));
+    assert!(e.channels().await.unwrap().is_empty());
+    assert!(e.settings().await.unwrap().user_name.is_none());
+    e.coldstart().await.unwrap();
+    e.roster().await.unwrap();
+    e.quota().await.unwrap();
+    assert!(!e.away().await.unwrap());
+    assert!(world::settings::set(&e.w(), world::settings::USER_INTRODUCED, &true).is_err());
+    assert!(e.app_status().await.unwrap().needs_setup);
+    e.switch_save("default".into()).await.unwrap();
+    e.set_tier(Tier::High).await.unwrap();
 }
 
 #[tokio::test]
@@ -3313,8 +3441,14 @@ async fn losing_the_save_lock_detaches_writers_until_reopened() {
     let e = &r.engine;
     let name = e.open_save();
     e.held.lock().unwrap().take();
+    let in_flight = e.active_save().unwrap();
     assert!(e.check_open_file());
     assert!(e.elsewhere.load(Ordering::Relaxed));
+    assert_eq!(e.set_tier(Tier::High).await, Err(ApiError::Locked));
+    // Replacement can invalidate an existing lease, but cannot redirect it.
+    assert!(in_flight.set_tier_impl(Tier::High).is_err());
+    assert_eq!(e.switch_save(name.clone()).await, Err(ApiError::Busy));
+    drop(in_flight);
     e.switch_save(name).await.unwrap();
     assert!(!e.check_open_file());
 }
@@ -3351,12 +3485,14 @@ async fn a_save_replaced_by_another_process_is_noticed_and_never_written_again()
     assert_eq!(e.poll_external().unwrap(), 0);
     assert!(r.events.take().is_empty());
     let before = std::fs::read(&file).unwrap();
-    let _ = e
-        .update_settings(Settings {
+    assert_eq!(
+        e.update_settings(Settings {
             user_name: Some("Eve".into()),
             ..e.settings().await.unwrap()
         })
-        .await;
+        .await,
+        Err(ApiError::Locked)
+    );
     assert_eq!(std::fs::read(&file).unwrap(), before);
     assert_eq!(
         e.set_password(None, Some("x".into())).await,
@@ -4249,7 +4385,11 @@ async fn a_corpus_missing_a_required_part_is_refused_naming_it() {
 fn hidden_service_lines_do_not_consume_the_search_limit() {
     let r = rig();
     let e = &r.engine;
-    let ch = e.open_direct_impl(&id("amy")).unwrap();
+    let ch = e
+        .active_save()
+        .unwrap()
+        .open_direct_impl(&id("amy"))
+        .unwrap();
     let channel = convert::world_channel(&ch).unwrap();
     world::atomic(&e.w(), |conn| {
         world::message::append(

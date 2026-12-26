@@ -7,7 +7,7 @@ use std::sync::Mutex;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use world::{World, changes};
+use world::changes;
 
 use super::Engine;
 use api::error::ApiResult;
@@ -196,7 +196,7 @@ impl Engine {
         self.ports
             .agent
             .switch_world(std::path::Path::new(""), None);
-        if let Ok(stand_in) = World::in_memory() {
+        if let Ok(stand_in) = super::saves::stand_in() {
             *self.w() = stand_in;
         }
         self.reset_watch();

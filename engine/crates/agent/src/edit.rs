@@ -10,8 +10,10 @@
 //!
 //! Regenerating the latest reply of a person or the host cuts the log back to the entry
 //! that asked for it, and asks again. The old reply leaves the channel at once; if the new
-//! one fails it comes back (as the latest message, with its log entries), so a failed try
-//! loses nothing.
+//! one fails or is cancelled it comes back as the latest message with its log entries.
+
+use std::ops::Deref;
+use std::sync::Arc;
 
 use api::events::{MessageAdded, MessageRemoved, WorldChange};
 use llm::Part;
@@ -27,18 +29,39 @@ use crate::session::Turn;
 use crate::view;
 
 /// A regeneration begun: the channel held, the old reply taken out, the new turn ready.
-pub struct Regeneration {
+#[must_use = "dropping the regeneration restores the original reply"]
+pub struct Regeneration(Pending<Arc<Agent>>);
+
+/// An inline turn borrows its agent. A background turn keeps its original agent
+/// alive, even if the task is cancelled before its first poll.
+struct Pending<A: Deref<Target = Agent>> {
+    agent: A,
     _guard: tokio::sync::OwnedMutexGuard<()>,
-    taken: Taken,
+    taken: Option<Taken>,
     turn: Turn,
+}
+
+impl<A: Deref<Target = Agent>> Drop for Pending<A> {
+    fn drop(&mut self) {
+        // Tokio drops an aborted future without returning from drive(). Roll back
+        // synchronously before releasing the channel to a queued turn or rewind.
+        if let Some(taken) = self.taken.take()
+            && let Err(err) = self.agent.put_back(taken, &self.turn)
+        {
+            self.agent
+                .diagnose(&self.turn, "restore_failed", &err.to_string());
+        }
+    }
 }
 
 /// What a regeneration took out, to put back if the new reply fails.
 struct Taken {
-    message: message::Message,
+    reply: message::WithdrawnReply,
     entries: Vec<log::Entry>,
     seeds: Vec<i64>,
     segment: SegmentId,
+    /// First slot the replacement can append to.
+    from: u32,
     /// The segment's opening block as it was, when the question had to be taken from it.
     block: Option<Vec<u8>>,
 }
@@ -135,18 +158,37 @@ impl Agent {
     /// a message that is not the channel's latest, and for the user's own. The turn runs to
     /// its end here; events carry what it writes.
     pub async fn regenerate(&self, ch: ChannelId, id: MessageId) -> Result<()> {
-        let started = self.begin_regenerate(ch, id)?;
-        self.finish_regenerate(started).await
+        Pending::begin(self, ch, id)?.finish().await
     }
 
     /// The checks and the cut of [`Agent::regenerate`]: after this the old reply is out
     /// of the channel and the log, and the channel is held for the new one. Apart from
     /// `finish_regenerate` so a command can answer its refusals at once and run the rest in
     /// the background.
-    pub fn begin_regenerate(&self, ch: ChannelId, id: MessageId) -> Result<Regeneration> {
-        let guard = self.try_lock_channel(ch).ok_or(Error::Busy)?;
+    pub fn begin_regenerate(
+        self: &Arc<Self>,
+        ch: ChannelId,
+        id: MessageId,
+    ) -> Result<Regeneration> {
+        Pending::begin(self.clone(), ch, id).map(Regeneration)
+    }
+
+    /// The new reply of a regeneration begun; the old one comes back if there is none.
+    pub async fn finish_regenerate(&self, started: Regeneration) -> Result<()> {
+        if !std::ptr::eq(self, started.0.agent.as_ref()) {
+            return Err(Error::Invalid(
+                "regeneration belongs to another agent".into(),
+            ));
+        }
+        started.0.finish().await
+    }
+}
+
+impl<A: Deref<Target = Agent>> Pending<A> {
+    fn begin(agent: A, ch: ChannelId, id: MessageId) -> Result<Self> {
+        let guard = agent.try_lock_channel(ch).ok_or(Error::Busy)?;
         let (m, before, kind, seeds, host) = {
-            let conn = self.db();
+            let conn = agent.db();
             let m = message::get(&conn, id)?;
             let c = channel::get(&conn, ch)?;
             if m.channel != ch || c.is_favorites() {
@@ -172,53 +214,53 @@ impl Agent {
             (_, _, true) => Shape::Direct,
             (_, _, false) => Shape::Opening,
         };
-        if let Decision::Exhausted { release_at } = self.decide(CallKind::UserInitiated)? {
+        if let Decision::Exhausted { release_at } = agent.decide(CallKind::UserInitiated)? {
             return Err(Error::QuotaExhausted { release_at });
         }
-        let taken = self.take(&m, before.as_ref(), seeds)?;
-        self.emit(Event::MessageRemoved(MessageRemoved {
+        let mut turn = Turn::new(ch, m.author.clone(), shape);
+        turn.authorized = shape == Shape::Host && answers;
+        let taken = agent.take(&m, before.as_ref(), seeds)?;
+        let pending = Self {
+            agent,
+            _guard: guard,
+            taken: Some(taken),
+            turn,
+        };
+        pending.agent.emit(Event::MessageRemoved(MessageRemoved {
             channel: view::channel_id(ch),
             message: view::message_id(id),
         }));
-        let mut turn = Turn::new(ch, m.author.clone(), shape);
-        turn.authorized = shape == Shape::Host && answers;
-        Ok(Regeneration {
-            _guard: guard,
-            taken,
-            turn,
-        })
+        Ok(pending)
     }
 
-    /// The new reply of a regeneration begun; the old one comes back if there is none.
-    pub async fn finish_regenerate(&self, started: Regeneration) -> Result<()> {
-        let Regeneration {
-            _guard,
-            taken,
-            mut turn,
-        } = started;
-        let result = self
-            .drive(&mut turn, self.config.agent.turn_loop.max_steps)
+    async fn finish(mut self) -> Result<()> {
+        let agent = &self.agent;
+        let result = agent
+            .drive(&mut self.turn, agent.config.agent.turn_loop.max_steps)
             .await;
-        let made = turn.message.filter(|_| result.is_ok());
-        match made {
+        let taken = self
+            .taken
+            .take()
+            .expect("a regeneration can only finish once");
+        match self.turn.message.filter(|_| result.is_ok()) {
             Some(new) => {
-                seed::relink(&self.db(), &taken.seeds, new)?;
-                if let Actor::Person(p) = &taken.message.author {
-                    self.replied(taken.message.channel, p)?;
+                seed::relink(&agent.db(), &taken.seeds, new)?;
+                if let Actor::Person(p) = &taken.reply.original().author {
+                    agent.replied(self.turn.channel, p)?;
                 }
-                self.changed(vec![WorldChange::Digest]);
+                agent.changed(vec![WorldChange::Digest]);
                 Ok(())
             }
             None => {
-                self.put_back(taken)?;
-                match result {
-                    Ok(()) => Err(Error::Invalid("the reply came out empty".into())),
-                    Err(e) => Err(e),
-                }
+                agent.put_back(taken, &self.turn)?;
+                result?;
+                Err(Error::Invalid("the reply came out empty".into()))
             }
         }
     }
+}
 
+impl Agent {
     /// Cut `m` and the log entries after the entry that asked for it out of the channel.
     fn take(
         &self,
@@ -244,20 +286,21 @@ impl Agent {
         let Some(asked) = asked else {
             return self.take_from_block(m, before, seg, seeds);
         };
+        let from = entries[asked].seq + 1;
         let removed: Vec<log::Entry> = entries.into_iter().skip(asked + 1).collect();
-        world::atomic(&self.db(), |conn| {
+        let reply = world::atomic(&self.db(), |conn| {
             check_latest(conn, m, seg)?;
             if let Some(first) = removed.first() {
                 log::truncate(conn, seg, first.seq)?;
             }
-            message::remove(conn, m.id)?;
-            Ok(())
+            message::WithdrawnReply::take(conn, m.id)
         })?;
         Ok(Taken {
-            message: m.clone(),
+            reply,
             entries: removed,
             seeds,
             segment: seg,
+            from,
             block: None,
         })
     }
@@ -292,61 +335,78 @@ impl Agent {
         let text = self.user_entry_text(seg, &posted, &[], &[])?;
         let bytes = request::to_bytes(&request::user(&text, None));
         let now = self.now().ms;
-        world::atomic(&self.db(), |conn| {
+        let (from, reply) = world::atomic(&self.db(), |conn| {
             check_latest(conn, m, seg)?;
             log::replace_prefix_c(conn, seg, cut.as_bytes())?;
-            log::append(conn, seg, Role::User, &bytes, now)?;
-            message::remove(conn, m.id)?;
-            Ok(())
+            let from = log::append(conn, seg, Role::User, &bytes, now)?;
+            Ok((from, message::WithdrawnReply::take(conn, m.id)?))
         })?;
         Ok(Taken {
-            message: m.clone(),
+            reply,
             entries: Vec::new(),
             seeds,
             segment: seg,
+            from,
             block: Some(block),
         })
     }
 
     /// The old reply again, after the new one failed: its log entries at the end of the
     /// segment, the message as the channel's latest, announced like any new message.
-    fn put_back(&self, taken: Taken) -> Result<()> {
-        let m = &taken.message;
+    fn put_back(&self, taken: Taken, turn: &Turn) -> Result<()> {
         let conn = self.db();
-        let stored = world::atomic(&conn, |conn| {
+        let (stored, discarded) = world::atomic(&conn, |conn| {
+            let m = taken.reply.original();
+            let discarded = discard_draft(conn, turn)?;
             if log::current_id(conn, m.channel)? == Some(taken.segment) {
+                // A failed multi-step turn may have already logged tool calls.
+                // Never truncate a later turn posted from another window.
+                if message::last(conn, m.channel)?.is_none_or(|last| last.id.0 < m.id.0) {
+                    log::truncate(conn, taken.segment, taken.from)?;
+                }
                 if let Some(block) = &taken.block {
-                    log::truncate(conn, taken.segment, 0)?;
                     log::replace_prefix_c(conn, taken.segment, block)?;
                 }
                 for e in &taken.entries {
                     log::append(conn, taken.segment, e.role, &e.bytes, e.at)?;
                 }
             }
-            let id = message::append(
-                conn,
-                m.channel,
-                &m.author,
-                &m.text,
-                m.tool_calls.as_ref(),
-                m.attachment.as_ref(),
-                m.at,
-            )?;
-            if let Some(r) = m.reply_to {
-                // Another process may have removed the quoted message during the turn.
-                match message::set_reply_to(conn, id, r) {
-                    Ok(()) | Err(world::Error::NotFound { .. }) => {}
-                    Err(e) => return Err(e),
-                }
-            }
-            seed::relink(conn, &taken.seeds, id)?;
-            message::get(conn, id)
+            let stored = taken.reply.restore(conn)?;
+            seed::relink(conn, &taken.seeds, stored.id)?;
+            Ok((stored, discarded))
         })?;
         let shown = view::message(&conn, &stored, self.now().offset_min);
         drop(conn);
+        if let Some(id) = discarded {
+            self.emit(Event::MessageRemoved(MessageRemoved {
+                channel: view::channel_id(stored.channel),
+                message: view::message_id(id),
+            }));
+        }
         self.emit(Event::MessageAdded(MessageAdded { message: shown }));
         Ok(())
     }
+}
+
+/// A second process can remove the draft and reuse its SQLite rowid. Check
+/// ownership inside the transaction that restores the original reply.
+fn discard_draft(conn: &world::Connection, turn: &Turn) -> world::Result<Option<MessageId>> {
+    let Some(id) = turn.message else {
+        return Ok(None);
+    };
+    let draft = match message::get(conn, id) {
+        Ok(row) => row,
+        Err(world::Error::NotFound { .. }) => return Ok(None),
+        Err(err) => return Err(err),
+    };
+    if draft.channel != turn.channel
+        || draft.author != turn.speaker
+        || (!draft.text.is_empty() && draft.text != turn.text)
+    {
+        return Ok(None);
+    }
+    message::discard(conn, id)?;
+    Ok(Some(id))
 }
 
 /// A different process can post or roll over while we prepare a replacement.

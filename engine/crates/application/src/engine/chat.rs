@@ -2,7 +2,7 @@
 
 use world::{channel, message, settings};
 
-use super::{Engine, io};
+use super::{ActiveSave, Engine, io};
 use api::cites;
 use api::error::{ApiError, ApiResult};
 use api::events::WorldChange;
@@ -30,6 +30,12 @@ impl Engine {
     /// Channels with something in them, and the host's own; a direct channel opened and
     /// never written to is not a conversation yet.
     pub(crate) fn channels_impl(&self) -> ApiResult<Vec<ChannelSummary>> {
+        // Opening Favorites is a write. The picker needs only an empty list.
+        let _save = match self.active_save() {
+            Ok(save) => save,
+            Err(ApiError::Locked | ApiError::NotFound) => return Ok(Vec::new()),
+            Err(error) => return Err(error),
+        };
         let offset = self.now().offset_min;
         let channels = {
             let w = self.w();
@@ -113,7 +119,9 @@ impl Engine {
             .map(|m| convert::message(&w, m, offset))
             .collect())
     }
+}
 
+impl ActiveSave<'_> {
     pub(crate) fn open_direct_impl(&self, person: &PersonId) -> ApiResult<ChannelId> {
         self.require_available(person)?;
         let id = channel::direct(&self.w(), &world_person(person)).map_err(world_err)?;
@@ -479,7 +487,9 @@ impl Engine {
         self.changed(vec![WorldChange::Channel { id: ch.clone() }]);
         Ok(())
     }
+}
 
+impl Engine {
     // ---- read-aloud ----
 
     fn tts_role(&self) -> ApiResult<Option<(api::endpoints::Profile, String)>> {
@@ -543,7 +553,9 @@ impl Engine {
             None => Ok(Vec::new()),
         }
     }
+}
 
+impl ActiveSave<'_> {
     pub(crate) fn set_voice_impl(&self, person: &PersonId, voice: Option<String>) -> ApiResult<()> {
         if self.corpus()?.person(&person.0).is_none() {
             return Err(ApiError::NotFound);

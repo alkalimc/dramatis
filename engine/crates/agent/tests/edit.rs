@@ -7,7 +7,7 @@ use std::time::Duration;
 use api::endpoints::WireApi;
 use common::*;
 use serde_json::json;
-use world::{ChannelId, MessageId, channel, settings};
+use world::{ChannelId, MessageId, channel, seed, settings};
 
 fn direct(e: &Env, who: &str) -> ChannelId {
     e.agent.open_direct(&p(who)).unwrap()
@@ -201,6 +201,173 @@ async fn a_failed_try_brings_the_old_reply_back() {
     assert_eq!(texts(&e, ch), ["hello there", "The second reply."]);
 }
 
+#[tokio::test]
+async fn aborting_a_regeneration_restores_the_reply_and_log_on_disk() {
+    let dir = tempdir::Dir::new();
+    let file = dir.0.join("world.db");
+    let open = || {
+        env_on(
+            world::World::open(&file).unwrap(),
+            endpoints(WireApi::Chat, true, None),
+            retrieve(),
+            |_| {},
+        )
+    };
+    let e = open();
+    let ch = direct(&e, "ann");
+    e.fake.push([say("The first reply.")]);
+    e.agent.send(ch, "hello", None).await.unwrap();
+    let old = id_of(&e, ch, "The first reply.");
+    let log = log_bytes(&e.agent, ch);
+    e.fake.push([Reply::Pending]);
+    let started = e.agent.begin_regenerate(ch, old).unwrap();
+    let a = e.agent.clone();
+    let running = tokio::spawn(async move { a.finish_regenerate(started).await });
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while e.fake.left() != 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    running.abort();
+    assert!(running.await.unwrap_err().is_cancelled());
+    drop(e);
+
+    let e = open();
+    assert_eq!(texts(&e, ch), ["hello", "The first reply."]);
+    assert_eq!(log_bytes(&e.agent, ch), log);
+    again(&e, ch, "The first reply.", "The second reply.").await;
+}
+
+#[tokio::test]
+async fn cancelling_after_a_tool_call_discards_the_draft_and_its_log_tail() {
+    for reused in [false, true] {
+        let e = env(WireApi::Chat);
+        let ch = direct(&e, "ann");
+        e.fake.push([
+            say("First reply."),
+            call("search", json!({"query":"harbor"})),
+            Reply::Pending,
+        ]);
+        e.agent.send(ch, "hello", None).await.unwrap();
+        let old = id_of(&e, ch, "First reply.");
+        let log = log_bytes(&e.agent, ch);
+        e.sink.take();
+        let mut turn = Box::pin(e.agent.regenerate(ch, old));
+        assert!(futures::poll!(&mut turn).is_pending());
+        assert_eq!(e.fake.left(), 0);
+        assert_eq!(texts(&e, ch), ["hello", ""]);
+        assert!(log_bytes(&e.agent, ch).contains("harbor"));
+        let other = direct(&e, "bo");
+        if reused {
+            // A second window removed the draft and posted to a different channel.
+            let draft = id_of(&e, ch, "");
+            e.agent.with_world(|w| {
+                world::message::discard(w, draft).unwrap();
+                let next =
+                    world::message::append(w, other, &world::Actor::User, "keep", None, None, T0)
+                        .unwrap();
+                assert_eq!(next, draft);
+            });
+        }
+        drop(turn);
+        if reused {
+            assert_eq!(texts(&e, other), ["keep"]);
+        }
+        assert_eq!(texts(&e, ch), ["hello", "First reply."]);
+        assert_eq!(log_bytes(&e.agent, ch), log);
+        assert_eq!(removed(&e).len(), if reused { 1 } else { 2 });
+    }
+}
+
+#[tokio::test]
+async fn restoring_history_does_not_require_permission_to_send_a_new_message() {
+    let e = env(WireApi::Chat);
+    let ch = direct(&e, "ann");
+    e.fake.push([say("Already read.")]);
+    e.agent.send(ch, "hello", None).await.unwrap();
+    let old = id_of(&e, ch, "Already read.");
+    e.agent
+        .with_world(|w| channel::mark_read(w, ch, old).unwrap());
+    let started = e.agent.begin_regenerate(ch, old).unwrap();
+    // Settings can change while the replacement is in flight.
+    e.agent.with_world(|w| {
+        world::bond::set_mode(w, &p("ann"), world::Mode::Disabled).unwrap();
+        channel::set_archived(w, ch, true).unwrap();
+    });
+    drop(started);
+    e.agent.with_world(|w| {
+        let last = world::message::last(w, ch).unwrap().unwrap();
+        assert_eq!(last.text, "Already read.");
+        let c = channel::get(w, ch).unwrap();
+        assert!(c.archived);
+        assert_eq!(c.read_up_to, Some(last.id));
+    });
+}
+
+#[tokio::test]
+async fn a_regeneration_cannot_finish_against_a_different_save() {
+    let a = env(WireApi::Chat);
+    let b = env(WireApi::Chat);
+    let ch = direct(&a, "ann");
+    assert_eq!(ch, direct(&b, "ann"));
+    a.fake.push([say("Reply A.")]);
+    b.fake.push([say("Reply B.")]);
+    a.agent.send(ch, "one", None).await.unwrap();
+    b.agent.send(ch, "two", None).await.unwrap();
+    let started = a
+        .agent
+        .begin_regenerate(ch, id_of(&a, ch, "Reply A."))
+        .unwrap();
+    assert!(b.agent.finish_regenerate(started).await.is_err());
+    assert_eq!(texts(&a, ch), ["one", "Reply A."]);
+    assert_eq!(texts(&b, ch), ["two", "Reply B."]);
+}
+
+#[tokio::test]
+async fn dropping_an_unpolled_regeneration_restores_its_opening_and_releases_the_channel() {
+    let e = env(WireApi::Chat);
+    let ch = direct(&e, "ann");
+    e.fake.push([say("The opening.")]);
+    e.agent.send(ch, "hello", None).await.unwrap();
+    let old = id_of(&e, ch, "The opening.");
+    let opening = seed::Opening {
+        person: p("ann"),
+        channel: ch,
+        kind: seed::SeedKind::Birthday(2026),
+        material: vec![],
+        fact: None,
+    };
+    let seeds = e.agent.with_world(|w| {
+        seed::delivered(w, &opening, old, T0).unwrap();
+        seed::for_message(w, old).unwrap()
+    });
+    assert_eq!(seeds.len(), 1);
+    e.sink.take();
+    let started = e.agent.begin_regenerate(ch, old).unwrap();
+    assert_eq!(texts(&e, ch), ["hello"]);
+    drop(e.agent.finish_regenerate(started));
+    let back = id_of(&e, ch, "The opening.");
+    assert_eq!(
+        e.agent.with_world(|w| seed::for_message(w, back).unwrap()),
+        seeds
+    );
+    assert!(matches!(
+        e.sink.take().as_slice(),
+        [
+            agent::Event::MessageRemoved(_),
+            agent::Event::MessageAdded(_)
+        ]
+    ));
+    again(&e, ch, "The opening.", "New opening.").await;
+    let new = id_of(&e, ch, "New opening.");
+    assert_eq!(
+        e.agent.with_world(|w| seed::for_message(w, new).unwrap()),
+        seeds
+    );
+}
+
 /// The owner's setup: chat on a model whose tools are emulated in text.
 fn emulated() -> Env {
     let mut ep = endpoints(WireApi::Chat, true, None);
@@ -357,6 +524,9 @@ async fn a_reply_is_written_again_after_the_log_rolled_over() {
     e.agent.on_rename().await.unwrap();
     assert_eq!(segments(&e.agent, ch).len(), 2);
     let block = segments(&e.agent, ch)[1].prefix_c.clone();
+    let old = id_of(&e, ch, "First try.");
+    drop(e.agent.begin_regenerate(ch, old).unwrap());
+    assert_eq!(segments(&e.agent, ch)[1].prefix_c, block);
     // A failed try leaves the block and the reply as they were.
     let old = id_of(&e, ch, "First try.");
     e.fake.push([Reply::Fail("boom".into())]);

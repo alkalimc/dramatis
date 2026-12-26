@@ -4,7 +4,7 @@
 use sha2::{Digest, Sha256};
 use world::{channel, settings};
 
-use super::{Engine, io};
+use super::{ActiveSave, Engine, io};
 use api::error::{ApiError, ApiResult};
 use api::events::WorldChange;
 use api::port::GroupChange;
@@ -169,7 +169,9 @@ impl Engine {
             None => Ok(None),
         }
     }
+}
 
+impl ActiveSave<'_> {
     pub(crate) async fn set_user_avatar_impl(
         &self,
         image: Option<ImagePart>,
