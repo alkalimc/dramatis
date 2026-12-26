@@ -33,7 +33,7 @@ use render::{Marker, Style};
 use session::{Flow, Session};
 use show::{Names, Show, Term};
 
-#[derive(clap::Args)]
+#[derive(clap::Args, Default)]
 pub struct Args {
     /// Open the direct channel with this person at start (id, name or alias).
     person: Option<String>,

@@ -1175,14 +1175,17 @@ dependencies = [
 name = "sermo"
 version = "1.2.0"
 dependencies = [
+ "anyhow",
  "api",
  "application",
+ "clap",
  "image",
  "mac-notification-sys",
  "media",
  "runtime",
  "serde",
  "serde_json",
+ "sermo-cli",
  "specta",
  "specta-typescript",
  "tauri",
@@ -1193,6 +1196,7 @@ dependencies = [
  "tauri-winrt-notification 0.9.0",
  "tempfile",
  "tokio",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]

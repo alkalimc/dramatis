@@ -54,6 +54,7 @@ prompt = { version = "=1.2.0", path = "crates/prompt" }
 agent = { version = "=1.2.0", path = "crates/agent" }
 agent-bridge = { version = "=1.2.0", path = "crates/agent-bridge" }
 runtime = { version = "=1.2.0", path = "crates/runtime" }
+sermo-cli = { version = "=1.2.0", path = "bins/sermo-cli" }
 
 # Enable capabilities in the consumers that actually need them.
 tauri-plugin-notification = "=2.8.1"
@@ -143,7 +144,7 @@ agent-bridge = ["agent", "api", "async-trait", "index", "llm", "model", "plugin-
 runtime = ["agent-bridge", "api", "application", "llm", "model", "model-service", "plugin"]
 sermo-cli = ["anyhow", "api", "application", "clap", "media", "ratatui", "retrieval-cli", "rpassword", "runtime", "rustyline", "serde_json", "tokio", "unicode-segmentation", "unicode-width", "world"]
 sermo-migrate = ["anyhow", "clap", "folio", "rpassword", "rusqlite", "serde_json", "world"]
-sermo = ["api", "application", "image", "mac-notification-sys", "media", "runtime", "serde", "serde_json", "specta", "specta-typescript", "tauri", "tauri-build", "tauri-plugin-dialog", "tauri-plugin-notification", "tauri-specta", "tauri-winrt-notification", "tokio"]
+sermo = ["anyhow", "api", "application", "clap", "image", "mac-notification-sys", "media", "runtime", "serde", "serde_json", "sermo-cli", "specta", "specta-typescript", "tauri", "tauri-build", "tauri-plugin-dialog", "tauri-plugin-notification", "tauri-specta", "tauri-winrt-notification", "tokio", "windows-sys"]
 
 # Only dependencies added exclusively for tests. Features may also be enabled
 # on a production edge by a test. Keep the portable crates independent.

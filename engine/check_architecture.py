@@ -241,7 +241,12 @@ def check_workspace(engine, partial):
                 path.parent.relative_to(engine).as_posix() in members,
                 f"Unregistered crate: {path}",
             )
-    libraries = {Path(m).name: m for m in members if not m.startswith("bins/")}
+    # The unified app links the same library as the terminal-only executable.
+    libraries = {
+        Path(m).name: m
+        for m in members
+        if not m.startswith("bins/") or m == "bins/sermo-cli"
+    }
     for name, spec in workspace["dependencies"].items():
         if isinstance(spec, dict):
             require(
@@ -288,7 +293,7 @@ def check_workspace(engine, partial):
             f"Unexpected workspace or source override in {member}",
         )
         if not member.startswith("core/"):
-            level = "deny" if name == "save-store" else "forbid"
+            level = "deny" if name in {"save-store", "sermo"} else "forbid"
             require(
                 manifest.get("lints", {}).get("rust", {}).get("unsafe_code") == level,
                 f"{name} must set unsafe_code to {level}",

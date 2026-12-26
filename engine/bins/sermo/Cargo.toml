@@ -1,6 +1,6 @@
 [package]
 name = "sermo"
-description = "Sermo desktop client for character chat, memory and local corpus browsing"
+description = "Desktop and terminal client for character chat, memory and local corpus browsing"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,7 +9,8 @@ authors.workspace = true
 repository.workspace = true
 
 [lints.rust]
-unsafe_code = "forbid"
+# Only the Windows console probe and detach may use Win32 directly.
+unsafe_code = "deny"
 
 [[bin]]
 name = "sermo"
@@ -20,6 +21,9 @@ path = "src/main.rs"
 custom-protocol = ["tauri/custom-protocol"]
 
 [dependencies]
+anyhow.workspace = true
+clap.workspace = true
+sermo-cli.workspace = true
 api.workspace = true
 serde.workspace = true
 specta.workspace = true
@@ -44,6 +48,7 @@ image = { workspace = true, features = ["png"] }
 
 [target.'cfg(windows)'.dependencies]
 tauri-winrt-notification.workspace = true
+windows-sys = { workspace = true, features = ["Win32_System_Console"] }
 image = { workspace = true, features = ["png"] }
 
 # `grid` is also built for tests on every platform, so its tests run everywhere.

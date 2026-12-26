@@ -1,29 +1,12 @@
-//! Maintainer surface for a corpus.
-//!
-//!   inspect    what does this corpus contain, and what does it require of a reader
-//!   search     run the pipeline and show what came back
-//!   people     who, by their own units, knows about a topic
-//!   evaluate   score retrieval against the structural benchmark, per family and per stratum
-//!   calibrate  fit the confidence bands on a slice of that benchmark
-//!   bench      measure latency and resident memory on this machine
-//!   leaks      run the memory-visibility leak checks on a synthetic world and count failures
-//!   chat       talk to the corpus's persons from the terminal
-//!
-//! `bench` is a measurement wearing a CLI: latency and resident memory are budgets that
-//! cannot be settled on paper.
+//! Optional terminal-only build for systems without a desktop webview.
 
-mod chat;
-use anyhow::Context;
-use anyhow::Result;
 use clap::Parser;
-use retrieval_cli::Host;
-use std::path::Path;
-use std::path::PathBuf;
 
 #[derive(Parser)]
 #[command(
     name = "sermo-cli",
     version,
+    subcommand_required = true,
     about = "Terminal chat client and corpus CLI: chat, inspect, search and evaluate",
     after_help = concat!(
         "sermo-cli ",
@@ -37,69 +20,12 @@ use std::path::PathBuf;
     )
 )]
 struct Cli {
-    /// Path to the corpus. Defaults to $SERMO_FOLIO.
-    #[arg(long, short, global = true)]
-    folio: Option<PathBuf>,
-
-    #[command(subcommand)]
-    command: Command,
-}
-
-#[derive(clap::Subcommand)]
-enum Command {
-    /// Open the terminal messenger or browse the corpus offline.
-    Chat(chat::Args),
-    /// Run the world crate's memory-visibility leak checks on a synthetic world and count
-    /// the failing ones. Exits non-zero when any fails.
-    Leaks {
-        /// Write the count as JSON here.
-        #[arg(long)]
-        json: Option<PathBuf>,
-    },
     #[command(flatten)]
-    Retrieval(retrieval_cli::Command),
+    terminal: sermo_cli::Terminal,
 }
 
-fn main() -> Result<()> {
-    #[cfg(windows)]
-    retrieval_cli::console();
-    let cli = Cli::parse();
-    let command = match cli.command {
-        Command::Chat(args) => return chat::run(cli.folio, args),
-        Command::Leaks { json } => return leaks(json.as_deref()),
-        Command::Retrieval(command) => command,
-    };
-    retrieval_cli::run(
-        command,
-        cli.folio,
-        Host {
-            name: env!("CARGO_PKG_NAME"),
-            folio_env: "SERMO_FOLIO",
-            suite_env: "SERMO_SUITE",
-        },
-    )
-}
-
-fn leaks(json_out: Option<&Path>) -> Result<()> {
-    let outcomes = world::leakcheck::run();
-    for o in &outcomes {
-        match &o.failure {
-            None => println!("ok    {}", o.point),
-            Some(why) => println!("FAIL  {}: {why}", o.point),
-        }
-    }
-    let failing = world::leakcheck::leaks(&outcomes);
-    println!(
-        "\nvisibility.leaks {failing} of {} checks failing",
-        outcomes.len()
-    );
-    if let Some(out) = json_out {
-        let payload = serde_json::json!({ "keys": { "visibility.leaks": failing } });
-        std::fs::write(out, serde_json::to_string_pretty(&payload)? + "\n")
-            .with_context(|| format!("writing {}", out.display()))?;
-    }
-    anyhow::ensure!(failing == 0, "{failing} leak check(s) failing");
-    Ok(())
+fn main() -> anyhow::Result<()> {
+    Cli::parse().terminal.run(env!("CARGO_PKG_NAME"))
 }
 
 #[cfg(test)]

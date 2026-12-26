@@ -1,4 +1,5 @@
-//! The desktop app: the window, the tray and the engine behind the `api` seam, in one
+//! Sermo launches a terminal session or the desktop app on the main thread.
+//! The window, the tray and the engine behind the `api` seam run in one
 //! process that opens no port. Closing the window hides it and takes the app out of the Dock (macOS), leaving the tray
 //! icon; the app quits from the tray.
 //!
@@ -9,12 +10,10 @@
 //! must be built first. See the README's "Desktop app" section. A debug build also sends a
 //! sample notification at startup when `$SERMO_NOTIFY_TEST` is set (see `banner::preview`).
 
-// Release builds are GUI apps; no console window on platforms that would open one.
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
-
 mod banner;
 #[cfg(any(target_os = "macos", windows, test))]
 mod grid;
+mod launch;
 mod presence;
 mod shell;
 
@@ -22,7 +21,15 @@ mod shell;
 use tauri::RunEvent;
 use tauri::{Manager, WindowEvent};
 
-fn main() {
+fn main() -> anyhow::Result<()> {
+    if let Some(terminal) = launch::terminal() {
+        return terminal.run(env!("CARGO_PKG_NAME"));
+    }
+    desktop();
+    Ok(())
+}
+
+fn desktop() {
     let bindings = sermo::builder();
     let builder = tauri::Builder::default();
     // The menu bar is macOS's; elsewhere it would sit inside the window.

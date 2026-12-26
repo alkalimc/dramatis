@@ -179,6 +179,13 @@ jobs:
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo build --locked -p sermo
       - run: cargo test --locked -p save-store -p sermo --lib --bins
+      - name: Check the combined executable with redirected output
+        shell: bash
+        timeout-minutes: 1
+        run: |
+          ./target/debug/sermo --version | grep -E '^sermo [0-9]'
+          ./target/debug/sermo --tui --help | grep -- '--plain'
+          ./target/debug/sermo leaks | grep 'visibility.leaks 0 '
 
   # The UI's types are generated from the api crate; a stale commit fails here.
   api-types:

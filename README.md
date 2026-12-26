@@ -1,6 +1,6 @@
 # Sermo · Character chat and memory
 
-Talk to characters one-to-one or in groups. Each speaker draws on their own source material and the memories they can see. Open a cited passage to read the original, or browse the library locally without a model. The desktop and terminal clients share saves, settings and a Rust engine.
+Talk to characters one-to-one or in groups. Each speaker draws on their own source material and the memories they can see. Open a cited passage to read the original, or browse the library locally without a model. One Sermo executable opens a window from the desktop or a full-screen chat from your terminal. Both interfaces share saves, settings and a Rust engine.
 
 Sermo Forge uses the Origo compiler to turn MediaWiki revisions into a portable SQLite `.folio`. Corpus packs supply the site rules and character prompts. Conversations and relationships stay in separate saves.
 
@@ -8,7 +8,7 @@ The name comes from Latin *sermō*, conversation. In [Virgil’s *Aeneid* 1.748�
 
 | Start here | What you need |
 | --- | --- |
-| [Inspect a corpus](#corpus-inspection--evaluation-sermo-cli) | A `.folio` and the terminal binary. Lexical search runs locally. |
+| [Inspect a corpus](#corpus-inspection--evaluation) | Sermo and a `.folio`. Lexical search runs locally. |
 | [Chat on desktop or in a terminal](#running-the-clients) | A corpus and a [configured endpoint](#endpoints-and-api-keys) |
 | [Compile a corpus](#building-corpora-forge) | A [corpus pack](docs/corpus-packs.md) and the forge |
 | [Write a plugin](docs/plugins.md) | An executable that speaks JSON Lines |
@@ -18,7 +18,7 @@ The name comes from Latin *sermō*, conversation. In [Virgil’s *Aeneid* 1.748�
 
 ## Upgrading from Dramatis
 
-The current commands are `sermo-cli`, `sermo-migrate` and `sermo-forge`. The desktop app is Sermo. Existing releases and their packaged executables keep their original names.
+Use `sermo` for both interfaces. For scripts previously invoking `sermo-cli`, change the executable name to `sermo` and keep the arguments. The migration tool and Forge remain separate as `sermo-migrate` and `sermo-forge`. Existing releases and their packaged executables keep their original names.
 
 New installations default to `~/.sermo`. If only `~/.dramatis` exists, Sermo uses it in place. The desktop and terminal clients also check the previous configuration directory for the home pointer when the new directory is absent. No files are moved. Existing keychain entries keep the `dramatis` service name and the app keeps its bundle identifier. The `.folio` and save formats are unchanged by the rename.
 
@@ -46,9 +46,9 @@ If you already have a client binary and a corpus, go straight to [running the cl
 
 | Task | Additional sources | First check |
 | --- | --- | --- |
-| Terminal client | `git submodule update --init -- engine/core` | `cd engine && cargo test --locked -p sermo-cli` |
+| Terminal-only build | `git submodule update --init -- engine/core` | `cd engine && cargo test --locked -p sermo-cli` |
 | Forge | `git submodule update --init -- forge/compiler` | `make -C forge install` |
-| Desktop client | `git submodule update --init -- engine/core frontend` | [Desktop development](docs/development.md#forge-and-ui) |
+| Combined desktop and terminal client | `git submodule update --init -- engine/core frontend` | [Desktop development](docs/development.md#forge-and-ui) |
 
 For browser-only UI work, clone [sermo-ui](https://github.com/alkalimc/sermo-ui) alone. For a complete product checkout in one step, use this command in a new directory.
 
@@ -83,7 +83,7 @@ On macOS, run `brew bundle` at the product root. On other platforms, install the
 
 ## Endpoints and API keys
 
-The desktop app, `sermo-cli` and `forge persona` share `$SERMO_HOME/endpoints.toml` (default `~/.sermo/endpoints.toml`). Store each profile's API key in **Settings → Endpoints**. The client writes it to the OS keychain under service `dramatis` and account `profile.<name>`. Leave keys out of the TOML file.
+Both Sermo interfaces and `forge persona` share `$SERMO_HOME/endpoints.toml` (default `~/.sermo/endpoints.toml`). Store each profile's API key in **Settings → Endpoints**. The client writes it to the OS keychain under service `dramatis` and account `profile.<name>`. Leave keys out of the TOML file.
 
 ```toml
 [[profile]]
@@ -150,6 +150,16 @@ In a group, explicit mentions choose the first speakers in order. A quoted reply
 
 ## Running the clients
 
+Open **Sermo** from Finder or the Start menu for the desktop app. Run the same executable directly in a terminal to start chat. On macOS, for example, run `/Applications/Sermo.app/Contents/MacOS/sermo`. On Windows, run `.\sermo.exe` from the installation directory. The examples below assume the executable is on your `PATH`.
+
+| Invocation | Result |
+| --- | --- |
+| `sermo` | Chat when connected to a terminal, otherwise the desktop window |
+| `sermo --gui` | Open the window from a shell |
+| `sermo chat` or `sermo --tui` | Always select terminal chat. Piped input works even without a terminal. |
+| `sermo --folio my.folio` | Start terminal chat with the specified corpus |
+| `sermo --help` | List terminal commands including offline inspection and search |
+
 Each client starts its own instance of the [shared runtime](docs/development.md#module-ownership). Both can open the same save. Some operations such as changing a save password require exclusive access. The home directory contains `saves/`, `endpoints.toml`, `network.toml` and `plugins/`. Set `SERMO_HOME` to override the folder selected in the app or the default `~/.sermo`.
 
 For chat, the CLI checks `--folio` first. Both clients then look for `SERMO_FOLIO`, the path saved in `<home>/corpus_path` and finally the newest `*.folio` in the home directory. For inspection and evaluation pass `--folio` or set `SERMO_FOLIO` explicitly.
@@ -167,20 +177,22 @@ pnpm dev
 Open [the browser preview](http://127.0.0.1:5173/?view=direct&theme=dark) for sample conversations held in memory. To use the desktop host, leave Vite running and open a second terminal at the product root.
 
 ```sh
-cargo run --locked --manifest-path engine/Cargo.toml -p sermo
+cargo run --locked --manifest-path engine/Cargo.toml -p sermo -- --gui
 ```
 
 The desktop client supports direct and group chats, a host channel, dossiers, source passages, images, optional read-aloud and save management. **Settings → About** controls the optional daily GitHub release check. Updates are installed manually. See [development and signing](docs/development.md) to build a bundle and [pack wording](docs/corpus-packs.md#fast-wording-refresh-forge-wording) to preview translations.
 
-### Terminal client (`sermo-cli`)
+### Terminal client
 
-From the product root, run one of the following commands. Set `SERMO_FOLIO` explicitly for a fresh session.
+Set `SERMO_FOLIO` explicitly for a fresh session.
 
 ```sh
-cargo run --locked --manifest-path engine/Cargo.toml --release -p sermo-cli -- chat
-cargo run --locked --manifest-path engine/Cargo.toml --release -p sermo-cli -- chat --library
-cargo run --locked --manifest-path engine/Cargo.toml --release -p sermo-cli -- chat --fresh
+sermo
+sermo chat --library
+sermo chat --fresh
 ```
+
+For a terminal-only build without UI sources or a webview, run `cargo build --locked --manifest-path engine/Cargo.toml --release -p sermo-cli` from the product root. Use `engine/target/release/sermo-cli chat` to start it.
 
 Pass a person's ID, name or alias after `chat` to open their channel. `--library` skips model calls. `--fresh` creates a temporary home with copies of the endpoint, network and parameter settings and removes it on normal exit. Use `--home` for a persistent alternate directory. Use `--user` to set your display name and `--plain` to disable line editing for piped input.
 
@@ -212,17 +224,16 @@ When both input and output are terminals, `chat` opens a full-screen messenger. 
 
 The timeline shows the last 60 messages. Use `/history [n]` to request more. Drafts and input history stay in memory per conversation and are cleared when changing saves. The familiar scrolling editor is available with `chat --line` and uses **Alt+Enter** to send. Piped input and `--plain` read one line per command or message.
 
-### Corpus inspection & evaluation (`sermo-cli`)
+### Corpus inspection & evaluation
 
-Set the paths to your corpus and evaluation suite. Run from the product root.
+Set the paths to your corpus and evaluation suite.
 
 ```sh
-cargo build --locked --manifest-path engine/Cargo.toml --release -p sermo-cli
 export SERMO_FOLIO=/path/to/mywiki.folio
-./engine/target/release/sermo-cli inspect
-./engine/target/release/sermo-cli search "query terms" --top-k 6
-./engine/target/release/sermo-cli evaluate --suite /path/to/evals/structural.queries.jsonl
-./engine/target/release/sermo-cli bench
+sermo inspect
+sermo search "query terms" --top-k 6
+sermo evaluate --suite /path/to/evals/structural.queries.jsonl
+sermo bench
 ```
 
 Search defaults to local Auto ranking. On normalized Jieba corpora it combines word and overlapping bigram matches for Chinese questions, while preserving alias filters and title navigation. Chat and the library share an in-memory cache built in the background. During warm-up they can still search the original FTS5 index. The standalone search command prepares the cache on demand, which can add several seconds. Use `search "query terms" --mode lexical` for the FTS5 baseline.

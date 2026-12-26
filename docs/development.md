@@ -22,7 +22,7 @@ The last command runs the tests for `api`, `world`, `plugin-api`, `plugin`, `llm
 
 ## Module ownership
 
-The Rust workspace lives under `engine/`. Product libraries are in `crates/`, the three executables are in `bins/` and shared retrieval code is in `core/`. The production dependency list for each crate is in [workspace.metadata.boundaries](../engine/Cargo.toml).
+The Rust workspace lives under `engine/`. Engine libraries are in `crates/`, client and migration entry points in `bins/` and shared retrieval code in `core/`. The production dependency list for each crate is in [workspace.metadata.boundaries](../engine/Cargo.toml).
 
 | Change | Owner and boundary |
 | --- | --- |
@@ -35,7 +35,7 @@ The Rust workspace lives under `engine/`. Product libraries are in `crates/`, th
 | Task lifetime | `agent-bridge` implements `AgentPort`, constructs the agent lazily and tracks background jobs. The application receives a command port. Clients receive only task controls and metering. A save transition holds an `AgentPause` guard until both connections have switched. A cancelled caller releases its reservation only after the blocking task finishes opening the database. |
 | Models and network | `model` resolves a profile and exposes credential access. `llm` handles wire formats, streaming and retries over `Transport`. `model-service` supplies HTTP, proxy configuration and the system keychain. |
 | Extensions | `plugin-api` separates settings management from conversation hooks. `plugin` owns manifest discovery, child processes, time limits and protocol validation. |
-| Startup | `runtime::Runtime::open` assembles the engine, bridge, system services, plugin host and shared event sink. `sermo` owns desktop integration. `sermo-cli` owns terminal interaction and visibility checks. |
+| Startup | `runtime::Runtime::open` assembles the engine, bridge, system services, plugin host and shared event sink. The [launcher](../engine/bins/sermo/src/launch.rs) chooses the interface before opening the runtime. `sermo` owns Tauri and links the `sermo-cli` library for terminal interaction and visibility checks. |
 | Corpus and retrieval | `folio` reads the compiled corpus. `index` searches it, `eval` scores results and `retrieval-cli` implements inspection, search, evaluation, calibration and benchmarks. |
 
 For example, the desktop and terminal clients both call `send_message`. The engine forwards the request through `AgentPort`. The bridge posts the message and schedules the reply. The agent builds the model request using `prompt`, executes tools and records the result. Both the engine and agent emit events through the same tracked `Sink`, so a later database refresh can skip messages already delivered to this client.
@@ -90,7 +90,7 @@ The full check requires a clean working tree inside each submodule and a matchin
 
 Declare every Rust dependency once in `[workspace.dependencies]` with its exact `=major.minor.patch` version (including prerelease suffixes). Consumers inherit the version with `workspace = true` and select features locally. Keep the Specta packages together. Review the release notes, update the pins, run `cargo update -p <package> --precise <version>` from `engine/` and review the lockfile. CI uses Rust 1.100.1.
 
-The crate graph determines what code can import. The review lists in `[workspace.metadata.boundaries]` and `[workspace.metadata.test-support]` record production dependencies and additional test dependencies respectively. Optional, build and platform-specific dependencies count as production edges. The checker compares the declarations with the graph in `Cargo.lock` even without the private sources. It also checks the registry, checksum format and exact direct versions. Cargo verifies downloaded content. The desktop host is the only consumer of Tauri. Shared retrieval crates cannot import the product. Portable crates must build without submodules. Product packages forbid unsafe Rust, with a scoped exception for Windows file identity in `save-store`.
+The crate graph determines what code can import. The review lists in `[workspace.metadata.boundaries]` and `[workspace.metadata.test-support]` record production dependencies and additional test dependencies respectively. Optional, build and platform-specific dependencies count as production edges. The checker compares the declarations with the graph in `Cargo.lock` even without the private sources. It also checks the registry, checksum format and exact direct versions. Cargo verifies downloaded content. The desktop host is the only consumer of Tauri. Shared retrieval crates cannot import the product. Portable crates must build without submodules. Product packages forbid unsafe Rust except for scoped Windows calls for file identity in `save-store` and console detection and detachment in `sermo`.
 
 For a shared source change, work on a branch in the owning repository. Test and publish the source commit before recording its Git link in the product. Update affected version constraints and lockfiles in the same integration change. Review `git diff --cached --submodule=log` and verify a fresh recursive checkout. Keep build directories and compiled libraries local.
 
@@ -153,19 +153,35 @@ UPDATE_SNAPSHOTS=1 cargo test --locked --manifest-path engine/Cargo.toml -p api 
 git diff -- engine/crates/api/tests/tools.snapshot.json forge/src/sermo_forge/wording_keys.txt
 ```
 
+## Building the combined client
+
+Build the [UI](#full-checks) first. To embed it directly into one executable, run the following from the product root.
+
+```sh
+cargo build --locked --manifest-path engine/Cargo.toml --release -p sermo --features custom-protocol
+```
+
+The output is `engine/target/release/sermo` (`sermo.exe` on Windows). It includes the terminal commands and the web assets. Distribute the client with the [required license notices](../README.md#licence). The separate `sermo-cli` binary remains available for development on machines without a webview. The save migration tool is still built separately.
+
+For the macOS app bundle, use the following command instead of the Cargo build above. On Windows run `../../../frontend/ui/node_modules/.bin/tauri.cmd build --bundles nsis -- --locked` from the same directory.
+
+```sh
+(
+  cd engine/bins/sermo
+  ../../../frontend/ui/node_modules/.bin/tauri build --bundles app -- --locked
+)
+```
+
+Open the app from the desktop, then run the executable inside the installed app in a terminal. Confirm that it starts chat and that `--help` and `leaks` work with redirected output. The Windows executable uses the console subsystem so the shell waits for chat. When launched with its own console it detaches before opening the window. A console may appear briefly. Use `--tui` for terminals that start Sermo in a new console.
+
 ## macOS code signing
 
-A stable signing identity can reduce repeated Keychain prompts across local builds. In Keychain Access, use Certificate Assistant to create a local **Code Signing** certificate. The example assumes a certificate named `sermo` and a completed frontend build. Verify the identity before signing. For an existing installation, substitute the original signing identity. The CLI signing identifier and desktop bundle identifier stay stable across the rename.
+A stable signing identity can reduce repeated Keychain prompts across local builds. In Keychain Access, use Certificate Assistant to create a local **Code Signing** certificate. The example assumes a certificate named `sermo` and a completed app bundle. Verify the identity before signing. For an existing installation, substitute the original signing identity. Both interfaces now use the app's signing identity.
 
 ```sh
 security find-identity -p codesigning
-cargo build --locked --manifest-path engine/Cargo.toml --release -p sermo-cli
-codesign --force --sign sermo --identifier dramatis.cli engine/target/release/sermo-cli
-(
-  cd engine/bins/sermo
-  ../../../frontend/ui/node_modules/.bin/tauri build --bundles app
-)
 codesign --force --deep --sign sermo engine/target/release/bundle/macos/Sermo.app
+codesign --verify --deep --strict engine/target/release/bundle/macos/Sermo.app
 ```
 
 The desktop host loads `frontend/ui/dist` using `engine/bins/sermo/tauri.conf.json`. Rebuild the UI after changing it. For custom icons, run `tauri icon` with your source image and pass the updated bundle configuration to `tauri build`.
