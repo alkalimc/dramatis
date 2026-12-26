@@ -5196,3 +5196,45 @@ async fn completing_a_plan_refreshes_its_status_once_and_keeps_recent_speech() {
     }
     assert_prefix_chain(&e.fake.bodies()[1..]);
 }
+
+#[tokio::test]
+async fn wrapup_sees_the_proposed_owner_without_turning_a_refusal_into_a_plan() {
+    let e = env(WireApi::Chat);
+    let ch = direct(&e, "ann");
+    for (words, expected) in [
+        (
+            "You pick the book.",
+            Some(r#""proposed_owner":{"person":"ann"}"#),
+        ),
+        (
+            "I'll pick the book.",
+            Some(r#""proposed_owner":{"user":"Doc"}"#),
+        ),
+        ("I'll pick the book, you bring tea.", None),
+        ("Let's decide later.", None),
+    ] {
+        e.fake
+            .push([say("I can't."), call("wrapup", json!({"facts":[]}))]);
+        e.agent
+            .send(ch, &format!("Let's meet here tomorrow. {words}"), None)
+            .await
+            .unwrap();
+        assert!(!last_entry(&e).contains("proposed_owner"));
+        e.agent.wrapup(ch).await.unwrap();
+        let entry = last_entry(&e).replace(r#"\""#, "\"");
+        match expected {
+            Some(owner) => assert!(
+                entry.contains(owner)
+                    && entry.contains("[#msg")
+                    && entry.contains(r#""proposed_by":{"user":"Doc"}"#),
+                "{entry}"
+            ),
+            None => assert!(!entry.contains("proposed_owner"), "{entry}"),
+        }
+        assert!(
+            e.agent
+                .with_world(|w| fact::review_plans(w, ch, &p("ann"), 8).unwrap())
+                .is_empty()
+        );
+    }
+}

@@ -1669,6 +1669,9 @@ impl Agent {
             (false, true) => "harness.wrapup.again",
         };
         let mut line = self.corpus.wording.fill(key, &names, &[]);
+        if let Some(proposal) = self.recent_proposal(seg, ch, names.user())? {
+            line = format!("{line}\n\n{proposal}");
+        }
         if let Some(known) = self.wrapup_known(seg, ch, &author, &names)? {
             line = format!("{line}\n\n{known}");
         }
@@ -1780,14 +1783,7 @@ impl Agent {
             && recent
                 .iter()
                 .filter(|m| original_user(m) && m.text.contains(quote))
-                .any(|m| {
-                    let line = assemble::entry(&[&m.text, &assemble::message_tag(m.id)]);
-                    log.items
-                        .iter()
-                        .filter(|m| m.role == llm::Role::User)
-                        .flat_map(request::harness_texts)
-                        .any(|t| t.contains(&line))
-                }))
+                .any(|m| log.contains_user_message(m)))
     }
 
     /// The memories the author already holds in this channel (the latest few, the open

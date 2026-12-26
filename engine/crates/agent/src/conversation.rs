@@ -45,7 +45,70 @@ fn classify(w: &Wording, current: &message::Message) -> Option<Reply> {
         .then_some(Reply::Agreement)
 }
 
+#[derive(Clone, Copy)]
+enum ProposedOwner {
+    Person,
+    User,
+}
+
+fn proposed_owner(w: &Wording, current: &message::Message) -> Option<ProposedOwner> {
+    let text = current.text.to_ascii_lowercase().replace('’', "'");
+    match (
+        matches(w, "harness.delegate", &text),
+        matches(w, "harness.volunteer", &text),
+    ) {
+        (true, false) => Some(ProposedOwner::Person),
+        (false, true) => Some(ProposedOwner::User),
+        _ => None,
+    }
+}
+
 impl Agent {
+    /// Reply guidance is transient. Give the wrap-up the roles behind an
+    /// explicit proposal, never a decision about whether it was accepted.
+    /// Limit evidence to the latest user turn actually in this direct log.
+    pub(crate) fn recent_proposal(
+        &self,
+        seg: SegmentId,
+        ch: world::ChannelId,
+        user: &str,
+    ) -> Result<Option<String>> {
+        let Some(partner) = world::channel::get(&self.db(), ch)?.person().cloned() else {
+            return Ok(None);
+        };
+        let Some(m) = message::history(&self.db(), ch, None, 8)?
+            .into_iter()
+            .rev()
+            .find(|m| m.author == Actor::User)
+        else {
+            return Ok(None);
+        };
+        let w = &self.corpus.wording;
+        if classify(w, &m) != Some(Reply::Agreement) {
+            return Ok(None);
+        }
+        let Some(owner) = proposed_owner(w, &m) else {
+            return Ok(None);
+        };
+        let tag = assemble::message_tag(m.id);
+        if !self.log(seg)?.contains_user_message(&m) {
+            return Ok(None);
+        }
+        let name = self.display(partner.as_str())?;
+        let assignee = match owner {
+            ProposedOwner::Person => serde_json::json!({"person": name}),
+            ProposedOwner::User => serde_json::json!({"user": user}),
+        };
+        Ok(Some(
+            serde_json::json!({
+                "message": tag,
+                "proposed_by": {"user": user},
+                "proposed_owner": assignee,
+            })
+            .to_string(),
+        ))
+    }
+
     /// Bring back the instruction, never the last model's tool work, when
     /// generating a replacement for a reply. The log already has the notes.
     pub(crate) fn guide_reply(
@@ -70,14 +133,10 @@ impl Agent {
                     .person()
                     .is_some() =>
             {
-                let text = current.text.to_ascii_lowercase().replace('’', "'");
-                match (
-                    matches(w, "harness.delegate", &text),
-                    matches(w, "harness.volunteer", &text),
-                ) {
-                    (true, false) => "harness.delegate_line",
-                    (false, true) => "harness.volunteer_line",
-                    _ => "harness.agreement_line",
+                match proposed_owner(w, current) {
+                    Some(ProposedOwner::Person) => "harness.delegate_line",
+                    Some(ProposedOwner::User) => "harness.volunteer_line",
+                    None => "harness.agreement_line",
                 }
             }
             Reply::Agreement => "harness.agreement_line",

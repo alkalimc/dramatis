@@ -1801,6 +1801,19 @@ pub(crate) struct Log {
     pub items: Vec<Message>,
 }
 
+impl Log {
+    /// Match the original words and their message tag in this segment, never
+    /// a similar reply, a tool result or an earlier segment's prefix.
+    pub(crate) fn contains_user_message(&self, m: &message::Message) -> bool {
+        let line = assemble::entry(&[&m.text, &assemble::message_tag(m.id)]);
+        self.items
+            .iter()
+            .filter(|entry| entry.role == llm::Role::User)
+            .flat_map(request::harness_texts)
+            .any(|text| text.contains(&line))
+    }
+}
+
 /// Whether an action is a choice the user is shown, which has no meaning without words.
 fn is_offer(a: &ToolAction) -> bool {
     match a {
