@@ -200,7 +200,7 @@ sermo chat --fresh
 
 For a terminal-only build without UI sources or a webview, run `cargo build --locked --manifest-path engine/Cargo.toml --release -p sermo-cli` from the product root. Use `engine/target/release/sermo-cli chat` to start it.
 
-Pass a person's ID, name or alias after `chat` to open their channel. `--library` skips model calls. `--fresh` creates a temporary home with copies of the endpoint, network and parameter settings and removes it on normal exit. Use `--home` for a persistent alternate directory. Use `--user` to set your display name and `--plain` to disable line editing for piped input.
+Pass a person's ID, name or alias after `chat` to open their channel. `--library` skips model calls. `--fresh` creates a temporary home with copies of the network and parameter settings and removes it on normal exit. It reads existing endpoint settings from the original home in read-only mode so changes to credentials remain visible. Use `--home` for a persistent alternate directory. Use `--user` to set your display name and `--plain` to disable line editing for piped input.
 
 | Command | Action |
 | --- | --- |

@@ -15,9 +15,11 @@ impl Clock for LocalClock {
 }
 
 /// A fixed instant, for tests.
+#[cfg(test)]
 #[derive(Debug, Clone, Copy)]
-pub struct FixedClock(pub Now);
+pub(crate) struct FixedClock(pub Now);
 
+#[cfg(test)]
 impl Clock for FixedClock {
     fn now(&self) -> Now {
         self.0

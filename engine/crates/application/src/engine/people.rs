@@ -344,60 +344,58 @@ impl Engine {
     pub(crate) async fn avatar_impl(&self, person: &PersonId) -> ApiResult<Option<MediaFile>> {
         let c = self.corpus()?;
         let p = c.person(&person.0).ok_or(ApiError::NotFound)?;
-        self.cached_avatar(&p.primary_page, c.avatar_url(&p.primary_page))
-            .await
+        self.cached_avatar(c.avatar_url(&p.primary_page)).await
     }
 
     /// The host's picture: the corpus's `host_avatar_url`, cached like a person's.
     pub(crate) async fn host_avatar_impl(&self) -> ApiResult<Option<MediaFile>> {
-        match self.corpus.as_ref().and_then(|c| c.host_avatar_url()) {
-            Some(url) => self.cached_avatar("~host", Some(url)).await,
-            None => Ok(None),
-        }
+        self.cached_avatar(self.corpus.as_ref().and_then(|c| c.host_avatar_url()))
+            .await
     }
 
     /// A person's portrait only if it is already in the cache: no fetch, no waiting, for
     /// callers (a system notification) that must not touch the network.
     pub fn cached_person_avatar(&self, person: &str) -> Option<std::path::PathBuf> {
-        let page = &self.corpus.as_ref()?.person(person)?.primary_page;
-        self.media.get("avatar", &media::stem(&["avatar", page]))
+        let corpus = self.corpus.as_ref()?;
+        let page = &corpus.person(person)?.primary_page;
+        self.cached_avatar_file(corpus.avatar_url(page))
     }
 
     /// The host's picture only if it is already in the cache.
     pub fn cached_host_avatar(&self) -> Option<std::path::PathBuf> {
-        self.media.get("avatar", &media::stem(&["avatar", "~host"]))
+        self.cached_avatar_file(self.corpus.as_ref()?.host_avatar_url())
     }
 
-    /// An avatar for the page `page`: cached, else fetched from `url` (when there is one).
-    pub(crate) async fn cached_avatar(
-        &self,
-        page: &str,
-        url: Option<String>,
-    ) -> ApiResult<Option<MediaFile>> {
-        let stem = media::stem(&["avatar", page]);
-        let file = |path: std::path::PathBuf| MediaFile {
-            path: path.to_string_lossy().into_owned(),
-        };
-        if let Some(path) = self.media.get("avatar", &stem) {
-            return Ok(Some(file(path)));
-        }
+    pub(super) fn cached_avatar_file(&self, url: Option<String>) -> Option<std::path::PathBuf> {
+        self.media.get(&media::CacheKey::avatar(&url?))
+    }
+
+    /// A missing URL must not pick up a previous corpus's cached portrait.
+    pub(super) async fn cached_avatar(&self, url: Option<String>) -> ApiResult<Option<MediaFile>> {
         let Some(url) = url else {
             return Ok(None);
         };
+        let key = media::CacheKey::avatar(&url);
+        let file = |path: std::path::PathBuf| MediaFile {
+            path: path.to_string_lossy().into_owned(),
+        };
+        if let Some(path) = self.media.get(&key) {
+            return Ok(Some(file(path)));
+        }
         let Ok(_slot) = self.fetches.acquire().await else {
             return Ok(None);
         };
         // A queued call may find the file already fetched by the one ahead of it.
-        if let Some(path) = self.media.get("avatar", &stem) {
+        if let Some(path) = self.media.get(&key) {
             return Ok(Some(file(path)));
         }
         let Ok(Some(bytes)) = self.ports.net.get(&url).await else {
             return Ok(None);
         };
-        let Some(ext) = media::image_ext(&bytes) else {
+        let Ok(ext) = media::picture::validated_extension(&bytes) else {
             return Ok(None);
         };
-        let path = self.media.put("avatar", &stem, ext, &bytes).map_err(io)?;
+        let path = self.media.put(&key, ext, &bytes).map_err(io)?;
         Ok(Some(file(path)))
     }
 }

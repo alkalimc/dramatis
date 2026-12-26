@@ -157,10 +157,6 @@ impl World {
         setup(&mut conn)?;
         Ok(Self { conn })
     }
-
-    pub fn into_inner(self) -> Connection {
-        self.conn
-    }
 }
 
 impl Deref for World {
@@ -229,11 +225,6 @@ impl Drop for Pending<'_> {
             });
         }
     }
-}
-
-/// [`World::open`], as a bare connection.
-pub fn open(path: impl AsRef<Path>) -> Result<Connection> {
-    World::open(path).map(World::into_inner)
 }
 
 /// Enable foreign keys and make sure the database is at [`SCHEMA_VERSION`]: a file with no

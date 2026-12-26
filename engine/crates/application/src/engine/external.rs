@@ -129,7 +129,7 @@ impl Engine {
             if self.ports.seen.announced(&m) {
                 continue;
             }
-            // A view may resolve a quote, migrate a legacy picture, or load a
+            // A view may resolve a quote or load a
             // large image. Project one at a time, on the originating save only.
             let view = {
                 let _open = self.save.lock().unwrap_or_else(|e| e.into_inner());

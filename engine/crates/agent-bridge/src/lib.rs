@@ -16,8 +16,8 @@ use projection::convert::world_err;
 use tasks::Tasks;
 
 pub use agent::{Config, Frontend, diag, params::Params as AgentParams};
+use api::port::CallUsage;
 use port::Port;
-pub use world::quota::Call;
 
 type CorpusSource = dyn Fn() -> ApiResult<(index::Index, Arc<Personas>)> + Send + Sync;
 
@@ -174,12 +174,10 @@ impl AgentBridge {
         self.state().publish(generation, agent?)
     }
 
-    pub async fn calls_after(&self, after: i64) -> ApiResult<Vec<Call>> {
-        self.agent()
-            .await?
-            .with_world(|w| world::quota::calls_after(w, after))
-            .map_err(world_err)
+    pub async fn calls_after(&self, after: i64) -> ApiResult<Vec<CallUsage>> {
+        Ok(self.agent().await?.calls_after(after)?)
     }
+
     fn failed(&self, what: &str, e: impl std::fmt::Display) {
         if self.parts.quiet {
             let mut failures = self.failures.lock().unwrap_or_else(|e| e.into_inner());

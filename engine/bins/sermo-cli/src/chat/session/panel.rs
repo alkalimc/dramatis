@@ -290,20 +290,7 @@ impl Session {
     pub async fn perform(&mut self, action: &Action) -> Outcome {
         use Outcome::*;
         match action {
-            Action::Start(person) => {
-                if self.picking {
-                    self.show_picker().await;
-                } else {
-                    if let Some(person) = person {
-                        // An explicit --library must stay offline during startup,
-                        // even with a configured model and a positional person.
-                        self.talk(person).await;
-                        self.show
-                            .follow(self.current.as_ref().map(|c| c.channel.clone()));
-                    }
-                    self.arrivals(true).await;
-                }
-            }
+            Action::Start(person) => self.start(person.as_deref()).await,
             Action::Input(line) => {
                 if self.input(line).await == Flow::Quit {
                     return Quit;

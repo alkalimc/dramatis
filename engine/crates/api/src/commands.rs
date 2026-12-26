@@ -94,9 +94,11 @@ commands! {
     fn check_update(force: bool) -> UpdateStatus;
     /// Turn automatic checks on or off for this home.
     fn set_auto_update_check(auto: bool) -> ();
+    /// Set or clear focus, process pending plugin events and return the current
+    /// cards. Input can invoke an approved action in the active channel.
+    fn plugin_frame(channel: Option<ChannelId>, input: Option<PluginInput>) -> Vec<PluginCard> = Ok(Vec::new());
     /// The folders of the home's `plugins/` folder: what each adds, whether it is on, and
     /// why it cannot be (or has stopped). Read from disk; starts nothing.
-    fn plugin_frame(channel: Option<ChannelId>, input: Option<PluginInput>) -> Vec<PluginCard> = Ok(Vec::new());
     fn plugins() -> Vec<PluginInfo> = Ok(Vec::new());
     /// Turn a plugin on or off. Plugins are off until turned on; off ends the process.
     /// A plugin with an invalid manifest cannot be turned on (`Invalid`, field `plugin`).

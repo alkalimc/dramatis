@@ -49,6 +49,7 @@ impl Transport for Scripted {
             let payload: serde_json::Value = serde_json::from_slice(&req.body).unwrap();
             assert!(payload.get("tools").is_none_or(|v| v == &json!([])));
             let text = payload["messages"].to_string();
+            self.1.lock().unwrap().push(text.clone());
             assert!(
                 text.contains("Read one line")
                     && text.contains("Stage cue")
@@ -877,12 +878,17 @@ async fn the_first_run_questions_are_optional_and_asked_once_per_home() {
 
     // The picture step takes a path to an image file and stores it with the app's command.
     let picture = home.0.join("me.png");
-    std::fs::write(&picture, [0x89, b'P', b'N', b'G', 13, 10, 26, 10, 0]).unwrap();
+    let png = media::base64_decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=").unwrap();
+    std::fs::write(&picture, &png).unwrap();
     assert!(engine.user_avatar().await.unwrap().is_none());
     let path = picture.display().to_string();
     let mut ask = Script::new(&["2", "Rowan", "03-14", "Likes tea", &path], &[]);
     super::setup::first_run(&engine, &names, &mut ask).await;
-    assert!(engine.user_avatar().await.unwrap().is_some());
+    let avatar = engine.user_avatar().await.unwrap().unwrap();
+    assert_eq!(
+        avatar.path,
+        format!("data:image/png;base64,{}", media::base64_encode(&png))
+    );
     let s = engine.settings().await.unwrap();
     assert_eq!(s.user_name.as_deref(), Some("Rowan"));
     assert_eq!(s.birthday.map(|d| (d.month, d.day)), Some((3, 14)));
@@ -905,11 +911,13 @@ async fn the_first_run_questions_are_optional_and_asked_once_per_home() {
     assert_eq!(e2.user_avatar().await.unwrap(), None);
     // A path that is not a picture is said so and changes nothing.
     let junk = other.0.join("notes.txt");
-    std::fs::write(&junk, "plain text").unwrap();
-    let mut bad = Script::new(&[&junk.display().to_string()], &[]);
-    super::setup::avatar_step(&e2, &n2, &mut bad).await;
-    assert_eq!(e2.user_avatar().await.unwrap(), None);
-    assert_eq!(bad.said.last(), Some(&n2.text("cli.first.avatar.invalid")));
+    for bytes in [b"plain text".as_slice(), b"\x89PNG"] {
+        std::fs::write(&junk, bytes).unwrap();
+        let mut bad = Script::new(&[&junk.display().to_string()], &[]);
+        super::setup::avatar_step(&e2, &n2, &mut bad).await;
+        assert_eq!(e2.user_avatar().await.unwrap(), None);
+        assert_eq!(bad.said.last(), Some(&n2.text("cli.first.avatar.invalid")));
+    }
     assert_eq!(e2.settings().await.unwrap().user_name, None);
     assert_eq!(
         oh.interface_language(),
@@ -1842,8 +1850,11 @@ async fn history_marks_pictures_and_storage_clears_only_caches() {
     assert!(shown.contains("[picture unavailable]"), "{shown}");
 
     let home = r.engine.home().clone();
-    std::fs::create_dir_all(home.tts()).unwrap();
-    std::fs::write(home.tts().join("a.mp3"), [0u8; 2048]).unwrap();
+    let profiles = r.engine.endpoints().await.unwrap().profiles;
+    let speech = media::CacheKey::speech(&profiles[0].profile, "voice", None, "hello");
+    let audio = media::MediaCache::new(home.media(), 4096)
+        .put(&speech, "mp3", &[0u8; 2048])
+        .unwrap();
     let usage = r.run("/storage").await;
     assert!(usage.contains("audio") && usage.contains("2 KB"), "{usage}");
     assert!(usage.contains("pictures in this save: 1"), "{usage}");
@@ -1852,10 +1863,10 @@ async fn history_marks_pictures_and_storage_clears_only_caches() {
     r.run("/storage clear audio").await;
     assert!(r.session.prompt().contains("(y/n)"));
     assert!(r.run("n").await.contains("cancelled"));
-    assert!(home.tts().join("a.mp3").exists());
+    assert!(audio.exists());
     r.run("/storage clear audio").await;
     assert!(r.run("y").await.contains("cleared"));
-    assert!(!home.tts().join("a.mp3").exists());
+    assert!(!audio.exists());
     assert!(home.world().unwrap().is_file());
     assert!(r.run("/storage clear saves").await.contains("usage:"));
 }
@@ -2179,6 +2190,51 @@ async fn without_an_endpoint_the_session_is_a_library_and_never_calls_a_model() 
     // Nothing to go back to without an endpoint.
     assert!(r.run("/library off").await.contains("stays on"));
     assert!(r.run("/stats").await.contains("no model calls yet"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_positional_person_in_line_mode_does_not_opt_into_model_calls() {
+    let mut r = rig().await;
+    r.session.force_library();
+    r.session.start(Some("ann")).await;
+    assert!(r.out.take().contains("talking to ann"));
+    assert!(r.run("hello").await.contains("library mode is on"));
+    assert!(r.run("/read u1").await.contains("jasmine"));
+    assert!(r.script.1.lock().unwrap().is_empty());
+    assert!(r.run("/talk ann").await.contains("back to conversations"));
+    r.script.0.lock().unwrap().push_back(Reply::Say("Welcome."));
+    assert!(r.run("hello").await.contains("Welcome."));
+    assert_eq!(r.script.1.lock().unwrap().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn existing_group_edits_and_favorites_remain_local_in_the_library() {
+    let mut r = rig().await;
+    r.run("/group ann cy").await;
+    r.script
+        .0
+        .lock()
+        .unwrap()
+        .push_back(Reply::Say("Earlier reply."));
+    assert!(r.run("ann, hello").await.contains("Earlier reply."));
+    let before = r.script.1.lock().unwrap().len();
+    r.run("/library").await;
+    assert!(r.run("/topic notes").await.contains("description saved"));
+    assert!(r.run("/rename Study").await.contains("renamed"));
+    r.run("/remove cy").await;
+    assert!(!r.run("/members").await.contains("cy"));
+    r.run("/invite cy").await;
+    assert!(r.run("/members").await.contains("cy"));
+    assert!(r.run("/mode frozen").await.contains("frozen now"));
+    assert!(r.run("/history").await.contains("Earlier reply."));
+    assert!(r.run("/regen").await.contains("library mode is on"));
+    assert!(r.run("/group ann cy").await.contains("Doc, ann, cy"));
+    assert!(r.run("ann, hello").await.contains("library mode is on"));
+    r.run("/fav").await;
+    r.run("a note to myself").await;
+    assert!(r.run("/history").await.contains("a note to myself"));
+    r.bridge.idle().await;
+    assert_eq!(r.script.1.lock().unwrap().len(), before);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -2628,6 +2684,8 @@ async fn terminal_plugin_authorized_model_line_uses_a_separate_request() {
         .unwrap()
         .push_back(Reply::Say("Existing reply"));
     r.run("Unrelated private input").await;
+    let before = r.script.1.lock().unwrap().len();
+    r.run("/library").await;
     let folder = r.engine.home().plugins().join("guest");
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(
@@ -2660,12 +2718,21 @@ for raw in sys.stdin:
         .set_plugin_enabled("guest".into(), true, plugin.requested)
         .await
         .unwrap();
+    assert!(r.run("/plugins").await.contains("guest"));
+    assert!(r.run("/history").await.contains("Existing reply"));
+    assert!(matches!(
+        r.engine.plugin_frame(Some(id.clone()), None).await,
+        Err(api::ApiError::NotFound)
+    ));
+    assert_eq!(r.script.1.lock().unwrap().len(), before);
+    r.run("/library off").await;
     for _ in 0..120 {
         let cards = r.engine.plugin_frame(Some(id.clone()), None).await.unwrap();
         if cards
             .iter()
             .any(|c| c.text == "Isolated response" && c.visibility.as_deref() == Some("user_only"))
         {
+            assert_eq!(r.script.1.lock().unwrap().len(), before + 1);
             return;
         }
         tokio::time::sleep(std::time::Duration::from_millis(25)).await;

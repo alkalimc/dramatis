@@ -253,16 +253,27 @@ impl Agent {
         }
     }
 
-    /// Run `f` on the world database: read-side commands share the agent's connection.
-    /// `f` must not call back into the agent (the lock is not reentrant).
+    /// Integration fixtures only. Production callers never borrow a writable database.
+    #[cfg(feature = "test-support")]
     pub fn with_world<T>(&self, f: impl FnOnce(&World) -> T) -> T {
         f(&self.db())
     }
 
-    /// Run `f` on the retriever and its corpus. Same rule as [`Agent::with_world`]; when
-    /// both are needed, take the world first.
-    pub fn with_index<T>(&self, f: impl FnOnce(&Index) -> T) -> T {
-        f(&self.ix())
+    /// Diagnostic usage, strictly after the last displayed cursor.
+    pub fn calls_after(&self, cursor: i64) -> Result<Vec<api::port::CallUsage>> {
+        let rows = world::quota::calls_after(&self.db(), cursor)?;
+        Ok(rows
+            .into_iter()
+            .map(|call| api::port::CallUsage {
+                cursor: call.id,
+                finished_ms: call.at,
+                shape: call.shape,
+                model: call.model,
+                uncached: call.uncached,
+                cached: call.cached,
+                output: call.output,
+            })
+            .collect())
     }
 
     /// A channel's messages as the UI renders them, oldest first.
@@ -281,10 +292,6 @@ impl Agent {
             .collect())
     }
 
-    pub fn config(&self) -> &Config {
-        &self.config
-    }
-
     /// Whether a person may have a session: he has a persona in the corpus.
     pub fn has_persona(&self, person: &str) -> bool {
         self.corpus.personas.has_persona(person)
@@ -297,10 +304,6 @@ impl Agent {
     /// How the user is named in corpus text right now (for display as well).
     pub fn names(&self) -> Result<Names> {
         self.names_now(&self.db())
-    }
-
-    pub fn wording(&self) -> &Wording {
-        &self.corpus.wording
     }
 
     /// The endpoints the next call uses; switching takes effect at the next call.

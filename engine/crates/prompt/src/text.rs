@@ -854,21 +854,47 @@ impl Wording {
     }
 
     /// `get` with `{field}` placeholders filled, `{user}` and `{host}` included. The
-    /// template's own name placeholders are replaced before the fields go in, so a field (a
-    /// question the user typed) reaches the model exactly as written.
+    /// replacement values are literal, including any braces or placeholders they contain.
     pub fn fill(&self, key: &str, names: &Names, fields: &[(&str, &str)]) -> String {
         self.fill_text(self.get(key), names, fields)
     }
 
     /// [`Wording::fill`] for a template already in hand (one variant of several).
     pub fn fill_text(&self, template: &str, names: &Names, fields: &[(&str, &str)]) -> String {
-        let mut out = names
-            .sub(template)
-            .replace("{user}", names.user())
-            .replace("{host}", self.get("host.name"));
-        for (k, v) in fields {
-            out = out.replace(&format!("{{{k}}}"), v);
+        let mut out = String::with_capacity(template.len());
+        let mut start = 0;
+        for (at, ch) in template.char_indices() {
+            if at < start {
+                continue;
+            }
+            let rest = &template[at..];
+            let (value, width) =
+                if !names.placeholder.is_empty() && rest.starts_with(&names.placeholder) {
+                    (names.user(), names.placeholder.len())
+                } else if ch == '{' {
+                    let Some(end) = rest[1..].find(['{', '}']).map(|n| n + 1) else {
+                        continue;
+                    };
+                    if rest.as_bytes()[end] != b'}' {
+                        continue;
+                    }
+                    let value = match &rest[1..end] {
+                        "user" => names.user(),
+                        "host" => self.get("host.name"),
+                        field => match fields.iter().find(|(key, _)| *key == field) {
+                            Some((_, value)) => *value,
+                            None => continue,
+                        },
+                    };
+                    (value, end + 1)
+                } else {
+                    continue;
+                };
+            out.push_str(&template[start..at]);
+            out.push_str(value);
+            start = at + width;
         }
+        out.push_str(&template[start..]);
         out
     }
 }
@@ -885,16 +911,18 @@ pub struct Names {
 impl Names {
     /// `name` is the user's setting; without one the corpus's `user.you` stands in.
     pub fn new(placeholder: &str, name: Option<&str>, wording: &Wording) -> Self {
+        Self::resolve(placeholder, name, Some(wording.get("user.you")))
+    }
+
+    /// The same placeholder resolution for interface text without loading
+    /// the model's entire vocabulary.
+    pub fn resolve(placeholder: &str, name: Option<&str>, you: Option<&str>) -> Self {
         let user = name
             .map(str::trim)
             .filter(|n| !n.is_empty())
-            .unwrap_or_else(|| wording.get("user.you"))
-            .to_owned();
-        Self {
-            placeholder: placeholder.to_owned(),
-            user,
-            about: None,
-        }
+            .or(you)
+            .unwrap_or("you");
+        Self::fixed(placeholder, user)
     }
 
     /// With the user's own words about themselves (blank counts as none).
@@ -972,6 +1000,17 @@ mod tests {
             "Today is Rhea's birthday."
         );
         assert_eq!(w.get("no.such.key"), "no.such.key");
+    }
+
+    #[test]
+    fn replacements_are_literal_even_when_they_name_other_fields() {
+        let w = wording(&[("host.name", "{topic}")]);
+        let n = Names::fixed("<U>", "{host}");
+        let fields = [("text", "{topic}<U>{user}"), ("topic", "茶")];
+        assert_eq!(
+            w.fill_text("人<U> {user} {host} {text} {topic} {other} {", &n, &fields),
+            "人{host} {host} {topic} {topic}<U>{user} 茶 {other} {"
+        );
     }
 
     #[test]

@@ -10,8 +10,12 @@ type Features = BTreeSet<(String, String, String)>;
 // Only inspect columns on contract tables. Extensions might require virtual
 // table modules this build does not ship.
 fn features(conn: &Connection, tables: &[String]) -> Result<Features> {
+    // Released DDL and every supported migration install the same definitions.
+    // A matching name alone cannot guarantee uniqueness or history invalidation.
+    // Keep table definitions open to compatible additional fields.
     let mut objects = conn.prepare(
-        "SELECT type, tbl_name, name FROM main.sqlite_schema
+        "SELECT type, tbl_name, CASE WHEN type='table' THEN name ELSE name || ':' || replace(sql, char(13)||char(10), char(10)) END
+         FROM main.sqlite_schema
          WHERE type IN ('table','view','trigger') OR
          (type='index' AND upper(sql) LIKE 'CREATE UNIQUE INDEX%')",
     )?;
@@ -62,7 +66,10 @@ pub(super) fn check(conn: &Connection) -> Result<()> {
     let spec = CONTRACT.get().expect("initialized above");
     let actual = features(conn, &spec.tables)?;
     if let Some((kind, table, name)) = spec.required.difference(&actual).next() {
-        return Err(Error::Invalid(format!("missing {kind} {table}.{name}")));
+        let field = name.split(':').next().unwrap_or_default();
+        return Err(Error::Invalid(format!(
+            "missing or incompatible {kind} {table}.{field}"
+        )));
     }
     Ok(())
 }
@@ -74,6 +81,9 @@ mod tests {
         for change in [
             "ALTER TABLE message RENAME COLUMN reply_to TO other",
             "DROP TRIGGER history_insert",
+            "DROP TRIGGER history_insert; CREATE TRIGGER history_insert AFTER INSERT ON message BEGIN SELECT 1; END",
+            "DROP VIEW fact_channels; CREATE VIEW fact_channels AS SELECT 1",
+            "DROP INDEX idx_channel_favorites; CREATE UNIQUE INDEX idx_channel_favorites ON channel(id)",
             "DROP VIEW fact_channels",
             "DROP INDEX idx_channel_favorites",
             "DROP TABLE picture; CREATE TABLE picture(hash TEXT, mime TEXT, bytes BLOB)",

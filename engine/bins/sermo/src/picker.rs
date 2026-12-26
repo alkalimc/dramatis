@@ -153,8 +153,10 @@ mod tests {
         assert_eq!(read(&file).err(), Some(PickError::Read));
         std::fs::write(&file, []).unwrap();
         assert_eq!(read(&file).err(), Some(PickError::Empty));
-        std::fs::write(&file, b"html").unwrap();
-        assert_eq!(read(&file).err(), Some(PickError::Invalid));
+        for bytes in [b"html".as_slice(), b"\x89PNG"] {
+            std::fs::write(&file, bytes).unwrap();
+            assert_eq!(read(&file).err(), Some(PickError::Invalid));
+        }
         std::fs::write(&file, include_bytes!("../icons/tray.png")).unwrap();
         let image = read(&file).unwrap();
         assert_eq!(image.name, "样例.png");

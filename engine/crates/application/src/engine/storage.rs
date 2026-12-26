@@ -2,6 +2,7 @@
 
 use std::path::Path;
 
+use media::CacheGroup;
 use world::picture;
 
 use super::Engine;
@@ -16,6 +17,9 @@ fn kb(bytes: u64) -> u32 {
 
 /// Bytes and file count of everything under `dir`.
 fn tree(dir: &Path) -> (u64, u32) {
+    if !dir.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+        return (0, 0);
+    }
     let Ok(entries) = std::fs::read_dir(dir) else {
         return (0, 0);
     };
@@ -37,31 +41,11 @@ fn tree(dir: &Path) -> (u64, u32) {
 impl Engine {
     pub(crate) fn storage_usage_impl(&self) -> ApiResult<StorageUsage> {
         let open = self.save.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        // A save is its database file and the side files SQLite keeps beside it.
-        let mut sizes: Vec<(String, u64)> = Vec::new();
-        for e in std::fs::read_dir(self.home.saves())
-            .into_iter()
-            .flatten()
-            .filter_map(Result::ok)
-        {
-            let file = e.file_name().to_string_lossy().into_owned();
-            let Some((name, _)) = file.split_once(".sqlite") else {
-                continue;
-            };
-            let Ok(meta) = e.metadata() else { continue };
-            if !meta.is_file() {
-                continue;
-            }
-            match sizes.iter_mut().find(|s| s.0 == name) {
-                Some(s) => s.1 += meta.len(),
-                None => sizes.push((name.to_owned(), meta.len())),
-            }
-        }
-        sizes.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        let sizes = save_store::saves::sizes(&self.home);
         let saves_bytes: u64 = sizes.iter().map(|s| s.1).sum();
 
-        let (avatar_bytes, avatar_files) = self.media.usage("avatar");
-        let (audio_bytes, audio_files) = self.media.usage("tts");
+        let (avatar_bytes, avatar_files) = self.media.usage(CacheGroup::Avatars);
+        let (audio_bytes, audio_files) = self.media.usage(CacheGroup::Audio);
         let (upload_bytes, upload_files) = tree(&self.home.uploads());
         let corpus = self
             .home
@@ -131,8 +115,8 @@ impl Engine {
         }
         for k in kinds {
             self.media.clear(match k {
-                StorageKind::Avatars => "avatar",
-                _ => "tts",
+                StorageKind::Avatars => CacheGroup::Avatars,
+                _ => CacheGroup::Audio,
             });
         }
         self.storage_usage_impl()

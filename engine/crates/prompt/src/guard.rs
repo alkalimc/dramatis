@@ -14,7 +14,7 @@ use crate::text::Wording;
 
 /// Characters of a reply held back while it could still turn out to be boilerplate: a
 /// rule that opens a reply matches within this much.
-pub const HOLD_CHARS: usize = 160;
+const HOLD_CHARS: usize = 160;
 
 /// Longest reply, in characters, in which an `any` rule counts. A longer reply is a real
 /// answer that may mention a brand in passing.

@@ -155,6 +155,7 @@ sermo = ["anyhow", "api", "application", "clap", "image", "mac-notification-sys"
 # Only dependencies added exclusively for tests. Features may also be enabled
 # on a production edge by a test. Keep the portable crates independent.
 [workspace.metadata.test-support]
+plugin = ["plugin"]
 folio = ["anyhow", "folio"]
 index = ["anyhow"]
 eval = ["anyhow"]
@@ -162,7 +163,7 @@ world = ["proptest"]
 model = ["futures", "serde_json", "tokio"]
 save-store = ["rusqlite"]
 application = ["plugin", "rusqlite"]
-agent = ["async-trait", "image", "llm", "model-service", "plugin"]
+agent = ["agent", "async-trait", "image", "llm", "model-service", "plugin"]
 agent-bridge = ["folio", "llm"]
 runtime = ["folio", "llm", "model", "tempfile", "tokio"]
 sermo-cli = ["agent", "async-trait", "folio", "futures", "llm", "world"]

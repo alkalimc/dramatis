@@ -9,7 +9,11 @@ use api::endpoints::WireApi;
 use api::port::KeyStore;
 use api::views::EndpointSetup;
 use api::{Api, ApiError, ApiResult};
-use application::{Engine, Ports, corpus::Selection, home::Home};
+use application::{
+    Engine, Ports,
+    corpus::Selection,
+    home::{Home, TemporaryHome},
+};
 use folio::fixture::{Builder, TempFolio};
 use llm::{Canned, Llm, MemoryTransport, Retry, Secret};
 
@@ -80,11 +84,16 @@ struct Clients {
     keys: Arc<Keys>,
     transport: Arc<MemoryTransport>,
     _folio: TempFolio,
+    _session: Option<TemporaryHome>,
     _home: tempfile::TempDir,
 }
 
 impl Clients {
     async fn open() -> Self {
+        Self::session(false).await
+    }
+
+    async fn session(fresh: bool) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let home = Home::new(dir.path());
         let keys = Arc::new(Keys::default());
@@ -95,6 +104,8 @@ impl Clients {
         let writer = Engine::open(home.clone(), None, ports.clone()).unwrap();
         // An unkeyed profile may change servers without changing its name.
         writer.setup_endpoint(setup(ORIGINAL, None)).await.unwrap();
+        let temporary = fresh.then(|| TemporaryHome::new(&home).unwrap());
+        let home = temporary.as_ref().map_or(home, TemporaryHome::home);
         let folio = Builder::new().finish();
         let selection = Selection::open(Some(folio.path()), Default::default(), &home.prompts());
         let transport = Arc::new(MemoryTransport::new([Ok(Canned::ok(REPLY))]));
@@ -119,6 +130,7 @@ impl Clients {
             keys,
             transport,
             _folio: folio,
+            _session: temporary,
             _home: dir,
         }
     }
@@ -136,8 +148,8 @@ impl Clients {
 
 #[tokio::test]
 async fn a_stale_agent_cannot_read_the_new_servers_key_or_contact_the_old_server() {
-    for warm in [false, true] {
-        let clients = Clients::open().await;
+    for (fresh, warm) in [(false, false), (false, true), (true, false), (true, true)] {
+        let clients = Clients::session(fresh).await;
         if warm {
             // Also cover an agent already holding the original selection.
             clients.bridge.calls_after(0).await.unwrap();
@@ -198,4 +210,44 @@ async fn every_key_rotation_is_visible_without_a_configuration_change() {
         assert!(clients.keys.revision.load(Ordering::Relaxed) > before);
         assert_eq!(std::fs::read(&path).unwrap(), config);
     }
+}
+
+#[tokio::test]
+async fn fresh_clients_can_use_but_cannot_mutate_shared_credentials() {
+    let clients = Clients::session(true).await;
+    let home = clients.writer.home();
+    assert_ne!(home.root(), clients.reader.home().root());
+    assert_eq!(home.endpoints(), clients.reader.home().endpoints());
+    assert!(
+        clients
+            .reader
+            .set_key(PROFILE.into(), "forbidden".into())
+            .await
+            .is_err()
+    );
+    assert!(clients.reader.remove_profile(PROFILE.into()).await.is_err());
+    assert!(!clients.keys.exists(PROFILE).unwrap());
+    clients
+        .writer
+        .set_key(PROFILE.into(), "first".into())
+        .await
+        .unwrap();
+    clients.reader.endpoints().await.unwrap();
+    let before = clients.keys.revision.load(Ordering::Relaxed);
+    clients
+        .writer
+        .set_key(PROFILE.into(), "new".into())
+        .await
+        .unwrap();
+    clients.keys.revision.store(before, Ordering::Relaxed);
+    clients.send().await.unwrap();
+    assert!(clients.keys.revision.load(Ordering::Relaxed) > before);
+    let sent = clients.transport.sent();
+    assert_eq!(sent.len(), 1);
+    assert!(
+        sent[0]
+            .headers
+            .iter()
+            .any(|(k, v)| k.eq_ignore_ascii_case("authorization") && v == "Bearer new")
+    );
 }

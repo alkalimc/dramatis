@@ -197,6 +197,7 @@ impl Host {
 
     /// Explicitly grant every scope of the current manifest. Interactive clients
     /// always pass the reviewed list through Settings::configure instead.
+    #[cfg(feature = "test-support")]
     pub fn set_enabled(&self, name: &str, on: bool) -> Result<(), Error> {
         let grants = self
             .list(None)

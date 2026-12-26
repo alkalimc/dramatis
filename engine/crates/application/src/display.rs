@@ -8,36 +8,17 @@
 
 /// Substitutes the user-name placeholder. Cheap to build per command.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Namer {
-    placeholder: String,
-    name: String,
-}
+pub struct Namer(prompt::text::Names);
 
 /// The wording key used when the user has not given a name.
 pub const USER_YOU: &str = "user.you";
-/// Neutral fallback when the pack has no `user.you` either.
-const YOU: &str = "you";
-
 impl Namer {
     pub fn new(placeholder: &str, user_name: Option<&str>, you: Option<&str>) -> Self {
-        let name = user_name
-            .map(str::trim)
-            .filter(|n| !n.is_empty())
-            .or(you)
-            .unwrap_or(YOU);
-        Self {
-            placeholder: placeholder.to_owned(),
-            name: name.to_owned(),
-        }
+        Self(prompt::text::Names::resolve(placeholder, user_name, you))
     }
 
-    /// `text` with every placeholder replaced; unchanged when the corpus declares none.
     pub fn show(&self, text: &str) -> String {
-        if self.placeholder.is_empty() {
-            text.to_owned()
-        } else {
-            text.replace(&self.placeholder, &self.name)
-        }
+        self.0.sub(text).into_owned()
     }
 
     pub fn show_opt(&self, text: Option<&str>) -> Option<String> {

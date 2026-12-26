@@ -58,6 +58,8 @@ pub fn import(conn: &Connection, dir: &Path) -> Result<u64> {
         if !path.symlink_metadata().is_ok_and(|m| m.is_file()) {
             continue;
         }
+        // Only replace the old reference after the bounded decoder has
+        // accepted the picture. Preserve the original bytes for animations.
         let Ok((mime, bytes)) = media::picture::read(&path) else {
             continue;
         };
@@ -101,7 +103,10 @@ mod tests {
     use std::fs;
     use world::{Actor, World, channel, message, picture};
 
-    const PNG: &[u8] = b"\x89PNG\r\n\x1a\ntrusted";
+    fn png() -> Vec<u8> {
+        // A complete 1×1 PNG, including pixel data and checksums.
+        media::base64_decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=").unwrap()
+    }
 
     fn append(conn: &Connection, value: &Value) -> MessageId {
         let ch = channel::host(conn).unwrap();
@@ -120,7 +125,7 @@ mod tests {
         fs::create_dir(&dir).unwrap();
         let outside = root.path().join("图.jpg");
         fs::write(&outside, b"GIF89aoutside").unwrap();
-        fs::write(dir.join("图.jpg"), PNG).unwrap();
+        fs::write(dir.join("图.jpg"), png()).unwrap();
         let original = json!({
             "file": outside,
             "picture_lost": true,
@@ -145,7 +150,7 @@ mod tests {
         let hash = new["picture"].as_str().unwrap();
         assert_eq!(
             picture::get(&conn, hash).unwrap(),
-            Some(("image/png".into(), PNG.to_vec()))
+            Some(("image/png".into(), png()))
         );
     }
 
@@ -157,11 +162,13 @@ mod tests {
         let id = append(&conn, &old);
         let path = dir.path().join("missing.png");
         assert_eq!(import(&conn, dir.path()).unwrap(), 0);
-        for bad in [b"".as_slice(), b"not a picture"] {
+        for bad in [b"".as_slice(), b"not a picture", b"\x89PNG", &png()[..42]] {
             fs::write(&path, bad).unwrap();
             assert_eq!(import(&conn, dir.path()).unwrap(), 0);
+            assert_eq!(metadata(&conn, id), old);
+            assert_eq!(picture::usage(&conn).unwrap(), (0, 0));
         }
-        fs::write(&path, PNG).unwrap();
+        fs::write(&path, png()).unwrap();
         fs::OpenOptions::new()
             .write(true)
             .open(&path)
@@ -171,9 +178,16 @@ mod tests {
         assert_eq!(import(&conn, dir.path()).unwrap(), 0);
         assert_eq!(metadata(&conn, id), old);
         assert_eq!(picture::usage(&conn).unwrap().0, 0);
-        fs::write(&path, PNG).unwrap();
+        fs::write(&path, png()).unwrap();
         assert_eq!(import(&conn, dir.path()).unwrap(), 1);
-        assert_eq!(metadata(&conn, id)["future"], old["future"]);
+        let updated = metadata(&conn, id);
+        assert_eq!(updated["future"], old["future"]);
+        assert!(updated["file"].is_null());
+        assert_eq!(
+            picture::get(&conn, updated["picture"].as_str().unwrap()).unwrap(),
+            Some(("image/png".into(), png()))
+        );
+        assert_eq!(import(&conn, dir.path()).unwrap(), 0);
     }
 
     #[test]
@@ -182,8 +196,8 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let dir = root.path().join("trusted");
         fs::create_dir(&dir).unwrap();
-        fs::write(root.path().join("private.png"), PNG).unwrap();
-        fs::write(dir.join("other.png"), PNG).unwrap();
+        fs::write(root.path().join("private.png"), png()).unwrap();
+        fs::write(dir.join("other.png"), png()).unwrap();
         for path in [
             "../private.png",
             r"..\private.png",
@@ -214,7 +228,7 @@ mod tests {
         let id = append(&conn, &old);
         let edited = json!({"file":"a.png", "new": {"fields": [3]}});
         message::set_attachment(&conn, id, &edited).unwrap();
-        assert!(attach(&conn, id, &old.to_string(), "image/png", PNG).is_err());
+        assert!(attach(&conn, id, &old.to_string(), "image/png", &png()).is_err());
         assert_eq!(metadata(&conn, id), edited);
         assert_eq!(picture::usage(&conn).unwrap().0, 0);
         conn.execute_batch(
@@ -223,7 +237,7 @@ mod tests {
         )
         .unwrap();
         let dir = tempfile::tempdir().unwrap();
-        fs::write(dir.path().join("a.png"), PNG).unwrap();
+        fs::write(dir.path().join("a.png"), png()).unwrap();
         assert!(import(&conn, dir.path()).is_err());
         assert_eq!(metadata(&conn, id), edited);
         assert_eq!(picture::usage(&conn).unwrap().0, 0);

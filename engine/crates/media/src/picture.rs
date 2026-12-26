@@ -39,12 +39,22 @@ pub enum ReadError {
     Invalid,
 }
 
-fn identify(bytes: &[u8]) -> Result<&'static str, ReadError> {
-    match bytes.len() {
-        0 => Err(ReadError::Empty),
-        n if n > UPLOAD_MAX => Err(ReadError::Large),
-        _ => image_ext(bytes).ok_or(ReadError::Invalid),
-    }
+/// A signature alone is not a picture. Decode the first frame under the
+/// same limits for downloads, files and uploads. Reuse it if a message needs scaling.
+fn checked(bytes: &[u8]) -> Result<(&'static str, DynamicImage), ReadError> {
+    let ext = match bytes.len() {
+        0 => return Err(ReadError::Empty),
+        n if n > UPLOAD_MAX => return Err(ReadError::Large),
+        _ => image_ext(bytes).ok_or(ReadError::Invalid)?,
+    };
+    let frame = decode(bytes).ok_or(ReadError::Invalid)?;
+    Ok((ext, frame))
+}
+
+/// Return the extension only after decoding the first frame within the
+/// picture limits. The caller can keep the original bytes, including animation.
+pub fn validated_extension(bytes: &[u8]) -> Result<&'static str, ReadError> {
+    checked(bytes).map(|(ext, _)| ext)
 }
 
 /// Read at most one byte beyond the limit even if a chosen file grows.
@@ -61,17 +71,23 @@ pub fn read(path: &Path) -> Result<(&'static str, Vec<u8>), ReadError> {
     file.take(UPLOAD_MAX as u64 + 1)
         .read_to_end(&mut bytes)
         .map_err(|_| ReadError::Read)?;
-    Ok((image_mime(identify(&bytes)?), bytes))
+    let ext = validated_extension(&bytes)?;
+    Ok((image_mime(ext), bytes))
 }
 
 /// The extension comes from the bytes, regardless of the caller's MIME hint.
 pub fn upload(image: &Image) -> Result<(&'static str, Vec<u8>), ReadError> {
+    let bytes = upload_bytes(image)?;
+    let ext = validated_extension(&bytes)?;
+    Ok((ext, bytes))
+}
+
+fn upload_bytes(image: &Image) -> Result<Vec<u8>, ReadError> {
     // Allow wrapped lines, but never allocate for unbounded whitespace or data.
     if image.data_base64.len() > 2 * UPLOAD_MAX {
         return Err(ReadError::Large);
     }
-    let bytes = base64_decode(&image.data_base64).ok_or(ReadError::Invalid)?;
-    Ok((identify(&bytes)?, bytes))
+    base64_decode(&image.data_base64).ok_or(ReadError::Invalid)
 }
 
 const FLOOR: u32 = 128;
@@ -85,8 +101,8 @@ pub fn prepare(
     max_bytes: Option<u32>,
 ) -> Result<(Image, Vec<u8>), ReadError> {
     let budget = max_bytes.map_or(usize::MAX, |n| n as usize);
-    let (ext, bytes) = upload(&image)?;
-    let decoded = decode(&bytes).ok_or(ReadError::Invalid)?;
+    let bytes = upload_bytes(&image)?;
+    let (ext, decoded) = checked(&bytes)?;
     if decoded.width().max(decoded.height()) <= params.max_side
         && bytes.len().div_ceil(3) * 4 <= budget
     {
@@ -257,6 +273,50 @@ mod tests {
             assert_eq!(sent.mime, mime);
             assert_eq!(sent.data_base64, base64_encode(&bytes));
             assert_eq!(stored, bytes);
+        }
+    }
+
+    #[test]
+    fn checking_an_animation_preserves_all_original_frames() {
+        let mut bytes = Vec::new();
+        let frames = [0, 255]
+            .map(|c| image::Frame::new(RgbaImage::from_pixel(2, 2, image::Rgba([c, 0, 0, 255]))));
+        image::codecs::gif::GifEncoder::new(&mut bytes)
+            .encode_frames(frames)
+            .unwrap();
+        let image = Image {
+            mime: "image/png".into(),
+            data_base64: base64_encode(&bytes),
+        };
+        let (ext, uploaded) = upload(&image).unwrap();
+        assert_eq!(ext, "gif");
+        assert_eq!(uploaded, bytes);
+        let (sent, saved) = prepare(image, &Picture::default(), None).unwrap();
+        assert_eq!(sent.mime, "image/gif");
+        assert_eq!(saved, bytes);
+    }
+
+    #[test]
+    fn signatures_and_truncated_pixel_data_are_not_valid_uploads() {
+        let png = base64_decode(&noisy(4, 4).data_base64).unwrap();
+        for bad in [
+            b"\x89PNG".as_slice(),
+            b"GIF89a",
+            b"\xff\xd8\xff",
+            b"RIFF\0\0\0\0WEBP",
+            &png[..png.len() / 2],
+        ] {
+            assert!(image_ext(bad).is_some());
+            assert_eq!(validated_extension(bad), Err(ReadError::Invalid));
+            let image = Image {
+                mime: "image/png".into(),
+                data_base64: base64_encode(bad),
+            };
+            assert_eq!(upload(&image), Err(ReadError::Invalid));
+            assert_eq!(
+                prepare(image, &Picture::default(), None),
+                Err(ReadError::Invalid)
+            );
         }
     }
 

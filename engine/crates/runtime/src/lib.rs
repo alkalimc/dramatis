@@ -14,7 +14,7 @@ use application::{
 };
 pub use model_service::Services;
 
-pub use agent_bridge::{AgentBridge, Call, Frontend, diag};
+pub use agent_bridge::{AgentBridge, Frontend, diag};
 
 /// Everything a front end holds: the engine it issues commands to, and, when a corpus is
 /// open, the bridge that runs the model-driven work behind it.

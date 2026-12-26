@@ -75,38 +75,15 @@ impl Engine {
             field: "image".into(),
         };
         let (ext, bytes) = media::picture::upload(image).map_err(|_| invalid())?;
-        let stem: String = Sha256::digest(&bytes)[..12]
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
-        let name = format!("{stem}.{ext}");
-        let dir = self.home.uploads();
-        let path = dir.join(&name);
-        if !path.is_file() {
-            std::fs::create_dir_all(&dir).map_err(io)?;
-            let tmp = dir.join(format!(".{name}.part"));
-            std::fs::write(&tmp, &bytes).map_err(io)?;
-            std::fs::rename(&tmp, &path).map_err(io)?;
-        }
-        Ok(name)
+        media::store_upload(&self.home.uploads(), ext, &bytes).map_err(io)
     }
 
     /// The file for a stored upload name, if it is still there.
     pub(crate) fn upload_file(&self, name: Option<&str>) -> Option<MediaFile> {
-        let name = name?;
-        let (stem, ext) = name.split_once('.')?;
-        if stem.len() != 24
-            || !stem.bytes().all(|b| b.is_ascii_hexdigit())
-            || !matches!(ext, "png" | "jpg" | "gif" | "webp")
-        {
-            return None;
-        }
-        let path = self.home.uploads().join(name);
-        path.symlink_metadata()
-            .is_ok_and(|m| m.is_file() && m.len() <= media::UPLOAD_MAX as u64)
-            .then(|| MediaFile {
-                path: path.to_string_lossy().into_owned(),
-            })
+        let path = media::upload_path(&self.home.uploads(), name?)?;
+        Some(MediaFile {
+            path: path.to_string_lossy().into_owned(),
+        })
     }
 
     /// What a notification can draw for a message in `channel`, from pictures already on
@@ -138,8 +115,7 @@ impl Engine {
         let user = match user {
             Some((_, bytes)) => Some(Face::Bytes(bytes)),
             None => self
-                .media
-                .get("avatar", &media::stem(&["avatar", "~player"]))
+                .cached_avatar_file(self.corpus.as_ref().and_then(|c| c.player_avatar_url()))
                 .map(Face::File),
         };
         Some(GroupFaces {
@@ -151,12 +127,14 @@ impl Engine {
 
     /// A picture the app composed for a notification, if it is already stored under `stem`.
     pub fn cached_notice_image(&self, stem: &str) -> Option<std::path::PathBuf> {
-        self.media.get("notice", stem)
+        self.media.get(&media::CacheKey::notice(stem)?)
     }
 
     /// Store a picture composed for a notification under `stem`.
     pub fn store_notice_image(&self, stem: &str, png: &[u8]) -> Option<std::path::PathBuf> {
-        self.media.put("notice", stem, "png", png).ok()
+        self.media
+            .put(&media::CacheKey::notice(stem)?, "png", png)
+            .ok()
     }
 
     /// The user's own picture, else the corpus's player portrait. Their own comes out of
@@ -167,13 +145,8 @@ impl Engine {
                 path: format!("data:{mime};base64,{}", media::base64_encode(&bytes)),
             }));
         }
-        let Some(c) = &self.corpus else {
-            return Ok(None);
-        };
-        match c.player_avatar_url() {
-            Some(url) => self.cached_avatar("~player", Some(url)).await,
-            None => Ok(None),
-        }
+        self.cached_avatar(self.corpus.as_ref().and_then(|c| c.player_avatar_url()))
+            .await
     }
 }
 

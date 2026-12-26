@@ -93,7 +93,7 @@ enum Line {
 }
 
 /// A running plugin.
-pub struct Proc {
+pub(crate) struct Proc {
     manifest: Arc<Manifest>,
     child: Child,
     out: crate::queue::Sender<Vec<u8>>,
@@ -104,22 +104,6 @@ pub struct Proc {
 impl Proc {
     pub(crate) fn manifest(&self) -> &Arc<Manifest> {
         &self.manifest
-    }
-
-    /// Start the plugin and complete the handshake.
-    pub fn start(
-        manifest: &Manifest,
-        dir: &Path,
-        log: Option<&Path>,
-        app_version: &str,
-    ) -> Result<Self, Fail> {
-        Self::start_until(
-            &Arc::new(manifest.clone()),
-            dir,
-            log,
-            app_version,
-            Instant::now() + START_TIMEOUT,
-        )
     }
 
     pub(crate) fn start_until(
@@ -214,11 +198,6 @@ impl Proc {
         Ok(proc)
     }
 
-    /// Send a request and wait for its answer.
-    pub fn call(&mut self, method: &str, params: Value, timeout: Duration) -> Result<Value, Fail> {
-        self.call_until(method, params, Instant::now() + timeout)
-    }
-
     pub(crate) fn call_until(
         &mut self,
         method: &str,
@@ -299,7 +278,7 @@ impl Proc {
     }
 
     /// Send a notification: no answer is read.
-    pub fn notify(&mut self, method: &str, params: Value) -> Result<(), Fail> {
+    pub(crate) fn notify(&mut self, method: &str, params: Value) -> Result<(), Fail> {
         self.send(
             &json!({"method": method, "params": params}),
             method == "message_delta",

@@ -985,7 +985,7 @@ fn committed_wal_rows_are_copied_for_plain_and_encrypted_saves() {
         ladder_save(&src, 7, key);
         let db = world::cipher::connect_existing(&src, key).unwrap();
         db.execute_batch(
-            "PRAGMA journal_mode=WAL; INSERT INTO settings VALUES ('future.wal','true');",
+            "PRAGMA journal_mode=WAL; INSERT INTO settings VALUES ('future.wal','true'); INSERT INTO message(id,channel,author,text,at) VALUES(4,1,'ann','WAL-only reply',300);",
         )
         .unwrap();
         let before = std::fs::read(&src).unwrap();
@@ -996,6 +996,12 @@ fn committed_wal_rows_are_copied_for_plain_and_encrypted_saves() {
         assert_eq!(std::fs::read(&src).unwrap(), before);
         assert_eq!(std::fs::read(&wal).unwrap(), original);
         let opened = World::open_existing(&out, key).unwrap();
+        assert_eq!(
+            world::message::get(&opened, world::MessageId(4))
+                .unwrap()
+                .text,
+            "WAL-only reply"
+        );
         assert_eq!(
             world::settings::get::<bool>(&opened, "future.wal").unwrap(),
             Some(true)

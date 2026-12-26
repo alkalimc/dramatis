@@ -207,9 +207,7 @@ pub trait AgentPort: Send + Sync + 'static {
     fn set_endpoints(&self, endpoints: EndpointSelection) -> ApiResult<()>;
 
     /// Whether no model-driven work (a reply, a request, a wrap-up) is running.
-    fn idle(&self) -> bool {
-        true
-    }
+    fn idle(&self) -> bool;
 
     /// Atomically reject a busy agent or reserve it against new commands, ticks
     /// and background jobs until the returned guard is dropped.
@@ -218,7 +216,21 @@ pub trait AgentPort: Send + Sync + 'static {
     /// Work on the world database at `path` from now on (a different save, or the same one
     /// after its password changed). Call under a pause, except at startup or when
     /// invalidating a file replaced externally.
-    fn switch_world(&self, _path: &std::path::Path, _key: Option<&str>) {}
+    fn switch_world(&self, path: &std::path::Path, key: Option<&str>);
+}
+
+/// Display data for one completed call. The opaque cursor advances in
+/// completion order, even when the system clock moves backwards.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CallUsage {
+    pub cursor: i64,
+    pub finished_ms: i64,
+    /// Display label including interjections and any historical call types.
+    pub shape: String,
+    pub model: String,
+    pub uncached: i64,
+    pub cached: i64,
+    pub output: i64,
 }
 
 /// Synthesised speech, ready to cache.
@@ -323,6 +335,12 @@ pub struct Unwired;
 
 #[async_trait]
 impl AgentPort for Unwired {
+    fn idle(&self) -> bool {
+        true
+    }
+
+    fn switch_world(&self, _: &std::path::Path, _: Option<&str>) {}
+
     fn wired(&self) -> bool {
         false
     }

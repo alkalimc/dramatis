@@ -234,6 +234,9 @@ impl Edit<'_> {
 
 impl Engine {
     fn edit_endpoints(&self) -> ApiResult<Edit<'_>> {
+        if !self.home.can_edit_endpoints() {
+            return Err(invalid("profile"));
+        }
         let path = self.home.endpoints();
         let file = reserve(&path, true)?;
         let (original, next) = read(&path)?;

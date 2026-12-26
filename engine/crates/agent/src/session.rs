@@ -1166,18 +1166,18 @@ impl Agent {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .contains(&model_key);
-        let described;
-        let items = if (learned || !role.model.sees()) && request::has_picture(&log.items) {
-            let note = self
-                .corpus
-                .wording
-                .fill("harness.picture_unseen", &names, &[]);
-            described = request::without_pictures(&log.items, role.model.sees(), &note);
-            &described
-        } else {
-            &log.items
-        };
-        let sent_picture = request::has_picture(items);
+        let sent_picture = request::adapt_pictures(
+            &mut log.items,
+            &role.model,
+            learned,
+            &self.config.agent.picture,
+            || {
+                self.corpus
+                    .wording
+                    .fill("harness.picture_unseen", &names, &[])
+            },
+        );
+        let items = &log.items;
         turn.model = model_key.clone();
         let wrapup = turn.wrapup;
         let roll = &self.config.agent.roll;

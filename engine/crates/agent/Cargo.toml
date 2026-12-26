@@ -27,10 +27,14 @@ serde_json.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["rt", "sync", "time"] }
 
+[features]
+test-support = []
+
 [dev-dependencies]
+agent = { workspace = true, features = ["test-support"] }
 llm.workspace = true
 async-trait.workspace = true
-plugin.workspace = true
+plugin = { workspace = true, features = ["test-support"] }
 model-service.workspace = true
 image = { workspace = true, features = ["png"] }
 folio = { workspace = true, features = ["fixture"] }

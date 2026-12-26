@@ -27,7 +27,7 @@ use crate::address::Audience;
 use crate::agent::{Agent, Event};
 use crate::assemble::{self, Member};
 use crate::diag;
-use crate::error::{Error, Result, timestamp};
+use crate::error::{Error, Result};
 use crate::request::{self, Image};
 use crate::session::{LogKind, Turn};
 use crate::text::Names;
@@ -2675,19 +2675,6 @@ impl Agent {
         Ok(fact::visible_to(&conn, Some(speaker), ch)?
             .iter()
             .any(|x| x.id == f))
-    }
-
-    /// A timestamp at the user's offset.
-    pub fn timestamp(&self, ms: i64) -> api::types::Timestamp {
-        timestamp(ms, self.now().offset_min)
-    }
-
-    /// The quota band now.
-    pub fn band(&self) -> Result<Band> {
-        let now = self.now();
-        let conn = self.db();
-        let tier = settings::intensity(&conn)?;
-        Ok(quota::status(&conn, tier, now.ms, &self.config.world.quota)?.band)
     }
 }
 

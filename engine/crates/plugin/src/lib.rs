@@ -3,7 +3,7 @@
 //! A plugin is a folder `$SERMO_HOME/plugins/<name>/` with a `plugin.toml` ([`manifest`])
 //! and whatever it runs. It is off until the user turns it on (the list is
 //! `plugins/enabled.toml`). Enabled, it is started on first use as a child process and
-//! spoken to in lines of JSON over its stdin and stdout ([`process`]). The hooks
+//! spoken to in lines of JSON over its stdin and stdout. The hooks
 //! ([`host`]): lines for a turn's harness entry (`prompt`), a say over a tool's result
 //! (`tool_result`), tools of its own (`tool`) and queued notifications for turns, visible text and history.
 //!
@@ -13,7 +13,7 @@
 
 pub mod host;
 pub mod manifest;
-pub mod process;
+mod process;
 mod queue;
 mod scopes;
 

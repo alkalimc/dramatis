@@ -544,11 +544,11 @@ impl Engine {
                 field: "message".into(),
             });
         }
-        let stem = media::stem(&[&profile.name, &model, voice.as_deref().unwrap_or(""), &text]);
+        let key = media::CacheKey::speech(&profile, &model, voice.as_deref(), &text);
         let file = |p: std::path::PathBuf| MediaFile {
             path: p.to_string_lossy().into_owned(),
         };
-        if let Some(path) = self.media.get("tts", &stem) {
+        if let Some(path) = self.media.get(&key) {
             return Ok(file(path));
         }
         let speech = self
@@ -558,7 +558,7 @@ impl Engine {
             .await?;
         let path = self
             .media
-            .put("tts", &stem, &speech.ext, &speech.bytes)
+            .put(&key, &speech.ext, &speech.bytes)
             .map_err(io)?;
         Ok(file(path))
     }

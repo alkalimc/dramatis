@@ -67,7 +67,8 @@ pub fn voice_key(person: &PersonId) -> String {
 }
 
 /// Whether this build reads `key`. Unknown keys remain opaque on open and migration.
-pub fn is_known(key: &str) -> bool {
+#[cfg(test)]
+pub(crate) fn is_known(key: &str) -> bool {
     key.starts_with(VOICE_PREFIX)
         || crate::plugin_state::reserved(key)
         || key.starts_with("scene.")

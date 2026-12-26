@@ -94,7 +94,7 @@ pub(crate) fn picture_of(
 
 /// What a message shows beyond its own text: who a forwarded copy came from, and the
 /// message a reply quotes (gone when that message was taken back).
-pub fn links_of(
+pub(crate) fn links_of(
     conn: &world::Connection,
     m: &world::message::Message,
     meta: &MessageMeta,

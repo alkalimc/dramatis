@@ -144,19 +144,32 @@ pub struct Home {
     /// The chosen folder that could not be used (gone, or on a drive that is not there);
     /// the default home is in use instead.
     unavailable: Option<PathBuf>,
+    /// A temporary session borrows a credential namespace read-only. Its
+    /// settings file, advisory lock and revision must remain inseparable.
+    borrowed_endpoints: Option<PathBuf>,
 }
 
 /// Owns a fresh home until the session and all of its database handles are dropped.
-pub struct TemporaryHome(tempfile::TempDir);
+pub struct TemporaryHome {
+    _dir: tempfile::TempDir,
+    home: Home,
+}
 
 impl TemporaryHome {
     /// Carry over connection settings and parameters only. Never reuse a save,
     /// a current-save pointer, or a previous process's temporary directory.
     pub fn new(source: &Home) -> io::Result<Self> {
-        let temporary = Self(tempfile::Builder::new().prefix("sermo-fresh-").tempdir()?);
-        let home = temporary.home();
+        let dir = tempfile::Builder::new().prefix("sermo-fresh-").tempdir()?;
+        let mut home = Home::new(dir.path());
+        let endpoints = source.endpoints();
+        // A fresh launch with no settings must not create the source home.
+        home.borrowed_endpoints = Some(if endpoints.try_exists()? {
+            endpoints
+        } else {
+            home.endpoints()
+        });
         home.create()?;
-        for file in ["endpoints.toml", "params.toml", "network.toml"] {
+        for file in ["params.toml", "network.toml"] {
             match std::fs::copy(source.root().join(file), home.root().join(file)) {
                 Ok(_) => (),
                 Err(e) if e.kind() == io::ErrorKind::NotFound => (),
@@ -164,12 +177,12 @@ impl TemporaryHome {
             }
         }
         crate::saves::create(&home, DEFAULT_SAVE).map_err(io::Error::other)?;
-        Ok(temporary)
+        Ok(Self { _dir: dir, home })
     }
 
     /// Keep this guard alive for as long as its home is in use.
     pub fn home(&self) -> Home {
-        Home::new(self.0.path())
+        self.home.clone()
     }
 }
 
@@ -189,6 +202,7 @@ impl Home {
             source: Source::Override,
             config: None,
             unavailable: None,
+            borrowed_endpoints: None,
         }
     }
 
@@ -221,6 +235,7 @@ impl Home {
             source,
             config,
             unavailable,
+            borrowed_endpoints: None,
         }
     }
 
@@ -268,6 +283,7 @@ impl Home {
             source: Source::Default,
             config: Some(config.into()),
             unavailable: None,
+            borrowed_endpoints: None,
         }
     }
 
@@ -291,7 +307,14 @@ impl Home {
     }
 
     pub fn endpoints(&self) -> PathBuf {
-        self.root.join("endpoints.toml")
+        self.borrowed_endpoints
+            .clone()
+            .unwrap_or_else(|| self.root.join("endpoints.toml"))
+    }
+
+    /// Borrowed endpoint settings may only be edited in their original home.
+    pub fn can_edit_endpoints(&self) -> bool {
+        self.borrowed_endpoints.is_none()
     }
 
     pub fn params(&self) -> PathBuf {
@@ -532,7 +555,11 @@ mod tests {
         assert_eq!(home.current_save().as_deref(), Some(DEFAULT_SAVE));
         world::World::open_existing(home.world().unwrap(), None).unwrap();
         assert!(!home.save_path("private").exists());
-        for file in ["endpoints.toml", "params.toml", "network.toml"] {
+        assert!(!home.root().join("endpoints.toml").exists());
+        assert_eq!(home.endpoints(), source.endpoints());
+        assert!(!home.can_edit_endpoints());
+        assert!(source.can_edit_endpoints());
+        for file in ["params.toml", "network.toml"] {
             assert_eq!(
                 std::fs::read(home.root().join(file)).unwrap(),
                 std::fs::read(source.root().join(file)).unwrap()

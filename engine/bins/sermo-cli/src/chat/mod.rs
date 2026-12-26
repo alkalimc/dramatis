@@ -26,7 +26,6 @@ use api::Api;
 use application::home::{Home, TemporaryHome};
 use runtime::{Options, Runtime};
 
-use command::Command;
 use complete::Completions;
 use interrupt::Interrupt;
 use render::{Marker, Style};
@@ -200,10 +199,7 @@ pub fn run(folio: Option<PathBuf>, args: Args) -> Result<()> {
                 .into_owned();
             return tui::run(session, output, corpus, args.person, interrupt).await;
         }
-        if let Some(person) = args.person {
-            session.handle(Command::Talk(person)).await;
-        }
-        repl(session, args.plain, typing, intro, interrupt).await
+        repl(session, args.plain, args.person, typing, intro, interrupt).await
     })
 }
 
@@ -454,6 +450,7 @@ fn intro_lines(names: &Names) -> [String; 2] {
 async fn repl(
     mut session: Session,
     plain: bool,
+    person: Option<String>,
     typing: Typing,
     intro: [String; 2],
     interrupt: Arc<Interrupt>,
@@ -465,13 +462,7 @@ async fn repl(
             println!("{line}");
         }
     }
-    if session.picking() {
-        // No save to open yet: the list comes first, and the arrivals after one opens.
-        session.show_picker().await;
-    } else {
-        // Anyone due to come by does so now, as the app would on opening.
-        session.arrivals(true).await;
-    }
+    session.start(person.as_deref()).await;
     loop {
         let prompt = if interactive {
             session.prompt()

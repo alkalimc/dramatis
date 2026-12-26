@@ -11,6 +11,7 @@ use std::time::Instant;
 
 use api::Api;
 use api::error::{ApiError, ApiResult};
+use api::port::CallUsage;
 use api::types::{Author, ChannelId, FactId, MessageId, Mode, PersonId, Target, Tier, Timestamp};
 use api::views::{
     Audience, ChannelKind, ChannelSummary, FactFilter, FactKind, FactOutcome, FactOwner, FactScope,
@@ -18,7 +19,7 @@ use api::views::{
     Settings, StorageKind, StorageUsage, VersionChange, VersionStamp,
 };
 use application::Engine;
-use runtime::{AgentBridge, Call};
+use runtime::AgentBridge;
 
 use super::command::{Command, PasswordAct, Save, StorageAct, parse};
 use super::complete::{Completions, Snapshot};
@@ -60,7 +61,7 @@ struct Entry {
 
 /// One model call of this session, with the time it took.
 struct Timed {
-    call: Call,
+    call: CallUsage,
     /// Time since the previous call finished, or since the command started.
     secs: f64,
 }
@@ -201,7 +202,7 @@ impl Session {
             .calls_after(0)
             .await
             .ok()
-            .and_then(|c| c.last().map(|c| c.id))
+            .and_then(|c| c.last().map(|c| c.cursor))
             .unwrap_or(0);
         let mut session = Self {
             engine,
@@ -375,7 +376,27 @@ impl Session {
         Flow::Continue
     }
 
-    pub async fn handle(&mut self, command: Command) -> Flow {
+    /// A positional person picks the initial conversation in every terminal
+    /// mode. Only an explicit `/talk` can leave a chosen library on opening it.
+    pub(super) async fn start(&mut self, person: Option<&str>) {
+        if self.picking() {
+            self.show_picker().await;
+            return;
+        }
+        if let Some(person) = person {
+            self.talk(person).await;
+            if self.show.in_panel() {
+                self.show
+                    .follow(self.current.as_ref().map(|c| c.channel.clone()));
+            } else {
+                self.plugin_frame().await;
+                self.mark_seen().await;
+            }
+        }
+        self.arrivals(true).await;
+    }
+
+    async fn handle(&mut self, command: Command) -> Flow {
         match command {
             Command::Noop => {}
             Command::Quit => return Flow::Quit,
@@ -1453,11 +1474,11 @@ impl Session {
         let mut prev = at;
         for call in &rows {
             self.calls.push(Timed {
-                secs: (call.at - prev).max(0) as f64 / 1000.0,
+                secs: (call.finished_ms - prev).max(0) as f64 / 1000.0,
                 call: call.clone(),
             });
-            prev = call.at;
-            self.metered = call.id;
+            prev = call.finished_ms;
+            self.metered = call.cursor;
         }
         rows.len()
     }
@@ -2435,14 +2456,12 @@ impl Session {
         let mut quiet = match arg.map(|a| a.trim().to_lowercase()).as_deref() {
             None => settings.quiet_hours.clone(),
             Some("off") => None,
-            Some("on") => settings.quiet_hours.clone().or_else(|| {
-                // Back to the register's hours, which the engine would show on a fresh world.
-                let d = &self.engine.params().world.seed.quiet_hours;
-                Some(QuietHours {
-                    from: d.from.clone(),
-                    to: d.to.clone(),
-                })
-            }),
+            Some("on") => Some(
+                settings
+                    .quiet_hours
+                    .clone()
+                    .unwrap_or_else(|| self.engine.default_quiet_hours()),
+            ),
             Some(range) => match range.split_once('-') {
                 Some((from, to)) => Some(QuietHours {
                     from: from.trim().into(),
@@ -2718,7 +2737,7 @@ impl Session {
             .calls_after(0)
             .await
             .ok()
-            .and_then(|c| c.last().map(|c| c.id))
+            .and_then(|c| c.last().map(|c| c.cursor))
             .unwrap_or(0);
         if let Err(e) = self.names.refresh_user(&self.engine).await {
             self.fail(&e);

@@ -18,3 +18,9 @@ plugin-api.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 toml.workspace = true
+
+[features]
+test-support = []
+
+[dev-dependencies]
+plugin = { workspace = true, features = ["test-support"] }

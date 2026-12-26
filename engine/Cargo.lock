@@ -29,6 +29,7 @@ dependencies = [
 name = "agent"
 version = "1.2.0"
 dependencies = [
+ "agent",
  "api",
  "async-trait",
  "folio",
@@ -3566,6 +3567,7 @@ name = "plugin"
 version = "1.2.0"
 dependencies = [
  "parking_lot",
+ "plugin",
  "plugin-api",
  "semver",
  "serde",

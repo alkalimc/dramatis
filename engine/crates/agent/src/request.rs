@@ -163,39 +163,49 @@ pub fn without_text(messages: &[Message], text: &str) -> Vec<Message> {
         .collect()
 }
 
-/// Whether any entry carries a picture.
-pub fn has_picture(messages: &[Message]) -> bool {
-    messages
-        .iter()
-        .any(|m| m.parts.iter().any(|p| matches!(p, Part::Image { .. })))
-}
-
-/// The entries with their pictures replaced by `note`, as text. The last entry keeps its
-/// pictures when `keep_last` is set: a model that refused a picture is asked again with
-/// the next one, but its history must not fail every later turn.
-pub fn without_pictures(messages: &[Message], keep_last: bool, note: &str) -> Vec<Message> {
+/// Apply the bound model's capabilities to the per-call copy only. Old
+/// messages (including cold replays) may have been saved under other limits.
+/// Return whether any image will reach this model.
+pub(crate) fn adapt_pictures(
+    messages: &mut [Message],
+    model: &api::endpoints::Model,
+    refused_before: bool,
+    params: &media::picture::Picture,
+    describe: impl FnOnce() -> String,
+) -> bool {
+    let note = std::cell::LazyCell::new(describe);
     let last = messages.len().saturating_sub(1);
-    messages
-        .iter()
-        .enumerate()
-        .map(|(i, m)| {
-            if (keep_last && i == last) || !has_picture(std::slice::from_ref(m)) {
-                return m.clone();
+    let mut sent = false;
+    for (i, message) in messages.iter_mut().enumerate() {
+        for part in &mut message.parts {
+            let Part::Image { mime, data } = part else {
+                continue;
+            };
+            if model.sees() && (!refused_before || i == last) {
+                if model
+                    .max_image_bytes
+                    .is_none_or(|n| data.len() <= n as usize)
+                {
+                    sent = true;
+                    continue;
+                }
+                let image = Image {
+                    mime: std::mem::take(mime),
+                    data_base64: std::mem::take(data),
+                };
+                if let Ok((scaled, _)) =
+                    media::picture::prepare(image, params, model.max_image_bytes)
+                {
+                    *mime = scaled.mime;
+                    *data = scaled.data_base64;
+                    sent = true;
+                    continue;
+                }
             }
-            let parts = m
-                .parts
-                .iter()
-                .map(|p| match p {
-                    Part::Image { .. } => Part::Text(note.to_owned()),
-                    other => other.clone(),
-                })
-                .collect();
-            Message {
-                role: m.role,
-                parts,
-            }
-        })
-        .collect()
+            *part = Part::Text((*note).clone());
+        }
+    }
+    sent
 }
 
 /// A tool's output for one call.
@@ -337,10 +347,6 @@ impl Shape {
             user: self.user.clone(),
             about: self.about.clone(),
         }
-    }
-
-    pub fn to_json(&self) -> String {
-        self.to_json_with_pending(Vec::new())
     }
 
     pub(crate) fn to_json_with_pending(&self, pending: Vec<i64>) -> String {

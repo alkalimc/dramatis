@@ -3,11 +3,20 @@ use super::*;
 
 impl Session {
     pub(super) async fn plugin_frame(&mut self) {
-        let focus = self.current.as_ref().map(|c| c.channel.clone());
+        // A normal frame can dispatch channel events and run queued plugin
+        // model requests. Clear focus in the library, even on a local command.
+        let (kind, focus) = if self.library {
+            ("focus.clear", None)
+        } else {
+            (
+                "focus.set",
+                self.current.as_ref().map(|c| c.channel.clone()),
+            )
+        };
         use std::sync::atomic::{AtomicU64, Ordering};
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let input = api::views::PluginInput {
-            kind: "focus.set".into(),
+            kind: kind.into(),
             id: NEXT.fetch_add(1, Ordering::Relaxed).to_string(),
         };
         let Ok(cards) = self.engine.plugin_frame(focus, Some(input)).await else {

@@ -32,6 +32,18 @@ class ArchitectureTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "production edges"):
                     check_edges(manifest, self.workspace)
 
+    def test_real_edges_cannot_open_test_only_apis(self):
+        manifest = toml(ENGINE / "crates/agent-bridge/Cargo.toml")
+        manifest["dependencies"]["agent"]["features"] = ["test-support"]
+        with self.assertRaisesRegex(ValueError, "enables test-support"):
+            check_edges(manifest, self.workspace)
+        del manifest["dependencies"]["agent"]["features"]
+        for edge in ("agent/test-support", "agent?/test-support", "test-support"):
+            with self.subTest(edge=edge):
+                manifest["features"] = {"default": [edge]}
+                with self.assertRaisesRegex(ValueError, "exposes test-support"):
+                    check_edges(manifest, self.workspace)
+
     def test_indirect_system_adapter_and_cycle_are_rejected(self):
         policy = self.workspace["metadata"]["boundaries"]
         policy["model"].append("plugin")

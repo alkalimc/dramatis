@@ -46,8 +46,13 @@ const ALL: [&str; 3] = ["system", "tone", "capability"];
 
 /// Three people: `amy` and `kal` have personas, `zed` has half of one.
 fn fixture() -> TempFolio {
+    fixture_with_images("img.example")
+}
+
+fn fixture_with_images(host: &str) -> TempFolio {
     let mut b = Builder::new()
         .manifest("user_placeholder", r#""<U>""#)
+        .manifest("extensions", r#"{"catalog":{"version":1,"defaults":{"style":"plain"},"persons":{"amy":{"style":"bright"}}}}"#)
         .manifest(
             "wording",
             r#"{"user.you":"Doc","host.name":"Host","menu.app":"Dramatis",
@@ -62,12 +67,12 @@ fn fixture() -> TempFolio {
             "revision_url_pattern",
             r#""https://wiki.example/?oldid={revid}&p={page}""#,
         )
-        .manifest("avatar_url_pattern", r#""https://img.example/{page}.png""#)
+        .manifest("avatar_url_pattern", &format!(r#""https://{host}/{{page}}.png""#))
         .manifest(
             "player_avatar_url",
-            r#""https://img.example/{md5_1}/player.png""#,
+            &format!(r#""https://{host}/{{md5_1}}/player.png""#),
         )
-        .manifest("host_avatar_url", r#""https://img.example/host.png""#);
+        .manifest("host_avatar_url", &format!(r#""https://{host}/host.png""#));
     b.person("amy", Some("03-05"));
     b.person("kal", None);
     b.person("zed", None);
@@ -1188,7 +1193,7 @@ async fn the_tier_sets_how_many_visits_a_day() {
 
 #[tokio::test]
 async fn avatars_are_fetched_once_and_degrade_offline() {
-    let png = b"\x89PNG\r\n\x1a\nrest".to_vec();
+    let png = media::base64_decode(PNG_1X1).unwrap();
     let net = Arc::new(Net(Some(png.clone()), Mutex::new(0)));
     let r = rig_with(net.clone());
     let a = r.engine.avatar(id("amy")).await.unwrap().unwrap();
@@ -1205,8 +1210,78 @@ async fn avatars_are_fetched_once_and_degrade_offline() {
 }
 
 #[tokio::test]
+async fn a_truncated_host_avatar_is_retried_before_the_first_cache_hit() {
+    struct RetryNet(Mutex<u32>);
+
+    #[async_trait]
+    impl NetPort for RetryNet {
+        async fn get(&self, _: &str) -> Result<Option<Vec<u8>>, String> {
+            let mut calls = self.0.lock().unwrap();
+            *calls += 1;
+            Ok(Some(if *calls == 1 {
+                b"\x89PNG".to_vec()
+            } else {
+                media::base64_decode(PNG_1X1).unwrap()
+            }))
+        }
+        async fn reachable(&self, _: &str) -> bool {
+            true
+        }
+    }
+
+    let net = Arc::new(RetryNet(Mutex::new(0)));
+    let r = rig_with(net.clone());
+    let e = &r.engine;
+    assert_eq!(e.host_avatar().await.unwrap(), None);
+    assert_eq!(e.cached_host_avatar(), None);
+    assert_eq!(e.media.usage(media::CacheGroup::Avatars), (0, 0));
+    assert_eq!(*net.0.lock().unwrap(), 1);
+
+    let file = e.host_avatar().await.unwrap().unwrap();
+    assert_eq!(
+        std::fs::read(&file.path).unwrap(),
+        media::base64_decode(PNG_1X1).unwrap()
+    );
+    assert_eq!(e.host_avatar().await.unwrap(), Some(file));
+    assert_eq!(*net.0.lock().unwrap(), 2);
+}
+
+#[tokio::test]
+async fn changing_folio_urls_invalidates_each_cached_avatar() {
+    let net = Arc::new(Net(
+        Some(media::base64_decode(PNG_1X1).unwrap()),
+        Mutex::new(0),
+    ));
+    let first = rig_with(net.clone());
+    let old = &first.engine;
+    let person = old.avatar(id("amy")).await.unwrap().unwrap();
+    let host = old.host_avatar().await.unwrap().unwrap();
+    let player = old.user_avatar().await.unwrap().unwrap();
+
+    let mut second = rig_over(fixture_with_images("other.example"), net.clone(), "");
+    second.engine.media = old.media.clone();
+    let e = &second.engine;
+    let group = e
+        .create_group(vec![id("amy"), id("kal")], None)
+        .await
+        .unwrap();
+    assert_eq!(e.cached_person_avatar("amy"), None);
+    assert_eq!(e.cached_host_avatar(), None);
+    assert_eq!(e.group_faces(&group).unwrap().user, None);
+    assert_ne!(e.avatar(id("amy")).await.unwrap().unwrap(), person);
+    assert_ne!(e.host_avatar().await.unwrap().unwrap(), host);
+    let current = e.user_avatar().await.unwrap().unwrap();
+    assert_ne!(current, player);
+    assert_eq!(
+        e.group_faces(&group).unwrap().user,
+        Some(Face::File(current.path.into()))
+    );
+    assert_eq!(*net.1.lock().unwrap(), 6);
+}
+
+#[tokio::test]
 async fn the_cached_avatar_lookup_never_fetches() {
-    let png = b"\x89PNG\r\n\x1a\nrest".to_vec();
+    let png = media::base64_decode(PNG_1X1).unwrap();
     let net = Arc::new(Net(Some(png), Mutex::new(0)));
     let r = rig_with(net.clone());
     assert_eq!(r.engine.cached_person_avatar("amy"), None);
@@ -1231,7 +1306,7 @@ async fn the_cached_avatar_lookup_never_fetches() {
 
 #[tokio::test]
 async fn a_group_offers_its_cached_faces_and_nothing_else_does() {
-    let png = b"\x89PNG\r\n\x1a\nrest".to_vec();
+    let png = media::base64_decode(PNG_1X1).unwrap();
     let r = rig_with(Arc::new(Net(Some(png.clone()), Mutex::new(0))));
     let e = &r.engine;
     let group = e
@@ -1277,9 +1352,11 @@ async fn a_group_offers_its_cached_faces_and_nothing_else_does() {
     assert_eq!(e.group_faces(&e.host_channel().await.unwrap()), None);
 
     // A composed picture is stored once under its name.
-    assert_eq!(e.cached_notice_image("k"), None);
-    let p = e.store_notice_image("k", &png).unwrap();
-    assert_eq!(e.cached_notice_image("k"), Some(p));
+    let key = media::stem(&["notice", "group"]);
+    assert_eq!(e.cached_notice_image(&key), None);
+    let p = e.store_notice_image(&key, &png).unwrap();
+    assert_eq!(e.cached_notice_image(&key), Some(p));
+    assert!(e.store_notice_image("../other", &png).is_none());
 }
 
 #[tokio::test]
@@ -1939,35 +2016,20 @@ async fn a_found_person_is_opened_with_the_reason_they_were_found() {
     );
 }
 
-/// Base64 of `bytes` (tests only; the engine just decodes).
-fn b64(bytes: &[u8]) -> String {
-    const T: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::new();
-    for c in bytes.chunks(3) {
-        let n = (u32::from(c[0]) << 16)
-            | (u32::from(*c.get(1).unwrap_or(&0)) << 8)
-            | u32::from(*c.get(2).unwrap_or(&0));
-        for i in 0..4 {
-            if i <= c.len() {
-                out.push(T[(n >> (18 - 6 * i) & 63) as usize] as char);
-            } else {
-                out.push('=');
-            }
-        }
-    }
-    out
-}
+/// A complete 1×1 PNG for avatar uploads and the mock image server.
+const PNG_1X1: &str =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
 
-fn png_part(tag: u8) -> ImagePart {
+fn png_part() -> ImagePart {
     ImagePart {
         mime: "image/png".into(),
-        data_base64: b64(&[0x89, b'P', b'N', b'G', 13, 10, 26, 10, tag]),
+        data_base64: PNG_1X1.into(),
     }
 }
 
 #[tokio::test]
 async fn the_user_avatar_defaults_to_the_player_portrait_and_can_be_replaced() {
-    let png = b"\x89PNG\r\n\x1a\nplayer".to_vec();
+    let png = media::base64_decode(PNG_1X1).unwrap();
     let net = Arc::new(Net(Some(png.clone()), Mutex::new(0)));
     let r = rig_with(net.clone());
     let e = &r.engine;
@@ -1978,32 +2040,34 @@ async fn the_user_avatar_defaults_to_the_player_portrait_and_can_be_replaced() {
     e.user_avatar().await.unwrap();
     assert_eq!(*net.1.lock().unwrap(), 1, "cached like a person's avatar");
 
-    let own = e.set_user_avatar(Some(png_part(1))).await.unwrap().unwrap();
+    let own = e.set_user_avatar(Some(png_part())).await.unwrap().unwrap();
     // Their own lives in the save, not in a file beside it.
     assert!(own.path.starts_with("data:image/png;base64,"));
     assert_eq!(std::fs::read_dir(e.home.uploads()).unwrap().count(), 0);
     assert_eq!(e.user_avatar().await.unwrap().unwrap(), own);
     // The same picture again reads back the same.
     assert_eq!(
-        e.set_user_avatar(Some(png_part(1))).await.unwrap().unwrap(),
+        e.set_user_avatar(Some(png_part())).await.unwrap().unwrap(),
         own
     );
 
-    assert_eq!(
-        e.set_user_avatar(Some(ImagePart {
-            mime: "image/png".into(),
-            data_base64: b64(b"<html>"),
-        }))
-        .await,
-        Err(ApiError::Invalid {
-            field: "image".into()
-        })
-    );
-    assert_eq!(
-        e.user_avatar().await.unwrap().unwrap(),
-        own,
-        "refusal changes nothing"
-    );
+    for bytes in [b"<html>".as_slice(), b"\x89PNG"] {
+        assert_eq!(
+            e.set_user_avatar(Some(ImagePart {
+                mime: "image/png".into(),
+                data_base64: media::base64_encode(bytes),
+            }))
+            .await,
+            Err(ApiError::Invalid {
+                field: "image".into()
+            })
+        );
+        assert_eq!(
+            e.user_avatar().await.unwrap().unwrap(),
+            own,
+            "refusal changes nothing"
+        );
+    }
 
     assert_eq!(e.set_user_avatar(None).await.unwrap().unwrap(), default);
     // No portrait configured and none set: nothing.
@@ -2012,7 +2076,7 @@ async fn the_user_avatar_defaults_to_the_player_portrait_and_can_be_replaced() {
 
 #[tokio::test]
 async fn the_host_avatar_is_fetched_once_and_absent_without_a_url() {
-    let png = b"\x89PNG\r\n\x1a\nhost".to_vec();
+    let png = media::base64_decode(PNG_1X1).unwrap();
     let net = Arc::new(Net(Some(png.clone()), Mutex::new(0)));
     let r = rig_with(net.clone());
     let file = r.engine.host_avatar().await.unwrap().unwrap();
@@ -2157,7 +2221,7 @@ async fn channels_carry_a_name_an_avatar_and_an_archive_flag() {
         .unwrap();
     assert_eq!(told(&r).len(), 1, "an unchanged name tells nobody");
     let file = e
-        .set_channel_avatar(g.clone(), Some(png_part(2)))
+        .set_channel_avatar(g.clone(), Some(png_part()))
         .await
         .unwrap()
         .unwrap();
@@ -2200,19 +2264,22 @@ async fn channels_carry_a_name_an_avatar_and_an_archive_flag() {
             field: "channel".into()
         })
     );
-    assert_eq!(
-        e.set_channel_avatar(
-            g,
-            Some(ImagePart {
-                mime: "image/png".into(),
-                data_base64: "!!".into(),
+    for data_base64 in ["!!".into(), media::base64_encode(b"\x89PNG")] {
+        assert_eq!(
+            e.set_channel_avatar(
+                g.clone(),
+                Some(ImagePart {
+                    mime: "image/png".into(),
+                    data_base64
+                })
+            )
+            .await,
+            Err(ApiError::Invalid {
+                field: "image".into()
             })
-        )
-        .await,
-        Err(ApiError::Invalid {
-            field: "image".into()
-        })
-    );
+        );
+        assert!(row(e).avatar.is_none());
+    }
 }
 
 #[tokio::test]
@@ -2625,11 +2692,11 @@ async fn a_group_picture_is_a_file_and_the_users_own_stays_in_the_save() {
         .await
         .unwrap();
     let group = e
-        .set_channel_avatar(g.clone(), Some(png_part(7)))
+        .set_channel_avatar(g.clone(), Some(png_part()))
         .await
         .unwrap()
         .unwrap();
-    let own = e.set_user_avatar(Some(png_part(7))).await.unwrap().unwrap();
+    let own = e.set_user_avatar(Some(png_part())).await.unwrap().unwrap();
     assert_ne!(group, own);
     assert_eq!(std::fs::read_dir(e.home.uploads()).unwrap().count(), 1);
 
@@ -2780,7 +2847,7 @@ async fn encryption_turns_on_changes_and_off_and_a_locked_start_waits_for_the_pa
     let r = rig();
     let e = &r.engine;
     name_user(e, "Ada").await;
-    e.set_user_avatar(Some(png_part(3))).await.unwrap();
+    e.set_user_avatar(Some(png_part())).await.unwrap();
     let file = e.home.save_path("default");
     assert!(!e.saves().await.unwrap()[0].encrypted);
 
@@ -3466,9 +3533,18 @@ async fn storage_usage_counts_each_kind_and_clearing_touches_only_caches() {
     let home = e.home.clone();
     std::fs::write(home.uploads().join("group.png"), [0u8; 4096]).unwrap();
     std::fs::write(home.root().join("pack.folio"), [0u8; 9216]).unwrap();
-    e.media.put("avatar", "a", "png", &[0; 1024]).unwrap();
-    e.media.put("avatar", "b", "png", &[0; 1024]).unwrap();
-    e.media.put("tts", "c", "mp3", &[0; 3000]).unwrap();
+    e.media
+        .put(
+            &media::CacheKey::avatar("https://img.example/a"),
+            "png",
+            &[0; 1024],
+        )
+        .unwrap();
+    let notice = e
+        .store_notice_image(&media::stem(&["notice"]), &[0; 1024])
+        .unwrap();
+    let speech = media::CacheKey::speech(&profile("reader"), "voice", None, "hi");
+    e.media.put(&speech, "mp3", &[0; 3000]).unwrap();
     {
         let w = e.w();
         world::picture::put(&w, "image/png", &[1, 2, 3]).unwrap();
@@ -3519,6 +3595,10 @@ async fn storage_usage_counts_each_kind_and_clearing_touches_only_caches() {
     assert_eq!(
         of(&after, StorageKind::Avatars).kb + of(&after, StorageKind::Audio).kb,
         0
+    );
+    assert!(
+        !notice.exists(),
+        "composite avatars go with their source portraits"
     );
     assert_eq!(of(&after, StorageKind::Uploads).kb, 4);
     assert_eq!(of(&after, StorageKind::Corpus).kb, 9);
@@ -4310,13 +4390,44 @@ impl api::port::LlmPort for Probing {
     }
     async fn speech(
         &self,
-        _: &Profile,
-        _: &str,
+        profile: &Profile,
+        model: &str,
         _: Option<&str>,
         _: &str,
     ) -> ApiResult<api::port::Speech> {
-        Err(ApiError::NotImplemented)
+        self.0
+            .lock()
+            .unwrap()
+            .push((profile.base_url.clone(), model.to_owned()));
+        Ok(api::port::Speech {
+            bytes: profile.base_url.as_bytes().to_vec(),
+            ext: "mp3".into(),
+        })
     }
+}
+
+#[tokio::test]
+async fn changing_the_speech_endpoint_invalidates_cached_audio() {
+    let llm = Arc::new(Probing(Mutex::default()));
+    let mut r = rig();
+    r.engine.ports.llm = llm.clone();
+    let e = &r.engine;
+    let mut p = profile("reader");
+    e.add_profile(p.clone()).await.unwrap();
+    for kind in [RoleKind::Chat, RoleKind::Tts] {
+        e.set_role(kind, Some(chat_role("reader"))).await.unwrap();
+    }
+    let ch = e.open_direct(id("amy")).await.unwrap();
+    terminal_says(e, &ch, "hello");
+    let mid = e.history_impl(&ch, None, 1).unwrap().pop().unwrap().id;
+    let old = e.tts_play(mid.clone()).await.unwrap();
+    assert_eq!(e.tts_play(mid.clone()).await.unwrap(), old);
+    p.base_url = "http://127.0.0.1:1/other".into();
+    e.update_profile(p.name.clone(), p.clone()).await.unwrap();
+    let new = e.tts_play(mid).await.unwrap();
+    assert_ne!(new, old);
+    assert_eq!(std::fs::read_to_string(new.path).unwrap(), p.base_url);
+    assert_eq!(llm.0.lock().unwrap().len(), 2);
 }
 
 #[tokio::test]
@@ -4822,6 +4933,7 @@ async fn plugin_permissions_expire_and_storage_has_explicit_boundaries() {
             guests: vec![],
             grants: [
                 "query:plugin_state.get",
+                "query:corpus.catalog",
                 "action:plugin_state.set",
                 "query:messages.recent",
                 "view:chat.overlay",
@@ -4852,6 +4964,28 @@ async fn plugin_permissions_expire_and_storage_has_explicit_boundaries() {
     .await
     .unwrap();
     assert!(e.permits(&call));
+    let catalog =
+        |call: &Invocation, args: serde_json::Value| e.exchange(call, "corpus.catalog", &args);
+    let defaults = json!({"namespace":"catalog"});
+    assert_eq!(catalog(&call, defaults.clone()), Err("permission"));
+    call.principal.grants.push("extension:catalog".into());
+    assert_eq!(
+        catalog(&call, json!({"namespace":"catalog","person":false})),
+        Err("invalid")
+    );
+    assert_eq!(
+        catalog(&call, json!({"namespace":"other"})),
+        Err("permission")
+    );
+    assert_eq!(
+        catalog(&call, defaults).unwrap(),
+        json!({"version":1,"defaults":{"style":"plain"},"person":null})
+    );
+    assert_eq!(
+        catalog(&call, json!({"namespace":"catalog","person":"amy"})).unwrap()["person"],
+        json!({"style":"bright"})
+    );
+    call.principal.grants.pop();
     let get = |c: &Invocation, key: &str| e.exchange(c, "plugin_state.get", &json!({"scope":key}));
     let set = |c: &Invocation, key: &str| {
         e.exchange(

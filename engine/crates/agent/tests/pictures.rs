@@ -286,3 +286,54 @@ fn rejected_images_leave_away_mode_and_history_untouched() {
         assert_eq!(world::picture::usage(w).unwrap(), (0, 0));
     });
 }
+
+#[tokio::test]
+async fn a_tighter_limit_applies_to_old_images_without_editing_the_save() {
+    let e = env_with(endpoints_with(""), |_| {});
+    let ch = e.agent.open_direct(&p("ann")).unwrap();
+    e.fake
+        .push([say("First."), say("Again."), say("Second look.")]);
+    e.agent.send(ch, "", Some(tiny())).await.unwrap();
+    let picture = e.agent.history(ch, None, 5).unwrap()[0].attachment.clone();
+    e.agent
+        .set_endpoints(endpoints_with("max_image_bytes = 1"))
+        .unwrap();
+    e.agent.send(ch, "another look", None).await.unwrap();
+    let first = e.agent.with_world(|w| {
+        world::log::clear(w).unwrap();
+        world::message::last(w, ch).unwrap().unwrap().id
+    });
+    e.agent.regenerate(ch, first).await.unwrap();
+    assert_eq!(
+        e.agent.history(ch, None, 10).unwrap()[0].attachment,
+        picture
+    );
+    let bodies = e.fake.bodies();
+    assert_eq!(bodies.len(), 3);
+    assert!(String::from_utf8_lossy(&bodies[0]).contains(&tiny().data_base64));
+    for body in &bodies[1..] {
+        let text = String::from_utf8_lossy(body);
+        assert!(!text.contains("image_url") && !text.contains(&tiny().data_base64));
+    }
+    assert!(String::from_utf8_lossy(&bodies[1]).contains("it could not be seen"));
+}
+
+#[tokio::test]
+async fn changing_roles_between_post_and_reply_rechecks_the_selected_model() {
+    let e = env_with(endpoints_with(""), |_| {});
+    let ch = e.agent.open_direct(&p("ann")).unwrap();
+    let posted = e.agent.post(ch, "look", Some(tiny())).unwrap();
+    let mut config = endpoints_with("");
+    let mut other = config.profiles[0].models[0].clone();
+    other.id = "model-b".into();
+    other.max_image_bytes = Some(1);
+    config.profiles[0].models.push(other);
+    config.roles.as_mut().unwrap().chat.model = "model-b".into();
+    e.agent.set_endpoints(config).unwrap();
+    e.fake.push([say("Tell me more.")]);
+    e.agent.respond(posted).await.unwrap();
+    let sent = e.fake.json()[0].clone();
+    assert_eq!(sent["model"], "model-b");
+    assert!(!sent.to_string().contains("image_url"));
+    assert!(sent.to_string().contains("it could not be seen"));
+}

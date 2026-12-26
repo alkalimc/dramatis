@@ -262,8 +262,13 @@ impl Engine {
         &self.home
     }
 
-    pub fn params(&self) -> &Params {
-        &self.params
+    /// Quiet hours restored when notifications are limited again.
+    pub fn default_quiet_hours(&self) -> QuietHours {
+        let hours = &self.params.world.seed.quiet_hours;
+        QuietHours {
+            from: hours.from.clone(),
+            to: hours.to.clone(),
+        }
     }
 
     pub fn corpus_handle(&self) -> Option<Arc<Corpus>> {

@@ -644,13 +644,19 @@ pub fn delete_group(conn: &Connection, channel: ChannelId, now: i64) -> Result<(
     })
 }
 
-/// Everything up to `up_to` has been seen. Never moves backwards.
+/// Advance only to a message still in this channel. Check in the same write
+/// so a concurrent deletion cannot leave a cursor pointing past the history.
 pub fn mark_read(conn: &Connection, channel: ChannelId, up_to: MessageId) -> Result<()> {
-    get(conn, channel)?;
-    conn.execute(
-        "UPDATE channel SET read_up_to = max(coalesce(read_up_to, ?2), ?2) WHERE id = ?1",
+    let updated = conn.execute(
+        "UPDATE channel SET read_up_to = max(coalesce(read_up_to, ?2), ?2)
+         WHERE id = ?1 AND deleted_at IS NULL
+           AND EXISTS (SELECT 1 FROM message WHERE channel = ?1 AND id = ?2)",
         (channel, up_to),
     )?;
+    if updated == 0 {
+        get(conn, channel)?;
+        return Err(not_found("message", up_to));
+    }
     Ok(())
 }
 
@@ -1212,9 +1218,32 @@ mod tests {
     fn read_marker_only_advances() {
         let w = world();
         let c = direct(&w, &p("a")).unwrap();
-        mark_read(&w, c, MessageId(5)).unwrap();
-        mark_read(&w, c, MessageId(3)).unwrap();
-        assert_eq!(get(&w, c).unwrap().read_up_to, Some(MessageId(5)));
+        let add = |channel| {
+            crate::message::append(&w, channel, &Actor::User, "note", None, None, 1).unwrap()
+        };
+        let first = add(c);
+        let last = add(c);
+        mark_read(&w, c, last).unwrap();
+        mark_read(&w, c, first).unwrap();
+        assert_eq!(get(&w, c).unwrap().read_up_to, Some(last));
+
+        let other = add(direct(&w, &p("b")).unwrap());
+        assert!(matches!(
+            mark_read(&w, c, other),
+            Err(Error::NotFound { .. })
+        ));
+        let removed = add(c);
+        crate::message::remove(&w, removed).unwrap();
+        assert!(matches!(
+            mark_read(&w, c, removed),
+            Err(Error::NotFound { .. })
+        ));
+        let next =
+            crate::message::append(&w, c, &Actor::Person(p("a")), "new", None, None, 2).unwrap();
+        assert_eq!(next, removed);
+        let cursor = get(&w, c).unwrap().read_up_to;
+        assert_eq!(cursor, Some(last));
+        assert_eq!(crate::message::unread_count(&w, c, cursor).unwrap(), 1);
     }
 
     #[test]

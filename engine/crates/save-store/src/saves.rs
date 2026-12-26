@@ -82,6 +82,31 @@ fn names(home: &Home) -> Vec<String> {
         .collect()
 }
 
+/// Count only a save's own database and exact SQLite sidecars. A backup
+/// such as a.sqlite.bak or an orphaned journal does not name a playable save.
+fn save_bytes(path: &Path) -> u64 {
+    SAVE_FILES
+        .into_iter()
+        .filter_map(|suffix| sidecar(path, suffix).symlink_metadata().ok())
+        .filter(std::fs::Metadata::is_file)
+        .map(|file| file.len())
+        .sum()
+}
+
+/// Per-save disk usage in bytes, largest first. Resolve names with the
+/// picker rules so a name containing ".sqlite" is kept in full.
+pub fn sizes(home: &Home) -> Vec<(String, u64)> {
+    let mut sizes: Vec<_> = names(home)
+        .into_iter()
+        .map(|name| {
+            let bytes = save_bytes(&home.save_path(&name));
+            (name, bytes)
+        })
+        .collect();
+    sizes.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    sizes
+}
+
 fn ms(t: SystemTime) -> Option<i64> {
     t.duration_since(SystemTime::UNIX_EPOCH)
         .ok()
@@ -159,7 +184,7 @@ pub fn list(
                 .flatten()
                 .max()
                 .and_then(ms);
-            let size = std::fs::metadata(&path).map_or(0, |m| m.len());
+            let size = save_bytes(&path);
             let encrypted = world::cipher::is_encrypted(&path);
             let key = password(&name).filter(|_| encrypted);
             let (stamp, state) = inspect(&path, key.as_deref());
@@ -236,7 +261,7 @@ fn read_save(home: &Home, name: &str) -> ApiResult<(PathBuf, SaveLock)> {
 }
 
 fn remove_journals(path: &Path) -> ApiResult<()> {
-    for suffix in ["-wal", "-shm", "-journal"] {
+    for suffix in SAVE_FILES.into_iter().filter(|s| !s.is_empty()) {
         match std::fs::remove_file(sidecar(path, suffix)) {
             Ok(()) => (),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
@@ -580,6 +605,38 @@ mod tests {
 
     fn done(home: &Home) {
         std::fs::remove_dir_all(home.root()).unwrap();
+    }
+
+    #[test]
+    fn sizes_uses_the_final_extension_and_only_exact_sqlite_sidecars() {
+        let h = home("sizes");
+        let a = h.save_path("a");
+        for (suffix, bytes) in [
+            ("", 1),
+            ("-wal", 2),
+            ("-shm", 3),
+            ("-journal", 4),
+            (".bak", 99),
+            ("-wal.bak", 99),
+            (".part", 99),
+        ] {
+            std::fs::write(sidecar(&a, suffix), vec![0; bytes]).unwrap();
+        }
+        std::fs::write(h.save_path("a.sqlite"), [0; 11]).unwrap();
+        std::fs::write(h.save_path("a.sqlite.copy"), [0; 11]).unwrap();
+        std::fs::write(sidecar(&h.save_path("orphan"), "-wal"), [0; 99]).unwrap();
+        std::fs::create_dir(h.save_path("directory")).unwrap();
+        let mut usage = sizes(&h);
+        usage.retain(|(name, _)| name != "default");
+        assert_eq!(
+            usage,
+            [
+                ("a.sqlite".into(), 11),
+                ("a.sqlite.copy".into(), 11),
+                ("a".into(), 10)
+            ]
+        );
+        done(&h);
     }
 
     fn marker(home: &Home, name: &str, value: &str) {

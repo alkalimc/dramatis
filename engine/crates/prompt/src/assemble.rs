@@ -648,7 +648,7 @@ pub fn entry(parts: &[&str]) -> String {
 }
 
 /// The marker a group reply's closing hand-off line starts with (`harness.next_mark`).
-pub fn hand_off_mark(wording: &Wording) -> &str {
+fn hand_off_mark(wording: &Wording) -> &str {
     wording.get("harness.next_mark").trim()
 }
 
@@ -786,12 +786,6 @@ pub fn split_names(list: &str) -> Vec<String> {
         .filter(|n| !n.is_empty())
         .map(str::to_owned)
         .collect()
-}
-
-/// A reply without its closing hand-off line, and the names that line listed.
-pub fn split_hand_off(text: &str, mark: &str) -> (String, Vec<String>) {
-    let (kept, rest) = split_line(text, mark, &[]);
-    (kept, rest.map(|r| split_names(&r)).unwrap_or_default())
 }
 
 /// A reply split into its speech and its closing lines.
@@ -1175,6 +1169,17 @@ pub fn resolve_id<'a>(id: &str, known: impl IntoIterator<Item = &'a String>) -> 
 
 #[cfg(test)]
 mod tests {
+    fn split_hand_off(text: &str, hand_off: &str) -> (String, Vec<String>) {
+        let closing = split_closing(
+            text,
+            Marks {
+                hand_off,
+                ..Marks::default()
+            },
+        );
+        (closing.text, closing.hand_off)
+    }
+
     #[test]
     fn a_closing_hand_off_line_is_split_off() {
         let m = "\u{2192}";

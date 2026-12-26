@@ -383,7 +383,8 @@ pub(crate) fn unread_by_person(
 
 /// How many messages from someone other than the user lie after `after` (all when
 /// `None`): what the channel's unread badge counts.
-pub fn unread_count(
+#[cfg(test)]
+pub(crate) fn unread_count(
     conn: &Connection,
     channel: ChannelId,
     after: Option<MessageId>,

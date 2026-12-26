@@ -41,6 +41,11 @@ def require(condition, message):
 def check_edges(manifest, workspace):
     name = manifest["package"]["name"]
     allowed = workspace["metadata"]["boundaries"][name]
+    for feature, members in manifest.get("features", {}).items():
+        require(
+            all(member.rsplit("/", 1)[-1] != "test-support" for member in members),
+            f"{name}/{feature} exposes test-support",
+        )
     edges = set()
     tests = set()
     for table in [manifest, *manifest.get("target", {}).values()]:
@@ -54,7 +59,14 @@ def check_edges(manifest, workspace):
                     and dep in workspace["dependencies"],
                     f"{name} -> {dep} must inherit its workspace dependency",
                 )
-                (tests if group == "dev-dependencies" else edges).add(dep)
+                if group == "dev-dependencies":
+                    tests.add(dep)
+                else:
+                    require(
+                        "test-support" not in spec.get("features", []),
+                        f"{name} -> {dep} enables test-support",
+                    )
+                    edges.add(dep)
     require(
         edges == set(allowed),
         f"{name} production edges changed: {sorted(edges ^ set(allowed))}",
