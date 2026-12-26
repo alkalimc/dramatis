@@ -2289,3 +2289,5 @@ async fn a_corpus_of_only_the_required_parts_chats_with_the_host_and_lists_nobod
     let said = r.run("hello").await;
     assert!(said.contains("Welcome."), "{said}");
 }
+
+mod screen;

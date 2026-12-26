@@ -540,6 +540,11 @@ struct Bound {
     marker: Marker,
 }
 
+enum Audience {
+    All,
+    Panel(Option<ChannelId>),
+}
+
 /// Prints replies as they stream. Built before the engine (which takes it as its sink),
 /// bound to the names and the scene marker afterwards.
 pub struct Show {
@@ -556,6 +561,9 @@ pub struct Show {
     /// The favorites channel: what is saved there is not news, so it is not printed as
     /// it arrives.
     favorites: Mutex<Option<ChannelId>>,
+    /// In full screen, other conversations accrue unread badges. The line
+    /// editor still prints arrivals from every conversation.
+    audience: Mutex<Audience>,
 }
 
 /// The calendar date in a timestamp's own offset (`2026-10-10T08:00:00+08:00`).
@@ -586,6 +594,7 @@ impl Show {
         Self {
             away: AtomicBool::new(false),
             favorites: Mutex::new(None),
+            audience: Mutex::new(Audience::All),
             term,
             bound: OnceLock::new(),
             state: Mutex::new(State::default()),
@@ -629,7 +638,18 @@ impl Show {
         format!("{}\n", self.term.style.dim(&line))
     }
 
-    fn saw(&self, m: &Message) {
+    pub fn follow(&self, channel: Option<ChannelId>) {
+        *self.audience.lock().unwrap_or_else(|e| e.into_inner()) = Audience::Panel(channel);
+    }
+
+    pub fn in_panel(&self) -> bool {
+        matches!(
+            *self.audience.lock().unwrap_or_else(|e| e.into_inner()),
+            Audience::Panel(_)
+        )
+    }
+
+    pub fn saw(&self, m: &Message) {
         if m.author == Author::User {
             return;
         }
@@ -728,6 +748,42 @@ impl Show {
         ))
     }
 
+    /// Context for a bubble, without changing the read cursor or date state.
+    pub fn context(&self, m: &Message) -> Vec<String> {
+        let Some(b) = self.bound.get() else {
+            return Vec::new();
+        };
+        let mut lines = Vec::new();
+        if let Some(from) = &m.forwarded_from {
+            lines.push(
+                b.names
+                    .say("cli.forwarded", &[("name", &b.names.author(from))]),
+            );
+        }
+        lines.extend(self.quote_line(&b.names, &b.marker, m));
+        lines.extend(
+            m.actions
+                .iter()
+                .map(|a| format!("· {}", b.names.action_line(a))),
+        );
+        if m.attachment.is_some() || m.picture_lost {
+            lines.push(b.names.text(if m.picture_lost {
+                "cli.picture.lost"
+            } else {
+                "cli.picture"
+            }));
+        }
+        lines
+    }
+
+    pub fn marker(&self) -> &Marker {
+        &self
+            .bound
+            .get()
+            .expect("bound before opening a session")
+            .marker
+    }
+
     /// A stored message in full: name, text, tool lines, sources.
     pub fn whole(&self, m: &Message) -> String {
         self.whole_dated(m, false, None)
@@ -793,6 +849,20 @@ impl Show {
 impl Sink for Show {
     fn emit(&self, event: Event) {
         let Some(b) = self.bound.get() else { return };
+        let channel = match &event {
+            Event::TurnActivity(a) => Some(&a.channel),
+            Event::MessageAdded(a) => Some(&a.message.channel),
+            Event::MessageDelta(d) => Some(&d.channel),
+            Event::ToolCalled(t) => Some(&t.channel),
+            _ => None,
+        };
+        if channel.is_some()
+            && let Audience::Panel(visible) =
+                &*self.audience.lock().unwrap_or_else(|e| e.into_inner())
+            && visible.as_ref() != channel
+        {
+            return;
+        }
         let names = &b.names;
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if let Event::TurnActivity(a) = &event {

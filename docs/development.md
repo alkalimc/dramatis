@@ -40,6 +40,10 @@ The Rust workspace lives under `engine/`. Product libraries are in `crates/`, th
 
 For example, the desktop and terminal clients both call `send_message`. The engine forwards the request through `AgentPort`. The bridge posts the message and schedules the reply. The agent builds the model request using `prompt`, executes tools and records the result. Both the engine and agent emit events through the same tracked `Sink`, so a later database refresh can skip messages already delivered to this client.
 
+Each client opens its own runtime in its own process. Both use the same Rust implementation and save format. The desktop adapts the API and events through Tauri in `engine/bins/dramatis/src/lib.rs`. The terminal calls the API directly in `engine/bins/dramatis-cli/src/chat/session.rs`. Its full-screen, line editor and scripted modes share the session, including confirmations, interruption and usage reporting. The terminal reads its session meter through the agent bridge.
+
+The full-screen adapter in `chat/session/panel.rs` builds a view of the current channel and translates selections into session operations. `chat/tui/` owns terminal I/O, drafts, keyboard and mouse input, layout and colors. `chat/show.rs` routes streamed events to the visible conversation so arrivals elsewhere keep their unread badges. Keep domain rules in the shared engine. Run `cargo test --locked -p dramatis-cli` from `engine/` to exercise the scripted engine and in-memory terminal.
+
 ### Forge and UI
 
 - The Python wrapper in `forge/` exposes `dramatis_forge`. The product owns the entry points, model clients, persona generator and wording keys under `forge/src/dramatis_forge/`. Use `host.py` for distribution settings and `product_commands.py` to register product-specific commands. Shared parsing, build, schema and reporting code lives in `forge/compiler/spkc_compiler/`. Editable installs search the pinned source tree. Wheels package these modules under `dramatis_forge`. Packs import the product namespace in both cases.

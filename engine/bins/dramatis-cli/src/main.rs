@@ -47,7 +47,7 @@ struct Cli {
 
 #[derive(clap::Subcommand)]
 enum Command {
-    /// Talk to the corpus's persons in a line-based REPL (needs an endpoints file and a key).
+    /// Open the terminal messenger or browse the corpus offline.
     Chat(chat::Args),
     /// Run the world crate's memory-visibility leak checks on a synthetic world and count
     /// the failing ones. Exits non-zero when any fails.

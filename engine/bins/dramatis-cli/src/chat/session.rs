@@ -2,6 +2,8 @@
 //! shows or does is a seam command the app issues too; the one exception is `/stats`,
 //! which reads the meter through the bridge.
 
+pub(super) mod panel;
+
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Instant;
@@ -71,6 +73,7 @@ pub struct Session {
     completions: Completions,
     interrupt: Arc<Interrupt>,
     current: Option<Current>,
+    save_epoch: u64,
     /// The host's latest choices, numbered from 1 for `/go`.
     offers: Vec<Offer>,
     calls: Vec<Timed>,
@@ -207,6 +210,7 @@ impl Session {
             completions,
             interrupt,
             current: None,
+            save_epoch: 0,
             offers: Vec::new(),
             calls: Vec::new(),
             metered,
@@ -490,7 +494,11 @@ impl Session {
         self.term
             .note(&self.names.say("cli.unread.header", &[("n", &unread)]));
         for m in &messages[from..] {
-            self.term.print(&self.show.whole(m));
+            if self.show.in_panel() {
+                self.show.saw(m);
+            } else {
+                self.term.print(&self.show.whole(m));
+            }
         }
     }
 
@@ -1016,6 +1024,10 @@ impl Session {
                 "cli.chat.no_such"
             }));
         };
+        self.open_chat(c).await;
+    }
+
+    async fn open_chat(&mut self, c: ChannelSummary) {
         match (c.kind, c.participants.first()) {
             (ChannelKind::Host, _) => self.host().await,
             (ChannelKind::Favorites, _) => self.fav().await,
@@ -1058,6 +1070,10 @@ impl Session {
             Ok(p) => p,
             Err(e) => return self.term.line(&e),
         };
+        self.person_page(person).await;
+    }
+
+    async fn person_page(&self, person: PersonId) {
         let page = match self.engine.person_page(person).await {
             Ok(p) => p,
             Err(e) => return self.fail(&e),
@@ -1758,6 +1774,10 @@ impl Session {
                 Err(e) => return self.term.line(&e),
             }
         };
+        self.forward_to(id, target, name).await;
+    }
+
+    async fn forward_to(&mut self, id: MessageId, target: ForwardTo, name: String) {
         if !matches!(target, ForwardTo::Favorites) && self.library {
             return self.needs_model();
         }
@@ -2660,7 +2680,11 @@ impl Session {
 
     /// A save is open now: nothing of the last one carries over.
     async fn opened(&mut self, name: &str) {
+        self.save_epoch += 1;
         self.current = None;
+        self.chats.clear();
+        self.numbered.clear();
+        self.found.clear();
         self.offers.clear();
         self.listed.clear();
         self.calls.clear();
@@ -2726,7 +2750,11 @@ impl Session {
         if let Err(e) = self.engine.log_out().await {
             return self.term.line(&self.why(&e));
         }
+        self.save_epoch += 1;
         self.current = None;
+        self.chats.clear();
+        self.numbered.clear();
+        self.found.clear();
         self.offers.clear();
         self.listed.clear();
         self.calls.clear();

@@ -27,8 +27,11 @@ media.workspace = true
 world.workspace = true
 # Reads a password without echoing it.
 rpassword.workspace = true
+ratatui.workspace = true
+unicode-segmentation.workspace = true
+unicode-width.workspace = true
 rustyline = { workspace = true, features = ["custom-bindings"] }
-tokio = { workspace = true, features = ["rt-multi-thread", "macros", "signal", "sync"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "signal", "sync", "time"] }
 
 [dev-dependencies]
 agent.workspace = true

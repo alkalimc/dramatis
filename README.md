@@ -124,7 +124,20 @@ Pass a person's ID, name or alias after `chat` to open their channel. `--library
 | `/save` · `/password` | Manage saves (`new`, `switch`, `copy`, `rename`, `delete`, `export`, `import`) or toggle SQLCipher encryption |
 | `/tier` · `/away [on\|off]` | Adjust hourly usage intensity or pause proactive arrivals |
 
-Run `/help` for the full list. **Enter** inserts a newline or runs a slash command. **Alt-Enter** sends a message. Windows Terminal also supports **Ctrl-Enter**. **Tab** completes commands, options, names and saves. **Ctrl-C** cancels a pending turn. **Ctrl-D** or `/quit` exits.
+When both input and output are terminals, `chat` opens a full-screen messenger. At 80 columns and above the conversation list stays visible. On smaller screens open it with **Ctrl+B**. Click a row or use the arrow keys and **Enter**. The mouse wheel and **PgUp / PgDn** scroll. **Esc** returns from a passage to the results or closes a panel.
+
+| Shortcut | Full-screen action |
+| --- | --- |
+| **Ctrl+B** / **F2** · **Ctrl+P** / **F3** | Filter chats or people. **Alt+Enter** on a person opens their profile. |
+| **Ctrl+F** | Search the corpus. **Tab** switches between passages and saved conversations. **Enter** searches, then opens the selected hit. |
+| **Ctrl+K** · **F1** | Filter quick actions or read the shortcuts and slash commands. |
+| **Ctrl+R** | Select a recent message. **Enter** starts a quoted reply. **Ctrl+S** in this list saves the selected message to Favorites. |
+| **Enter** · **Ctrl+S** | In a chat or Favorites, **Enter** inserts a newline or runs a slash command. **Ctrl+S** or **Alt+Enter** sends. In library mode, type a query and press **Enter** to search locally. |
+| **Tab** · **↑ / ↓** | Complete commands, options, names and saves. Choose a suggestion with the arrows and **Enter**. Outside completion, the arrows recall previous inputs. |
+| **Ctrl+T** | Switch light and dark themes for this session. Set `NO_COLOR=1` to use terminal colors. |
+| **Ctrl+C** · **Ctrl+D** | Cancel a pending turn or clear the draft. **Ctrl+D** or `/quit` exits. |
+
+The timeline shows the last 60 messages. Use `/history [n]` to request more. Drafts and input history stay in memory per conversation and are cleared when changing saves. The familiar scrolling editor is available with `chat --line` and uses **Alt+Enter** to send. Piped input and `--plain` read one line per command or message.
 
 ### Corpus inspection & evaluation (`dramatis-cli`)
 

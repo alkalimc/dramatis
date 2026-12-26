@@ -1,12 +1,7 @@
 //! `chat`: talk to the corpus's persons from a terminal.
 //!
-//! A line-based REPL over the same engine, ports and world file the app uses, through the
-//! same seam commands and events: slash commands, anything else is a message to the
-//! current channel, replies stream as they are generated. On a terminal the input is edited
-//! by rustyline, which measures wide (CJK) characters correctly: Enter starts a new line
-//! and Alt-Enter sends (a slash command runs on Enter), and Tab completes command names,
-//! persons and save names. Piped input, and
-//! `--plain`, is read as plain lines, one message each.
+//! Full screen on a TTY, rustyline with --line, and plain lines for scripts.
+//! All three drive the same session and event sink.
 
 mod command;
 mod complete;
@@ -20,6 +15,7 @@ mod show;
 #[cfg(test)]
 mod tests;
 mod text;
+mod tui;
 
 use std::io::{BufRead, IsTerminal};
 use std::path::{Path, PathBuf};
@@ -53,6 +49,9 @@ pub struct Args {
     /// Read plain lines even on a terminal: no line editing, no prompt.
     #[arg(long)]
     plain: bool,
+    /// Use the scrolling line editor instead of the full-screen interface.
+    #[arg(long, conflicts_with = "plain")]
+    line: bool,
     /// Start in library mode: the corpus without a language model (also the default when no
     /// endpoint or key is set up).
     #[arg(long)]
@@ -123,8 +122,18 @@ pub fn run(folio: Option<PathBuf>, args: Args) -> Result<()> {
         )
     })?;
 
-    let term = Arc::new(Term::new(Box::new(std::io::stdout()), Style::detect()));
-    let show = Arc::new(Show::new(term.clone()));
+    let screen = (interactive
+        && !args.line
+        && std::io::stdout().is_terminal()
+        && std::env::var_os("TERM").as_deref() != Some("dumb".as_ref()))
+    .then(tui::Output::default);
+    let (term, show) = match &screen {
+        Some(output) => output.terms(),
+        None => {
+            let term = Arc::new(Term::new(Box::new(std::io::stdout()), Style::detect()));
+            (term.clone(), Arc::new(Show::new(term)))
+        }
+    };
     let tokio = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
@@ -188,7 +197,7 @@ pub fn run(folio: Option<PathBuf>, args: Args) -> Result<()> {
         if interactive && !args.fresh {
             setup::update_check(&engine, &names, &mut setup::Terminal).await;
             let gap = setup::gap(&engine).await;
-            if setup::endpoints(&engine, &names, gap, &mut setup::Terminal).await {
+            if !args.library && setup::endpoints(&engine, &names, gap, &mut setup::Terminal).await {
                 println!(
                     "{}",
                     header(&engine, &names, &folio, &home, args.fresh).await
@@ -216,6 +225,14 @@ pub fn run(folio: Option<PathBuf>, args: Args) -> Result<()> {
         }
         if let Some(name) = args.user.as_deref() {
             session.set_user(name).await;
+        }
+        if let Some(output) = screen {
+            let corpus = folio
+                .file_stem()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned();
+            return tui::run(session, output, corpus, args.person, interrupt).await;
         }
         if let Some(person) = args.person {
             session.handle(Command::Talk(person)).await;

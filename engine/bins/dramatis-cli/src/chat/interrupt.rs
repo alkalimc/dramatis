@@ -69,6 +69,7 @@ impl Interrupt {
             if let Some(dir) = home {
                 let _ = std::fs::remove_dir_all(dir);
             }
+            super::tui::restore();
             println!();
             std::process::exit(130);
         }
