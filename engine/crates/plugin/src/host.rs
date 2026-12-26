@@ -8,7 +8,7 @@
 //! Callers on an async executor reach these through a worker thread (the agent's
 //! `plugins` module); nothing here waits on a lock for longer than one call.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::thread;
@@ -57,14 +57,34 @@ struct Found {
     /// Suppress events queued before the plugin was enabled or changed scope.
     since: Option<Instant>,
     folder: String,
-    manifest: Result<Arc<Manifest>, String>,
+    manifest: Result<Manifest, String>,
+    active: Option<Arc<Manifest>>,
+}
+
+type Grants = BTreeMap<String, BTreeSet<String>>;
+
+#[derive(Default, serde::Deserialize, serde::Serialize)]
+struct Preferences {
+    #[serde(default)]
+    grants: Grants,
+    /// Persist through disable/enable cycles, even across different clients.
+    #[serde(default)]
+    revision: BTreeMap<String, u64>,
+}
+
+impl Preferences {
+    fn active(&self, m: &Manifest) -> Option<Manifest> {
+        let mut active = m.restricted(self.grants.get(&m.name)?);
+        active.approval_revision = self.revision.get(&m.name).copied().unwrap_or_default();
+        Some(active)
+    }
 }
 
 #[derive(Default)]
 struct Snapshot {
     at: Option<Instant>,
     found: Vec<Found>,
-    enabled: BTreeSet<String>,
+    enabled: Grants,
 }
 
 struct Inner {
@@ -125,7 +145,7 @@ impl Host {
         snap.found
             .iter()
             .map(|f| {
-                let enabled = snap.enabled.contains(&f.folder);
+                let enabled = snap.enabled.contains_key(&f.folder);
                 let status = lock(&self.inner.slot(&f.folder).health).last.clone();
                 match &f.manifest {
                     Ok(m) => Listing {
@@ -135,6 +155,8 @@ impl Host {
                         hooks: m.hooks.iter().map(|h| h.name().to_owned()).collect(),
                         tools: m.tools.iter().map(|t| m.full_name(t)).collect(),
                         enabled,
+                        requested: m.requested(),
+                        granted: f.active.as_ref().map(|m| m.requested()).unwrap_or_default(),
                         inactive: m.inactive(&self.inner.version, pack),
                         problem: None,
                         status: enabled.then_some(status).flatten(),
@@ -147,6 +169,8 @@ impl Host {
                         tools: Vec::new(),
                         enabled,
                         inactive: None,
+                        requested: Vec::new(),
+                        granted: Vec::new(),
                         problem: Some(e.clone()),
                         status: None,
                     },
@@ -155,11 +179,26 @@ impl Host {
             .collect()
     }
 
-    /// Turn a plugin on or off. Turning it off ends its process; turning it on clears
-    /// any earlier failures.
+    /// Explicitly grant every scope of the current manifest. Interactive clients
+    /// always pass the reviewed list through Settings::configure instead.
     pub fn set_enabled(&self, name: &str, on: bool) -> Result<(), Error> {
+        let grants = self
+            .list(None)
+            .into_iter()
+            .find(|p| p.name == name)
+            .map(|p| p.requested)
+            .unwrap_or_default();
+        self.configure(name, on, &grants)
+    }
+
+    pub fn configure(&self, name: &str, on: bool, grants: &[String]) -> Result<(), Error> {
         // Serialize the whole read-modify-write, including the shared temporary file.
         let _settings = lock(&self.inner.settings);
+        let file = self
+            .inner
+            .approval_file()
+            .map_err(|e| Error::Io(e.to_string()))?;
+        file.lock().map_err(|e| Error::Io(e.to_string()))?;
         self.inner.refresh(true);
         let mut enabled = {
             let snap = lock(&self.inner.snapshot);
@@ -168,16 +207,33 @@ impl Host {
                 Some(Found {
                     manifest: Err(e), ..
                 }) if on => return Err(Error::Invalid(e.clone())),
+                Some(Found {
+                    manifest: Ok(m), ..
+                }) if on => {
+                    let requested = m.requested();
+                    if grants.iter().any(|scope| !requested.contains(scope))
+                        || m.restricted(&grants.iter().cloned().collect()).is_empty()
+                    {
+                        return Err(Error::Invalid("Review the current permissions".into()));
+                    }
+                }
                 Some(_) => {}
             }
-            snap.enabled.clone()
+            self.inner.read_enabled()?
         };
         if on {
-            enabled.insert(name.to_owned());
+            enabled
+                .grants
+                .insert(name.to_owned(), grants.iter().cloned().collect());
         } else {
-            enabled.remove(name);
+            enabled.grants.remove(name);
         }
+        let revision = enabled.revision.entry(name.into()).or_default();
+        *revision = revision
+            .checked_add(1)
+            .ok_or_else(|| Error::Invalid("approval counter exhausted".into()))?;
         self.inner.write_enabled(&enabled)?;
+        drop(file);
         self.inner.refresh(true);
         let slot = self.inner.slot(name);
         let mut proc = slot.proc.lock();
@@ -192,7 +248,11 @@ impl Host {
         self.inner
             .enabled_manifests(None)
             .iter()
-            .filter(|m| m.inactive(&self.inner.version, Some(pack)).is_none())
+            .filter(|m| {
+                !m.tools.is_empty()
+                    && m.inactive(&self.inner.version, Some(pack)).is_none()
+                    && self.inner.approval(m).is_ok()
+            })
             .flat_map(|m| {
                 m.tools
                     .iter()
@@ -223,8 +283,8 @@ impl Host {
                 break;
             }
             let params = json!({"text":clip(text, MESSAGE_CHARS),
-                "context":context.fields(m.extension.as_deref())});
-            let Ok(reply) = self.inner.request(&m, "prompt", params, deadline) else {
+                "context":m.context(context)});
+            let Ok(reply) = self.inner.request(&m, "prompt", params, deadline, context) else {
                 continue;
             };
             let Some(lines) = reply.get("lines").and_then(Value::as_array) else {
@@ -259,14 +319,16 @@ impl Host {
             if Instant::now() >= deadline {
                 break;
             }
-            let context = context.fields(m.extension.as_deref());
+            let fields = m.context(context);
             let params = json!({
                 "tool": tool,
                 "arguments": arguments,
                 "output": clip(&output, OUTPUT_CHARS),
-                "context": context,
+                "context": fields,
             });
-            if let Ok(reply) = self.inner.request(&m, "tool_result", params, deadline)
+            if let Ok(reply) = self
+                .inner
+                .request(&m, "tool_result", params, deadline, context)
                 && let Some(new) = reply.get("output").and_then(Value::as_str)
             {
                 output = clip(new, OUTPUT_CHARS);
@@ -298,15 +360,15 @@ impl Host {
                         .any(|t| t.name == tool && t.audience.includes(session))
             })
             .ok_or(Fail::Off)?;
-        let context = context.fields(m.extension.as_deref());
+        let fields = m.context(context);
         let arguments = serde_json::from_str::<Value>(arguments)
             .map_err(|e| Fail::BadReply(format!("arguments: {e}")))?;
         if !arguments.is_object() {
             return Err(Fail::BadReply("expected an arguments object".into()));
         }
-        let params = json!({"tool": tool, "arguments": arguments, "context": context});
+        let params = json!({"tool": tool, "arguments": arguments, "context": fields});
         let deadline = Instant::now() + START_TIMEOUT + m.timeout;
-        let reply = self.inner.request(&m, "tool", params, deadline)?;
+        let reply = self.inner.request(&m, "tool", params, deadline, context)?;
         match reply.get("output").and_then(Value::as_str) {
             Some(s) => Ok(clip(s, OUTPUT_CHARS)),
             None => Err(Fail::BadReply("the reply has no `output` text".into())),
@@ -331,10 +393,7 @@ impl Host {
                         for m in inner.hooked(hook, event.context.pack(), Some(at)) {
                             let mut params = event.params.clone();
                             if let Some(fields) = params.as_object_mut() {
-                                fields.insert(
-                                    "context".into(),
-                                    event.context.fields(m.extension.as_deref()),
-                                );
+                                fields.insert("context".into(), m.context(event.context.as_ref()));
                                 inner.notify(&m, hook.name(), params);
                             }
                         }
@@ -351,8 +410,8 @@ impl Settings for Host {
         Host::list(self, pack)
     }
 
-    fn set_enabled(&self, name: &str, on: bool) -> Result<(), Error> {
-        Host::set_enabled(self, name, on)
+    fn configure(&self, name: &str, on: bool, grants: &[String]) -> Result<(), Error> {
+        Host::configure(self, name, on, grants)
     }
 }
 
@@ -364,9 +423,10 @@ impl Hooks for Host {
             return true;
         };
         snap.at.is_none_or(|at| at.elapsed() >= REFRESH)
-            || snap.found.iter().any(|f| {
-                snap.enabled.contains(&f.folder) && f.manifest.as_ref().is_ok_and(|m| m.takes(hook))
-            })
+            || snap
+                .found
+                .iter()
+                .any(|f| f.active.as_ref().is_some_and(|m| m.takes(hook)))
     }
 
     fn tools(&self, session: Audience, pack: &PackInfo) -> Vec<ToolDecl> {
@@ -413,28 +473,41 @@ impl Inner {
             .clone()
     }
 
-    fn read_enabled(&self) -> BTreeSet<String> {
-        std::fs::read_to_string(self.dir.join(ENABLED_FILE))
-            .ok()
-            .and_then(|t| toml::from_str::<toml::Table>(&t).ok())
-            .and_then(|t| {
-                t.get("enabled")?.as_array().map(|a| {
-                    a.iter()
-                        .filter_map(|v| v.as_str().map(str::to_owned))
-                        .collect()
-                })
-            })
-            .unwrap_or_default()
+    fn approval_file(&self) -> std::io::Result<std::fs::File> {
+        std::fs::create_dir_all(&self.dir)?;
+        std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(self.dir.join(".permissions.lock"))
     }
 
-    fn write_enabled(&self, enabled: &BTreeSet<String>) -> Result<(), Error> {
+    fn read_enabled(&self) -> Result<Preferences, Error> {
+        match std::fs::read_to_string(self.dir.join(ENABLED_FILE)) {
+            Ok(text) => toml::from_str::<Preferences>(&text).map_err(|e| Error::Io(e.to_string())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Preferences::default()),
+            Err(e) => Err(Error::Io(e.to_string())),
+        }
+    }
+
+    /// Cross-client revocation wins during a cold handshake or a slow reply.
+    /// Do not keep the shared lock while waiting for a process.
+    fn approval(&self, m: &Arc<Manifest>) -> Result<std::fs::File, Fail> {
+        let file = self.approval_file().map_err(|_| Fail::Off)?;
+        file.try_lock_shared().map_err(|_| Fail::Off)?;
+        let grants = self.read_enabled().map_err(|_| Fail::Off)?;
+        let current = Manifest::load(&self.dir.join(&m.name)).map_err(|_| Fail::Off)?;
+        if !self.live(m) || grants.active(&current).as_ref() != Some(m.as_ref()) {
+            return Err(Fail::Off);
+        }
+        Ok(file)
+    }
+
+    fn write_enabled(&self, enabled: &Preferences) -> Result<(), Error> {
         let io = |e: std::io::Error| Error::Io(e.to_string());
         std::fs::create_dir_all(&self.dir).map_err(io)?;
-        let list: Vec<&str> = enabled.iter().map(String::as_str).collect();
-        let text = format!(
-            "enabled = {}\n",
-            serde_json::to_string(&list).expect("names serialise")
-        );
+        let text = toml::to_string(enabled).map_err(|e| Error::Io(e.to_string()))?;
         let tmp = self
             .dir
             .join(format!("{ENABLED_FILE}.{}.tmp", std::process::id()));
@@ -462,31 +535,34 @@ impl Inner {
                 found.push(Found {
                     since: None,
                     folder: folder.to_owned(),
-                    manifest: Manifest::load(&path).map(Arc::new),
+                    manifest: Manifest::load(&path),
+                    active: None,
                 });
             }
         }
         found.sort_by(|a, b| a.folder.cmp(&b.folder));
-        let enabled = self.read_enabled();
-        if snap.at.is_some() {
-            for f in &mut found {
-                f.since = match snap.found.iter().find(|prev| prev.folder == f.folder) {
-                    Some(prev)
-                        if snap.enabled.contains(&f.folder) && prev.manifest == f.manifest =>
-                    {
-                        // Preserve identity only through uninterrupted use of this manifest.
-                        f.manifest = prev.manifest.clone();
-                        prev.since
-                    }
-                    _ => Some(Instant::now()),
-                };
+        let enabled = self.read_enabled().unwrap_or_default();
+        for f in &mut found {
+            f.active = f
+                .manifest
+                .as_ref()
+                .ok()
+                .and_then(|m| enabled.active(m))
+                .map(Arc::new);
+            if let Some(prev) = snap.found.iter().find(|prev| prev.folder == f.folder)
+                && prev.manifest == f.manifest
+                && prev.active == f.active
+            {
+                f.active = prev.active.clone();
+                f.since = prev.since;
+            } else if snap.at.is_some() {
+                f.since = Some(Instant::now());
             }
         }
         for (name, slot) in lock(&self.slots).iter() {
-            let live = enabled.contains(name)
-                && found
-                    .iter()
-                    .any(|f| &f.folder == name && f.manifest.is_ok());
+            let live = found
+                .iter()
+                .any(|f| &f.folder == name && f.active.as_ref().is_some_and(|m| !m.is_empty()));
             if !live {
                 if let Some(mut p) = slot.proc.try_lock() {
                     *p = None;
@@ -497,7 +573,7 @@ impl Inner {
         *snap = Snapshot {
             at: Some(Instant::now()),
             found,
-            enabled,
+            enabled: enabled.grants,
         };
     }
 
@@ -506,9 +582,8 @@ impl Inner {
         let snap = lock(&self.snapshot);
         snap.found
             .iter()
-            .filter(|f| snap.enabled.contains(&f.folder))
             .filter(|f| !matches!((queued, f.since), (Some(at), Some(start)) if at < start))
-            .filter_map(|f| f.manifest.as_ref().ok().cloned())
+            .filter_map(|f| f.active.clone())
             .collect()
     }
 
@@ -524,6 +599,13 @@ impl Inner {
             .collect()
     }
 
+    fn live(&self, m: &Arc<Manifest>) -> bool {
+        lock(&self.snapshot)
+            .found
+            .iter()
+            .any(|f| f.active.as_ref().is_some_and(|live| Arc::ptr_eq(live, m)))
+    }
+
     fn with_proc<T>(
         &self,
         m: &Arc<Manifest>,
@@ -534,16 +616,8 @@ impl Inner {
         let mut guard = slot.proc.try_lock_until(deadline).ok_or(Fail::Timeout)?;
         // The plugin could have been disabled or stopped while this request waited.
         // A timeout in the queue is not a process failure.
-        {
-            let snap = lock(&self.snapshot);
-            if !snap.enabled.contains(&m.name)
-                || !snap
-                    .found
-                    .iter()
-                    .any(|f| f.manifest.as_ref().is_ok_and(|live| Arc::ptr_eq(live, m)))
-            {
-                return Err(Fail::Off);
-            }
+        if !self.live(m) {
+            return Err(Fail::Off);
         }
         if lock(&slot.health).stopped {
             return Err(Fail::Stopped);
@@ -560,6 +634,7 @@ impl Inner {
                 *guard = None;
             }
             if guard.is_none() {
+                drop(self.approval(m)?);
                 let log = self
                     .logs
                     .as_ref()
@@ -577,6 +652,7 @@ impl Inner {
         let mut health = lock(&slot.health);
         match &out {
             // An oversized outbound context says nothing about process health.
+            Err(Fail::Off) => *guard = None,
             Err(Fail::RequestTooLong) => {}
             Ok(_) => health.failures = 0,
             // The plugin answered, with an error of its own: it is alive.
@@ -598,16 +674,57 @@ impl Inner {
         &self,
         m: &Arc<Manifest>,
         method: &str,
-        params: Value,
+        mut params: Value,
         deadline: Instant,
+        context: &dyn Context,
     ) -> Result<Value, Fail> {
         self.with_proc(m, deadline, |p| {
-            p.call_until(method, params, deadline.min(Instant::now() + m.timeout))
+            // Serialise per plugin, with no database lock held during IPC.
+            // Unknown or newer state must survive an old plugin's reply.
+            let storage = m.state_version.zip(context.state());
+            let previous = storage.and_then(|(version, store)| {
+                store.read(&m.name).ok().filter(|old| {
+                    old.is_null()
+                        || old["version"]
+                            .as_u64()
+                            .is_some_and(|v| v <= u64::from(version))
+                })
+            });
+            if let Some(old) = &previous {
+                params["state"] = old.clone();
+            }
+            let deadline = deadline.min(Instant::now() + m.timeout);
+            let id = {
+                let _approval = self.approval(m)?;
+                p.begin_call(method, params, deadline)?
+            };
+            let outcome = p.wait_reply(id, deadline);
+            // Explicit refusals also carry plugin-authored text to the model.
+            let _approval = self.approval(m)?;
+            let reply = outcome?;
+            if let (Some((version, store)), Some(old), Some(data)) =
+                (storage, previous, reply.get("state"))
+            {
+                let valid = match method {
+                    "prompt" => reply["lines"]
+                        .as_array()
+                        .is_some_and(|lines| lines.iter().all(Value::is_string)),
+                    "tool_result" => reply.get("output").is_none_or(Value::is_string),
+                    _ => reply["output"].is_string(),
+                };
+                // Recheck the exact approval before accepting a write in flight.
+                if valid && store.replace(&m.name, &old, version, data).is_err() {
+                    lock(&self.slot(&m.name).health).last =
+                        Some("Plugin preference was not saved".into());
+                }
+            }
+            Ok(reply)
         })
     }
 
     fn notify(&self, m: &Arc<Manifest>, method: &str, params: Value) {
         let _ = self.with_proc(m, Instant::now() + START_TIMEOUT, |p| {
+            let _approval = self.approval(m)?;
             p.notify(method, params)
         });
     }
@@ -627,7 +744,7 @@ mod tests {
         let deadline = Instant::now() + Duration::from_millis(5);
         assert_eq!(
             host.inner
-                .request(&Arc::new(manifest), "prompt", json!({}), deadline),
+                .with_proc::<()>(&Arc::new(manifest), deadline, |_| unreachable!()),
             Err(Fail::Timeout)
         );
         assert_eq!(lock(&slot.health).failures, 0);
@@ -659,7 +776,7 @@ mod tests {
         assert_eq!(host.inner.enabled_manifests(None).len(), 1);
         assert_eq!(
             host.inner
-                .request(&old, "prompt", json!({}), Instant::now() + BUDGET),
+                .with_proc::<()>(&old, Instant::now() + BUDGET, |_| unreachable!()),
             Err(Fail::Off)
         );
         std::fs::remove_dir_all(dir).unwrap();

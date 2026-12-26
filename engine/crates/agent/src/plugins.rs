@@ -79,7 +79,57 @@ struct Session {
     extensions: BTreeMap<String, folio::Extension>,
 }
 
+// Drop the requesting future to revoke the worker's access. Wait only for
+// a short local SQLite operation, never for a reply or a busy database.
+struct Lease(Arc<Storage>);
+struct Storage {
+    world: std::sync::Mutex<Option<Arc<std::sync::Mutex<world::World>>>>,
+}
+
+impl Drop for Lease {
+    fn drop(&mut self) {
+        self.0
+            .world
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+    }
+}
+
+impl Storage {
+    fn access<T>(
+        &self,
+        f: impl FnOnce(&world::World) -> world::Result<T>,
+    ) -> std::result::Result<T, plugin_api::StateUnavailable> {
+        use plugin_api::StateUnavailable;
+        let lease = self.world.lock().map_err(|_| StateUnavailable)?;
+        let db = lease
+            .as_ref()
+            .ok_or(StateUnavailable)?
+            .try_lock()
+            .map_err(|_| StateUnavailable)?;
+        world::plugin_state::without_wait(&db, || f(&db)).map_err(|_| StateUnavailable)
+    }
+}
+
+impl plugin_api::State for Storage {
+    fn read(&self, plugin: &str) -> std::result::Result<Value, plugin_api::StateUnavailable> {
+        self.access(|db| world::plugin_state::read(db, plugin))
+    }
+
+    fn replace(
+        &self,
+        plugin: &str,
+        expected: &Value,
+        version: u16,
+        data: &Value,
+    ) -> std::result::Result<(), plugin_api::StateUnavailable> {
+        self.access(|db| world::plugin_state::replace(db, plugin, expected, version, data))
+    }
+}
+
 struct Snapshot {
+    storage: Option<Arc<Storage>>,
     session: Arc<Session>,
     turn: Option<TurnTag>,
     author: Option<Author>,
@@ -89,6 +139,10 @@ struct Snapshot {
 impl Context for Snapshot {
     fn pack(&self) -> &plugin_api::PackInfo {
         &self.session.pack
+    }
+
+    fn state(&self) -> Option<&dyn plugin_api::State> {
+        self.storage.as_deref().map(|s| s as &dyn plugin_api::State)
     }
 
     fn fields(&self, namespace: Option<&str>) -> Value {
@@ -160,6 +214,7 @@ impl Plugins {
             hook,
             params,
             context: Arc::new(Snapshot {
+                storage: None,
                 session: self.session.clone(),
                 turn,
                 author: author.cloned(),
@@ -229,7 +284,7 @@ impl Agent {
     }
 
     /// What a plugin is told about where it is called: the channel and who is in it.
-    fn plugin_context(&self, plugins: &Plugins, turn: &Turn) -> Snapshot {
+    fn plugin_context(&self, plugins: &Plugins, turn: &Turn) -> (Snapshot, Lease) {
         let ch = turn.channel;
         let conn = self.db();
         let channel = match channel::get(&conn, ch) {
@@ -247,12 +302,19 @@ impl Agent {
             }
             Err(_) => json!({"id": ch.0.to_string()}),
         };
-        Snapshot {
-            session: plugins.session.clone(),
-            channel,
-            turn: Some(turn.tag),
-            author: Some(crate::view::author(&turn.speaker)),
-        }
+        let storage = Arc::new(Storage {
+            world: std::sync::Mutex::new(Some(self.world.clone())),
+        });
+        (
+            Snapshot {
+                storage: Some(storage.clone()),
+                session: plugins.session.clone(),
+                channel,
+                turn: Some(turn.tag),
+                author: Some(crate::view::author(&turn.speaker)),
+            },
+            Lease(storage),
+        )
     }
 
     /// Hook `prompt`: lines for the entry of a turn the user started.
@@ -260,7 +322,7 @@ impl Agent {
         let Some(plugins) = self.listener(Hook::Prompt) else {
             return Vec::new();
         };
-        let context = self.plugin_context(plugins, turn);
+        let (context, _lease) = self.plugin_context(plugins, turn);
         let text = clip(user_text, MESSAGE_CHARS);
         let host = plugins.host.clone();
         off(move || host.prompt_lines(&text, &context))
@@ -279,7 +341,7 @@ impl Agent {
         let Some(plugins) = self.listener(Hook::ToolResult) else {
             return output;
         };
-        let context = self.plugin_context(plugins, turn);
+        let (context, _lease) = self.plugin_context(plugins, turn);
         let host = plugins.host.clone();
         let (name, args, kept) = (name.to_owned(), args.to_owned(), output.clone());
         off(move || host.tool_result(&name, &args, output, &context))
@@ -308,7 +370,7 @@ impl Agent {
         let Some(plugins) = self.plugins.as_ref().filter(|_| !turn.wrapup) else {
             return Ok(unavailable());
         };
-        let context = self.plugin_context(plugins, turn);
+        let (context, _lease) = self.plugin_context(plugins, turn);
         let host = plugins.host.clone();
         let (name, arguments) = (name.to_owned(), arguments.to_owned());
         let out = off(move || host.call_tool(audience(kind), &name, &arguments, &context)).await;
@@ -341,4 +403,21 @@ mod tests {
         let worker = off(|| std::thread::current().id()).await;
         assert_ne!(caller, worker.unwrap());
     }
+}
+
+#[test]
+fn cancelled_request_revokes_detached_worker_storage() {
+    use plugin_api::State;
+    let world = Arc::new(std::sync::Mutex::new(world::World::in_memory().unwrap()));
+    let worker = Arc::new(Storage {
+        world: std::sync::Mutex::new(Some(world.clone())),
+    });
+    let lease = Lease(worker.clone());
+    assert!(worker.read("demo").unwrap().is_null());
+    let guard = world.lock().unwrap();
+    assert!(worker.read("demo").is_err());
+    drop(guard);
+    drop(lease);
+    assert_eq!(Arc::strong_count(&world), 1);
+    assert!(worker.replace("demo", &Value::Null, 1, &json!({})).is_err());
 }

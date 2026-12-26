@@ -3,6 +3,7 @@
 //! which reads the meter through the bridge.
 
 pub(super) mod panel;
+mod plugins;
 
 use std::future::Future;
 use std::sync::Arc;
@@ -450,6 +451,7 @@ impl Session {
             Command::Sources(n, entry) => self.sources(n, entry).await,
             Command::Search(query) => self.search(&query).await,
             Command::Stats => self.stats(),
+            Command::Plugins(args) => self.plugins(&args).await,
             Command::Storage(act) => self.storage(act).await,
             Command::About(now) => self.about(now).await,
         }

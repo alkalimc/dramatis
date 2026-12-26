@@ -229,6 +229,7 @@ async fn tracks_a_tool_before_speech_and_a_group_handoff() {
     let options = r#"
 protocol = 1
 packs = ["fixture"]
+channel_members = true
 extension = "voice"
 hooks = ["message", "message_delta", "turn", "prompt", "tool_result", "history"]
 [[tools]]
@@ -443,4 +444,81 @@ async fn a_legacy_pack_supports_host_speech_history_and_cancellation() {
             .any(|r| r["params"]["state"]["kind"] == "thinking"
                 && r["params"]["context"]["turn_id"] == end["context"]["turn_id"])
     );
+}
+
+#[tokio::test]
+async fn request_state_obeys_consent_and_downgrade_without_leaking_members() {
+    let Some(py) = python() else {
+        return;
+    };
+    let dir = tempdir::Dir::new();
+    let name = "prefs";
+    let folder = dir.0.join(name);
+    recorder(
+        &dir.0,
+        py,
+        name,
+        r#"
+protocol=1
+state_version=2
+channel_members=true
+hooks=["prompt"]"#,
+    );
+    let file = folder.join("record.py");
+    let script = std::fs::read_to_string(&file)
+        .unwrap()
+        .replace("else {}", r#"else {"lines":[], "state":{"choice":"new"}}"#);
+    std::fs::write(&file, script).unwrap();
+    let host = Arc::new(plugin::Host::new(dir.0.clone(), None, "test"));
+    let e = attach(env(WireApi::Chat), host.clone());
+    let ch = e.agent.open_direct(&p("ann")).unwrap();
+    let null = serde_json::Value::Null;
+    let read = || {
+        e.agent
+            .with_world(|w| world::plugin_state::read(w, name).unwrap())
+    };
+    let record = |version| {
+        e.agent.with_world(|w| {
+            world::plugin_state::replace(
+                w,
+                name,
+                &world::plugin_state::read(w, name).unwrap(),
+                version,
+                &json!({"choice":"existing"}),
+            )
+            .unwrap()
+        })
+    };
+    let last = || {
+        std::fs::read_to_string(folder.join("events"))
+            .unwrap()
+            .lines()
+            .filter_map(|s| serde_json::from_str::<serde_json::Value>(s).ok())
+            .rfind(|v| v["method"] == "prompt")
+            .unwrap()
+    };
+    record(1);
+    host.configure(name, true, &["hook:prompt".into()]).unwrap();
+    e.fake.push([say("First.")]);
+    e.agent.send(ch, "one", None).await.unwrap();
+    let r = last();
+    assert!(r["params"].get("state").is_none());
+    assert!(r["params"]["context"]["channel"].get("persons").is_none());
+    assert_eq!(read()["version"], 1);
+    host.configure(name, true, &["hook:prompt".into(), "save_state".into()])
+        .unwrap();
+    e.fake.push([say("Second.")]);
+    e.agent.send(ch, "two", None).await.unwrap();
+    assert_eq!(
+        last()["params"]["state"],
+        json!({"version":1,"data":{"choice":"existing"}})
+    );
+    assert_eq!(read(), json!({"version":2,"data":{"choice":"new"}}));
+    record(3);
+    host.set_enabled(name, true).unwrap();
+    e.fake.push([say("Third.")]);
+    e.agent.send(ch, "three", None).await.unwrap();
+    assert!(last()["params"].get("state").is_none());
+    assert_ne!(last()["params"]["context"]["channel"]["persons"], null);
+    assert_eq!(read()["version"], 3);
 }

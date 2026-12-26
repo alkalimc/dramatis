@@ -81,10 +81,17 @@ impl Runtime {
             plugins: plugins.clone(),
             ..Ports::default()
         };
-        let bridge = folio.as_ref().map(|path| {
+        home.create().map_err(|e| ApiError::Io {
+            detail: e.to_string(),
+        })?;
+        let selection = application::corpus::Selection::open(
+            folio.as_deref(),
+            params.retrieve.clone(),
+            &home.prompts(),
+        );
+        let bridge = selection.handle().map(|corpus| {
             let (controls, port) = AgentBridge::connect(BridgeParts {
-                corpus: path.clone(),
-                retrieve: params.retrieve.clone(),
+                open_index: Arc::new(move || corpus.agent_index()),
                 config: Config {
                     frontend: options.frontend,
                     world: params.world.clone(),
@@ -104,7 +111,7 @@ impl Runtime {
         });
         let engine = Arc::new(Engine::open_configured(
             home,
-            folio,
+            selection,
             ports,
             options.password,
             params,

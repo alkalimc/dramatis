@@ -2796,6 +2796,15 @@ async fn encryption_turns_on_changes_and_off_and_a_locked_start_waits_for_the_pa
     assert!(reopen(&r, Some("one")).app_status().await.unwrap().locked);
     assert!(!reopen(&r, Some("two")).app_status().await.unwrap().locked);
 
+    // A missing plugin does not affect portability or the encryption boundary.
+    world::plugin_state::replace(
+        &e.w(),
+        "portable",
+        &serde_json::Value::Null,
+        7,
+        &serde_json::json!({"theme":"blue"}),
+    )
+    .unwrap();
     // Export stays encrypted under the same password; importing it asks for that.
     let out = e.home.root().join("backup.sqlite");
     e.export_save("default".into(), out.display().to_string())
@@ -2818,6 +2827,12 @@ async fn encryption_turns_on_changes_and_off_and_a_locked_start_waits_for_the_pa
         "backup"
     );
     assert!(e.saves().await.unwrap().iter().all(|s| s.encrypted));
+    let imported = world::World::open_existing(e.home.save_path("backup"), Some("two")).unwrap();
+    assert_eq!(
+        world::plugin_state::read(&imported, "portable").unwrap(),
+        serde_json::json!({"version":7,"data":{"theme":"blue"}})
+    );
+    drop(imported);
     // Another save needs its password to be switched to once this process forgets it.
     let again = reopen(&r, Some("two"));
     assert_eq!(
@@ -3731,16 +3746,23 @@ async fn plugins_are_listed_off_and_can_be_turned_on_and_off() {
     assert_eq!(list[1].hooks, vec!["prompt"]);
     // Off until turned on.
     assert!(!list[1].enabled);
-    e.set_plugin_enabled("demo".into(), true).await.unwrap();
-    assert!(e.plugins().await.unwrap()[1].enabled);
-    e.set_plugin_enabled("demo".into(), false).await.unwrap();
+    e.set_plugin_enabled("demo".into(), true, vec!["hook:prompt".into()])
+        .await
+        .unwrap();
+    let listed = &e.plugins().await.unwrap()[1];
+    assert!(listed.enabled);
+    assert_eq!(listed.requested, ["hook:prompt", "tool:t:all"]);
+    assert_eq!(listed.granted, ["hook:prompt"]);
+    e.set_plugin_enabled("demo".into(), false, vec![])
+        .await
+        .unwrap();
     assert!(!e.plugins().await.unwrap()[1].enabled);
     assert!(matches!(
-        e.set_plugin_enabled("broken".into(), true).await,
+        e.set_plugin_enabled("broken".into(), true, vec![]).await,
         Err(ApiError::Invalid { .. })
     ));
     assert!(matches!(
-        e.set_plugin_enabled("nope".into(), true).await,
+        e.set_plugin_enabled("nope".into(), true, vec![]).await,
         Err(ApiError::NotFound)
     ));
 }

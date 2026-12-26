@@ -99,7 +99,7 @@ commands! {
     fn plugins() -> Vec<PluginInfo> = Ok(Vec::new());
     /// Turn a plugin on or off. Plugins are off until turned on; off ends the process.
     /// A plugin with an invalid manifest cannot be turned on (`Invalid`, field `plugin`).
-    fn set_plugin_enabled(name: String, enabled: bool) -> ();
+    fn set_plugin_enabled(name: String, enabled: bool, grants: Vec<String>) -> ();
     /// The corpus's runtime phrasing.
     fn wording() -> Wording = Ok(Wording::default());
     /// The interface language this home uses; `wording` already follows it.

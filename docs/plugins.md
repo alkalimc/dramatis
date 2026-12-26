@@ -21,11 +21,14 @@ cp -r examples/plugins/dice ~/.sermo/plugins/dice
 # On Windows, edit plugin.toml so command = ["python", "dice.py"]
 ```
 
-Plugins start **disabled**. Enable `dice` in **Settings → Plugins** in the desktop app, or create `~/.sermo/plugins/enabled.toml` if you only use the terminal client:
+Copying a folder only installs the files. The app reads `plugin.toml` without starting a process. In **Settings → Plugins** turn on `dice`, review the requested access, deselect anything unnecessary, then choose **Allow selected and enable**. Cancelling sends nothing. To try just the dice tool in terminal chat, run
 
-```toml
-enabled = ["dice"]
+```text
+/plugins
+/plugins grant dice tool:roll:all
 ```
+
+`/plugins grant NAME SCOPE...` replaces this plugin's grants. Copy the exact scope IDs from `/plugins`. `/plugins off dice` revokes all of them. The desktop and terminal share one local approval file. See [permission scopes](#permission-scopes).
 
 Ask a character to roll two six-sided dice. With a tool-capable model, the turn can call `dice__roll`.
 
@@ -59,7 +62,7 @@ Each plugin lives in `$SERMO_HOME/plugins/<name>/` (dot-prefixed folders are ign
 
 ```text
 plugins/
-  enabled.toml          # written by the app (or by hand for CLI): enabled = ["dice"]
+  enabled.toml          # local approvals, never shipped with a plugin
   dice/
     plugin.toml         # manifest (max 64 KiB)
     dice.py             # executable or script
@@ -75,6 +78,8 @@ hooks = ["prompt", "tool_result", "message"]
 # Optional top-level keys, before the first [[tools]] table:
 # packs = ["toy"]                    # exact pack names, omit for all
 # extension = "voice"                # request one pack namespace
+# channel_members = true             # request the channel roster on synchronous calls
+# state_version = 1                  # request portable preferences at this schema
 timeout_ms = 1000                     # per-call timeout; default 1000, clamped to 50..5000
 
 [[tools]]                             # optional, up to 8 tools per plugin
@@ -99,6 +104,50 @@ Manifest rules:
 - `extension` selects one [pack namespace](corpus-packs.md#extension-data). Multiple implementations may use the same namespace. Selection alone neither enables the plugin nor makes any request. With no required schema, missing data leaves ordinary hooks and tools usable.
 - Settings shows subscriptions and tool names without starting a process. A changed manifest is reread on the next scan. Before sending data under the new manifest, the host starts a fresh process.
 
+### Permission scopes
+
+Describe your plugin's purpose in `description`. The host derives its requests from hooks, tools and optional fields, so the declaration and dispatch cannot disagree. Every authorized call includes its speaker, session, channel ID and public pack context. A program still runs under your account. These controls limit what the host sends and accepts. They do not sandbox the process.
+
+| Manifest declaration | Approval ID | Access |
+| --- | --- | --- |
+| `hooks = ["message"]` | `hook:message` | Posted text including user messages, timestamps and IDs |
+| `message_delta` | `hook:message_delta` | Visible streaming text |
+| `turn` | `hook:turn` | Speaker activity including tool names and failure categories |
+| `history` | `hook:history` | Message removal and rewind boundaries |
+| `prompt` | `hook:prompt` | User input and the ability to append prompt lines |
+| `tool_result` | `hook:tool_result` | Tool names, arguments, outputs and the ability to replace output |
+| `[[tools]]` | `tool:NAME:AUDIENCE` | Offer that tool and receive its arguments for `host`, `persons` or `all` |
+| `channel_members = true` | `channel_members` | Include participant IDs on requests |
+| `extension = "voice"` | `extension:voice` | The public defaults and current speaker's record for that namespace |
+| `state_version = 1` | `save_state` | Read and change this plugin's preferences in the current save |
+
+An approval needs at least one hook or tool. An upgrade adding a hook, a tool, a different tool audience or an optional data scope needs new consent for that access. Existing approvals remain usable. Settings shows `requested` and `granted` separately and lets users revise grants. A revoked request already delivered to a child cannot be recalled. The host checks approval before queuing data and accepting replies.
+
+`plugins/enabled.toml` stores grants by plugin ID on this computer. A legacy list of names grants no permissions. For example, tool-only access looks like
+
+```toml
+[grants]
+dice = ["tool:roll:all"]
+```
+
+### Portable preferences
+
+Use a positive `state_version` up to 65535 with at least one synchronous request hook or tool. With `save_state` granted, the host adds `params.state` to `prompt`, `tool` and `tool_result` requests. Notifications never read the database. A new save supplies `null`. Existing state looks like
+
+```json
+{"version":1,"data":{"appearance":"winter"}}
+```
+
+The plugin can migrate an earlier version and return an object in `result.state` alongside its normal reply. The host supplies the current schema version. For example, a tool can return
+
+```json
+{"id":9,"result":{"output":"Applied","state":{"appearance":"summer"}}}
+```
+
+Omit `result.state` to retain the previous value, or send `null` to clear it. A prompt reply includes `lines`, even if empty. A `tool_result` reply may omit `output` to leave the result unchanged. Missing `params.state` means storage is unavailable. Denied access, a newer schema or unreadable data must leave the old value untouched.
+
+The UTF-8 JSON envelope is limited to 8 KiB per plugin per save. Concurrent changes, a busy database or invalid data can prevent an update. Treat state as optional and check the next request. Local settings, credentials, paths and caches do not belong here. Preferences follow the save through encryption, copying, export and import. Removing a plugin preserves its data, and a missing plugin never prevents a save from opening. Approval never travels with the save.
+
 ### Release dependencies
 
 Put the dependencies at the top level, before any tool tables. Omit constraints that the plugin can work without. For example, a controller with resources for two different packs could declare
@@ -113,7 +162,8 @@ extension_versions = [1, 3]
 - The app range, the pack filter and the extension requirement must all match. Entries within the pack map are alternatives. Choose either the map or the simple list `packs = ["toy"]`. The list works even for a legacy pack without a release number. A map entry requires a parseable release.
 - Plugin ranges follow Cargo SemVer requirements. Use `=1.2.0` for exactly that release. Bare `1.2.0` means `^1.2.0`. A comma means both comparisons must hold. Prereleases need a matching prerelease comparator. The plugin's own `version` is descriptive. The JSON Lines protocol is checked separately.
 - An optional `extension` only selects public data. Adding `extension_versions` requires that namespace and one of the listed positive schema numbers. Missing per-person data is still allowed. If your plugin uses local resources only, omit both fields.
-- Settings exposes the saved preference as `enabled`, a temporary dependency mismatch as `inactive`, a bad manifest as `problem` and a process failure as `status`. Incompatible plugins receive no hooks, notifications or tool calls. On the next compatible corpus the user's switch applies automatically. A broken update can still be switched off.
+- Settings exposes the saved preference as `enabled`, a temporary dependency mismatch as `inactive` (`code`, `subject`, `required`, `actual`), a bad manifest as `problem` and a process failure as `status`. Incompatible plugins receive no hooks, notifications or tool calls. On the next compatible corpus the user's switch applies automatically. A broken update can still be switched off.
+- Issue codes are `app`, `no_pack`, `pack`, `pack_version` and `extension`. A missing actual version is `null`. Render a generic dependency warning for unknown codes.
 - Compatibility is evaluated against each opened corpus. Reopen the corpus after replacing its file. Neither a pack nor a save installs or runs a plugin by naming it.
 
 ## Process lifecycle, wire format, and environment
@@ -181,10 +231,10 @@ Every method after initialization carries the same `params.context` structure. A
 ```
 
 - `session_id` is opaque and local to this running client. It changes when the agent is recreated, including on a save switch. Scope transient state by session and channel. Discard it on process restart.
-- `channel.id` is always a string. Requests also supply `kind` (`host`, `direct` or `group`) and `persons`, the roster IDs, when available. Notifications carry the ID alone.
+- `channel.id` is always a string. Requests also supply `kind` (`host`, `direct` or `group`) and add `persons` only when `channel_members` is declared and approved. Notifications carry the ID alone.
 - `turn_id` identifies one speaker's run from prompt assembly through tools, streaming and completion. Hand-offs get a new ID. A posted user message, an independent post or a history event has `null`. Message IDs may be reused after a rewind.
 - `speaker` is the responding character on requests and the event's author on notifications. It is a person as above, `{"kind":"host","name":"Keeper"}`, `{"kind":"user"}` or `null` on history events. Use the pair `(pack.name, speaker.id)` for a person's resource mapping. Only persons have a roster ID.
-- `pack` supplies identity, version and the two delimiters for scene descriptions. `extension` is `null` unless the selected namespace is present and valid. Its `person` is `null` when the speaker has no record. Check the namespace's schema version and fall back to local defaults when unsupported. No other speaker's record, persona, file path or executable is provided by this mechanism.
+- `pack` supplies identity, version and the two delimiters for scene descriptions. `extension` is `null` unless the selected namespace is approved, present and valid. Its `person` is `null` when the speaker has no record. Check the namespace's schema version and fall back to local defaults when unsupported. No other speaker's record, persona, file path or executable is provided by this mechanism.
 
 ## Choosing hooks
 

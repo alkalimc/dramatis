@@ -1,3 +1,21 @@
+/// A dependency mismatch. Consumers can localize by code without parsing diagnostics.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Inactive {
+    pub code: InactiveCode,
+    pub subject: String,
+    pub required: String,
+    pub actual: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InactiveCode {
+    App,
+    NoPack,
+    Pack,
+    PackVersion,
+    Extension,
+}
+
 /// One folder of the plugins folder, as the settings list shows it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Listing {
@@ -11,7 +29,9 @@ pub struct Listing {
     /// The stored preference, including when temporarily inactive.
     pub enabled: bool,
     /// An unmet dependency. Re-evaluated for each opened corpus.
-    pub inactive: Option<String>,
+    pub inactive: Option<Inactive>,
+    pub requested: Vec<String>,
+    pub granted: Vec<String>,
     /// Why the manifest is unusable.
     pub problem: Option<String>,
     /// The last failure of the running plugin, or that it was stopped.
@@ -42,7 +62,7 @@ impl std::error::Error for Error {}
 /// ability to invoke tools or to observe messages.
 pub trait Settings: Send + Sync {
     fn list(&self, pack: Option<&super::PackInfo>) -> Vec<Listing>;
-    fn set_enabled(&self, name: &str, on: bool) -> Result<(), Error>;
+    fn configure(&self, name: &str, on: bool, grants: &[String]) -> Result<(), Error>;
 }
 
 /// An application opened without a plugin host.
@@ -54,7 +74,7 @@ impl Settings for NoPlugins {
         Vec::new()
     }
 
-    fn set_enabled(&self, name: &str, _: bool) -> Result<(), Error> {
+    fn configure(&self, name: &str, _: bool, _: &[String]) -> Result<(), Error> {
         Err(Error::Unknown(name.to_owned()))
     }
 }
@@ -68,7 +88,7 @@ mod tests {
         let settings: &dyn Settings = &NoPlugins;
         assert!(settings.list(None).is_empty());
         assert_eq!(
-            settings.set_enabled("dice", true),
+            settings.configure("dice", true, &[]),
             Err(Error::Unknown("dice".into()))
         );
     }

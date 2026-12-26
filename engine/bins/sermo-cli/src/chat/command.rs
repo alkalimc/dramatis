@@ -97,6 +97,7 @@ pub enum Command {
     /// release page now, whether or not the daily check is on.
     About(bool),
     /// Disk use by kind, or empty some caches.
+    Plugins(String),
     Storage(StorageAct),
     Help,
     Quit,
@@ -411,6 +412,7 @@ pub fn parse(line: &str) -> Command {
         "about" if args.is_empty() => Command::About(false),
         "about" if args == "check" => Command::About(true),
         "about" => Command::Invalid("cli.usage.about"),
+        "plugins" => Command::Plugins(args.to_owned()),
         "storage" => parse_storage(args),
         "help" | "?" => Command::Help,
         "quit" | "exit" | "q" => Command::Quit,

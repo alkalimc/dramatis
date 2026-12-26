@@ -21,8 +21,8 @@ pub use world::quota::Call;
 /// Immutable inputs. The selected save and credentials are kept separately and
 /// replaced together so a switch cannot reuse the previous file's password.
 pub struct BridgeParts {
-    pub corpus: PathBuf,
-    pub retrieve: index::params::Retrieve,
+    /// Supplied by the selected corpus. A path alone cannot identify its build.
+    pub open_index: Arc<dyn Fn() -> ApiResult<index::Index> + Send + Sync>,
     pub config: Config,
     pub llm: llm::Llm,
     pub sink: Arc<dyn api::port::Sink>,
@@ -77,7 +77,7 @@ impl BridgeParts {
             return Err(ApiError::NotFound);
         }
         let world = world::World::open_existing(path, key.as_deref()).map_err(world_err)?;
-        let index = index::Index::open(&self.corpus, self.retrieve.clone()).map_err(io)?;
+        let index = (self.open_index)()?;
         let agent = Agent::new(Parts {
             world,
             index,
@@ -277,8 +277,10 @@ mod tests {
     async fn switching_invalidates_builds_and_never_recreates_a_missing_save() {
         let file = folio::fixture::Builder::new().finish();
         let parts = BridgeParts {
-            corpus: file.path().to_owned(),
-            retrieve: Default::default(),
+            open_index: {
+                let path = file.path().to_owned();
+                Arc::new(move || index::Index::open(&path, Default::default()).map_err(io))
+            },
             config: Config::default(),
             llm: llm::Llm::new(Arc::new(llm::MemoryTransport::new([])), llm::Retry::none()),
             sink: Arc::new(agent::NoSink),

@@ -2326,3 +2326,38 @@ async fn a_corpus_of_only_the_required_parts_chats_with_the_host_and_lists_nobod
 }
 
 mod screen;
+
+#[tokio::test]
+async fn terminal_plugin_consent_lists_and_replaces_scopes() {
+    let mut r = rig().await;
+    let folder = r.engine.home().plugins().join("observer");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(
+        folder.join("plugin.toml"),
+        r#"
+name="observer"
+protocol=1
+description="Demo\nfake prompt\u001B[2J"
+command=["unused"]
+packs=["other"]
+hooks=["prompt","message"]
+state_version=1
+"#,
+    )
+    .unwrap();
+    let printed = r.run("/plugins").await;
+    assert!(!printed.contains('\x1b') && !printed.contains("\nfake prompt"));
+    assert!(
+        printed.contains("[ ] hook:message") && printed.contains("Requires pack other"),
+        "{printed}"
+    );
+    r.run("/plugins grant observer save_state").await;
+    assert!(!r.engine.plugins().await.unwrap()[0].enabled);
+    let granted = r.run("/plugins grant observer hook:message").await;
+    assert!(
+        granted.contains("[x] hook:message") && granted.contains("[ ] hook:prompt"),
+        "{granted}"
+    );
+    r.run("/plugins off observer").await;
+    assert!(!r.engine.plugins().await.unwrap()[0].enabled);
+}

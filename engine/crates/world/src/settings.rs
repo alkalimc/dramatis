@@ -30,6 +30,7 @@ pub fn voice_key(person: &PersonId) -> String {
 /// brings up to date, so a key added above is also listed here (a test checks it).
 pub fn is_known(key: &str) -> bool {
     key.starts_with(VOICE_PREFIX)
+        || crate::plugin_state::reserved(key)
         || [
             USER_NAME,
             USER_BIRTHDAY,

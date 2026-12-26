@@ -19,17 +19,39 @@ impl Engine {
                 hooks: l.hooks,
                 tools: l.tools,
                 enabled: l.enabled,
-                inactive: l.inactive,
+                requested: l.requested,
+                granted: l.granted,
+                inactive: l.inactive.map(|issue| {
+                    use plugin_api::InactiveCode::*;
+                    api::views::PluginIssue {
+                        code: match issue.code {
+                            App => "app",
+                            NoPack => "no_pack",
+                            Pack => "pack",
+                            PackVersion => "pack_version",
+                            Extension => "extension",
+                        }
+                        .into(),
+                        subject: issue.subject,
+                        required: issue.required,
+                        actual: issue.actual,
+                    }
+                }),
                 problem: l.problem,
                 status: l.status,
             })
             .collect()
     }
 
-    pub(crate) fn set_plugin_enabled_impl(&self, name: &str, enabled: bool) -> ApiResult<()> {
+    pub(crate) fn set_plugin_enabled_impl(
+        &self,
+        name: &str,
+        enabled: bool,
+        grants: &[String],
+    ) -> ApiResult<()> {
         self.ports
             .plugins
-            .set_enabled(name, enabled)
+            .configure(name, enabled, grants)
             .map_err(|e| match e {
                 plugin_api::Error::Unknown(_) => ApiError::NotFound,
                 plugin_api::Error::Invalid(_) => ApiError::Invalid {

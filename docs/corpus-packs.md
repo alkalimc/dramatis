@@ -289,6 +289,10 @@ voice = Extension(version=1, persons=profile)
 
 A normal `./forge build` validates the data against the newly built roster. For static maps only, close clients using the file and run `./forge extensions` from `forge/` to replace the extension entry in an existing file of the same format, pack name and release. An empty mapping removes it. The update preserves personas and units, refreshes the build fingerprint and keeps a matching lexical cache usable. An error rolls back the change. A new fingerprint invalidates the derived model log cache on reopen. Stored messages and saves keep their format. `./forge wording` leaves extension data alone. Older files need no conversion.
 
+### Replacing an open corpus
+
+Publish a completed file by atomic replacement and reopen it in the app. Each open connection holds a read snapshot. Lazy readers check file identity, release and build fingerprint against the original selection and refuse a different build. Avoid editing an open SQLite file in place. A reader can hold a lock while it uses the old build.
+
 ### Chat and save compatibility
 
 Pack identity, content release, chat client release and SQLite layout have separate meanings. Keep the pack name stable across releases. A pack may add either or both rules when its authors know the supported releases.

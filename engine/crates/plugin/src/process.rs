@@ -222,6 +222,18 @@ impl Proc {
         params: Value,
         deadline: Instant,
     ) -> Result<Value, Fail> {
+        let id = self.begin_call(method, params, deadline)?;
+        self.wait_reply(id, deadline)
+    }
+
+    /// Separate nonblocking enqueue from waiting for IPC so authorization
+    /// can be revoked immediately after the handoff.
+    pub(crate) fn begin_call(
+        &mut self,
+        method: &str,
+        params: Value,
+        deadline: Instant,
+    ) -> Result<u64, Fail> {
         if Instant::now() >= deadline {
             return Err(Fail::Timeout);
         }
@@ -229,6 +241,10 @@ impl Proc {
         let id = self.next;
         let line = json!({"id": id, "method": method, "params": params});
         self.send(&line, false)?;
+        Ok(id)
+    }
+
+    pub(crate) fn wait_reply(&mut self, id: u64, deadline: Instant) -> Result<Value, Fail> {
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {

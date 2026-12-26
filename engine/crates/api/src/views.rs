@@ -102,6 +102,15 @@ pub struct UpdateStatus {
     pub asked: bool,
 }
 
+/// Stable codes let each client render its own wording, with a fallback for new codes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct PluginIssue {
+    pub code: String,
+    pub subject: String,
+    pub required: String,
+    pub actual: Option<String>,
+}
+
 /// One plugin folder, as the settings list shows it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct PluginInfo {
@@ -115,7 +124,9 @@ pub struct PluginInfo {
     pub tools: Vec<String>,
     pub enabled: bool,
     /// An unmet dependency for this corpus or app. The stored switch is unchanged.
-    pub inactive: Option<String>,
+    pub inactive: Option<PluginIssue>,
+    pub requested: Vec<String>,
+    pub granted: Vec<String>,
     /// Why the manifest cannot be used; such a plugin cannot be turned on.
     pub problem: Option<String>,
     /// The last failure of a running plugin, or that it was stopped after repeated ones.

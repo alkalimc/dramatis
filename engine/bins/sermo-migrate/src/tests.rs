@@ -742,3 +742,27 @@ fn migration_preserves_dependencies_and_cannot_rebind_a_named_save() {
     assert_eq!(stamp.pack_range.as_deref(), Some(">=1.0.0, <2.0.0"));
     assert_eq!(stamp.pack_fingerprint.as_deref(), Some("old"));
 }
+
+#[test]
+fn unknown_plugin_preferences_survive_migration_without_any_plugin() {
+    let d = Dir::new("plugin");
+    let src = d.path("src.sqlite");
+    let out = d.path("out.sqlite");
+    ladder_save(&src, world::SCHEMA_VERSION, None);
+    let db = World::open_existing(&src, None).unwrap();
+    world::plugin_state::replace(
+        &db,
+        "uninstalled",
+        &serde_json::Value::Null,
+        99,
+        &serde_json::json!({"v":42}),
+    )
+    .unwrap();
+    drop(db);
+    convert(&src, &out, None, None, false).unwrap();
+    let migrated = World::open_existing(&out, None).unwrap();
+    assert_eq!(
+        world::plugin_state::read(&migrated, "uninstalled").unwrap(),
+        serde_json::json!({"version":99,"data":{"v":42}})
+    );
+}

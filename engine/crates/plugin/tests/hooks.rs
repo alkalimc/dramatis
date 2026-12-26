@@ -117,9 +117,11 @@ fn disabled_by_default_and_listed() {
     assert!(h.set_enabled("nope", true).is_err());
     h.set_enabled("dice", true).unwrap();
     assert!(h.list(Some(Fixture.pack()))[1].enabled);
-    // A second host over the same folder sees the same choice.
-    assert_eq!(host(&dir).tools(Audience::Persons, Fixture.pack()).len(), 1);
+    // A second client must not offer stale tools after the first revokes access.
+    let other = host(&dir);
+    assert_eq!(other.tools(Audience::Persons, Fixture.pack()).len(), 1);
     h.set_enabled("dice", false).unwrap();
+    assert!(other.tools(Audience::Persons, Fixture.pack()).is_empty());
     assert!(h.tools(Audience::Persons, Fixture.pack()).is_empty());
 }
 
@@ -380,7 +382,7 @@ fn concurrent_settings_changes_do_not_overwrite_each_other() {
     let h = host(&dir);
     let names = ["a", "b", "c", "d", "e"];
     for name in names {
-        script(&dir, "unused", name, "[]", 100, "");
+        script(&dir, "unused", name, "['message']", 100, "");
     }
     let barrier = std::sync::Barrier::new(names.len());
     std::thread::scope(|scope| {
@@ -468,12 +470,9 @@ description = "Choose a cue."
     }
     let old_host = Host::new(dir.clone(), None, "1.1.0");
     assert!(old_host.tools(Audience::Persons, &toy).is_empty());
-    assert!(
-        old_host.list(Some(&toy))[0]
-            .inactive
-            .as_ref()
-            .unwrap()
-            .contains("app")
+    assert_eq!(
+        old_host.list(Some(&toy))[0].inactive.as_ref().unwrap().code,
+        plugin_api::InactiveCode::App
     );
     assert!(h.list(None)[0].inactive.is_some());
     for bad in [
@@ -494,4 +493,164 @@ description = "Choose a cue."
     assert!(!h.list(Some(&toy))[0].enabled);
     assert!(h.tools(Audience::Persons, &toy).is_empty());
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn saved_consent_never_expands_to_new_hooks_tools_or_fields() {
+    use plugin_api::Hooks;
+    let dir = home("auth");
+    let folder = dir.join("sample");
+    std::fs::create_dir_all(&folder).unwrap();
+    let file = folder.join("plugin.toml");
+    let initial = r#"name="sample"
+protocol=1
+command=["unused"]
+hooks=["message"]"#;
+    std::fs::write(&file, initial).unwrap();
+    let h = host(&dir);
+    h.configure("sample", true, &["hook:message".into()])
+        .unwrap();
+    let upgraded = initial.replace("[\"message\"]", "[\"message\",\"prompt\",\"tool_result\"]");
+    std::fs::write(
+        &file,
+        format!(
+            r#"{upgraded}
+channel_members=true
+state_version=1
+extension="voice"
+[[tools]]
+name="cue"
+description="Choose"
+audience="host""#
+        ),
+    )
+    .unwrap();
+    let listing = h.list(Some(Fixture.pack())).remove(0);
+    assert_eq!(listing.granted, ["hook:message"]);
+    assert_eq!(listing.requested.len(), 7);
+    assert!(h.interested(plugin_api::Hook::Message));
+    assert!(!h.interested(plugin_api::Hook::Prompt));
+    assert!(h.tools(Audience::Host, Fixture.pack()).is_empty());
+    assert_eq!(
+        h.call_tool(Audience::Host, "sample__cue", "{}", &Fixture),
+        Err(Fail::Off)
+    );
+    assert!(
+        h.configure("sample", true, &["tool:cue:all".into()])
+            .is_err()
+    );
+    h.configure("sample", true, &["tool:cue:host".into()])
+        .unwrap();
+    assert!(!h.interested(plugin_api::Hook::Message));
+    assert_eq!(h.tools(Audience::Host, Fixture.pack()).len(), 1);
+    let text = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, text.replace("audience=\"host\"", "audience=\"all\"")).unwrap();
+    assert!(
+        host(&dir)
+            .tools(Audience::Persons, Fixture.pack())
+            .is_empty()
+    );
+}
+
+#[test]
+fn revocation_from_another_client_covers_handshake_and_delayed_replies() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    struct Pref(AtomicBool);
+    impl Context for Pref {
+        fn pack(&self) -> &PackInfo {
+            Fixture.pack()
+        }
+        fn fields(&self, _: Option<&str>) -> serde_json::Value {
+            json!({})
+        }
+        fn state(&self) -> Option<&dyn plugin_api::State> {
+            Some(self)
+        }
+    }
+    impl plugin_api::State for Pref {
+        fn read(&self, _: &str) -> Result<serde_json::Value, plugin_api::StateUnavailable> {
+            Ok(json!(null))
+        }
+        fn replace(
+            &self,
+            _: &str,
+            _: &serde_json::Value,
+            _: u16,
+            _: &serde_json::Value,
+        ) -> Result<(), plugin_api::StateUnavailable> {
+            self.0.store(true, Ordering::SeqCst);
+            Ok(())
+        }
+    }
+    let Some(py) = python() else { return };
+    for stage in ["initialize", "prompt"] {
+        let dir = home(stage);
+        let folder = dir.join("sample");
+        script(
+            &dir,
+            py,
+            "sample",
+            "['prompt']",
+            3000,
+            &format!(
+                r#"
+import sys, json, time, pathlib
+for line in sys.stdin:
+    msg = json.loads(line)
+    method = msg["method"]
+    pathlib.Path(method).touch()
+    if method == "{stage}":
+        for _ in range(500):
+            if pathlib.Path("go").exists(): break
+            time.sleep(0.01)
+    print(json.dumps({{"id":msg["id"],"result":{{"lines":["stale"],"state":{{}}}}}}),flush=True)
+"#
+            ),
+        );
+        let manifest = folder.join("plugin.toml");
+        let old = std::fs::read_to_string(&manifest).unwrap();
+        std::fs::write(manifest, format!("{old}\nstate_version=1")).unwrap();
+        let a = host(&dir);
+        a.set_enabled("sample", true).unwrap();
+        let b = host(&dir);
+        let pref = Pref(AtomicBool::new(false));
+        std::thread::scope(|s| {
+            let call = s.spawn(|| a.prompt_lines("secret", &pref));
+            for _ in 0..400 {
+                if folder.join(stage).exists() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            assert!(folder.join(stage).exists());
+            b.configure("sample", false, &[]).unwrap();
+            // An identical new grant must not reactivate an old payload.
+            if stage == "initialize" {
+                b.set_enabled("sample", true).unwrap();
+            }
+            std::fs::write(folder.join("go"), "").unwrap();
+            assert!(call.join().unwrap().is_empty());
+        });
+        assert!(!pref.0.load(Ordering::SeqCst));
+        if stage == "initialize" {
+            assert!(!folder.join("prompt").exists());
+        }
+    }
+}
+
+#[test]
+fn simultaneous_clients_keep_unrelated_permissions() {
+    let dir = home("two-clients");
+    for name in ["a", "b"] {
+        script(&dir, "unused", name, "['message']", 1000, "");
+    }
+    let a = host(&dir);
+    let b = host(&dir);
+    a.set_enabled("a", true).unwrap();
+    std::thread::scope(|s| {
+        s.spawn(|| a.configure("a", false, &[]).unwrap());
+        s.spawn(|| b.configure("b", true, &["hook:message".into()]).unwrap());
+    });
+    let list = a.list(Some(Fixture.pack()));
+    assert!(!list[0].enabled && list[1].enabled);
 }

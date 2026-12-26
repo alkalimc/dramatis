@@ -134,6 +134,7 @@ anything else       send it to the current channel
 /stats              model calls made in this session
 /about [check]      version, author, source and whether a newer version is out;
                     check asks the release page now
+/plugins             review permissions, grant access or disable a plugin
 /storage [clear avatars|audio|all]  disk use by kind; empty the avatar or audio cache
 /help, /quit        this text; leave (Ctrl-D also works)
 Short forms: /ls /t /g /c /lib /time /mem /h /r /src /s /? /open /exit /q
@@ -582,6 +583,13 @@ line is one message.",
         "cli.storage.ask",
         "clear {size} of cached files? Saves and the corpus stay. (y/n)",
     ),
+    (
+        "cli.plugins.usage",
+        "/plugins lists permissions. Use /plugins grant NAME SCOPE... to replace grants or /plugins off NAME to disable.",
+    ),
+    ("cli.plugins.list", "{name} ({status})  {description}"),
+    ("cli.plugins.on", "enabled"),
+    ("cli.plugins.off", "disabled"),
     ("cli.storage.clearable", "(/storage clear)"),
     ("cli.storage.files", "{n} files"),
     ("cli.storage.save", "  save {name}: {size}"),

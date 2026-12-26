@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
-use plugin_api::PackInfo;
+use plugin_api::{Inactive, InactiveCode, PackInfo};
 use semver::{Version, VersionReq};
 use serde::Deserialize;
 use serde_json::Value;
@@ -48,6 +48,10 @@ pub struct Manifest {
     pub requires_app: Option<VersionReq>,
     pub extension_versions: Vec<u16>,
     pub extension: Option<String>,
+    share_extension: bool,
+    pub(crate) approval_revision: u64,
+    pub channel_members: bool,
+    pub state_version: Option<u16>,
     pub name: String,
     pub version: String,
     pub description: String,
@@ -94,6 +98,9 @@ struct Raw {
     requires_app: Option<String>,
     extension_versions: Option<Vec<u16>>,
     extension: Option<String>,
+    #[serde(default)]
+    channel_members: bool,
+    state_version: Option<u16>,
     command: Vec<String>,
     #[serde(default)]
     hooks: Vec<Hook>,
@@ -238,6 +245,15 @@ impl Manifest {
                 audience: t.audience,
             });
         }
+        if raw.state_version.is_some()
+            && (raw.state_version == Some(0)
+                || (tools.is_empty()
+                    && !hooks
+                        .iter()
+                        .any(|h| matches!(h, Hook::Prompt | Hook::ToolResult))))
+        {
+            return Err("state_version needs a positive version and a request hook or tool".into());
+        }
         let timeout_ms = raw
             .timeout_ms
             .unwrap_or(TIMEOUT_DEFAULT_MS)
@@ -247,6 +263,10 @@ impl Manifest {
             requires_app,
             extension_versions: raw.extension_versions.unwrap_or_default(),
             extension: raw.extension,
+            share_extension: true,
+            approval_revision: 0,
+            channel_members: raw.channel_members,
+            state_version: raw.state_version,
             name: raw.name,
             version: raw.version,
             description: raw.description,
@@ -259,17 +279,27 @@ impl Manifest {
 
     /// The same decision drives Settings, discovery, hooks and direct dispatch.
     /// A name-only allowlist accepts old corpora with no comparable release.
-    pub fn inactive(&self, app: &str, pack: Option<&PackInfo>) -> Option<String> {
+    pub fn inactive(&self, app: &str, pack: Option<&PackInfo>) -> Option<Inactive> {
         let matches = |req: &VersionReq, release: &str| {
             Version::parse(release.trim()).is_ok_and(|v| req.matches(&v))
         };
         if let Some(req) = &self.requires_app
             && !matches(req, app)
         {
-            return Some(format!("Requires app {req} (running {app})"));
+            return Some(Inactive {
+                code: InactiveCode::App,
+                subject: String::new(),
+                required: req.to_string(),
+                actual: Some(app.into()),
+            });
         }
         let Some(pack) = pack else {
-            return Some("No compatible corpus is open".into());
+            return Some(Inactive {
+                code: InactiveCode::NoPack,
+                subject: String::new(),
+                required: String::new(),
+                actual: None,
+            });
         };
         if !self.packs.is_empty() {
             let Some(req) = self.packs.get(&pack.name) else {
@@ -279,15 +309,22 @@ impl Manifest {
                     .map(String::as_str)
                     .collect::<Vec<_>>()
                     .join(", ");
-                return Some(format!("Requires pack {names} (open {})", pack.name));
+                return Some(Inactive {
+                    code: InactiveCode::Pack,
+                    subject: String::new(),
+                    required: names,
+                    actual: Some(pack.name.clone()),
+                });
             };
             if let Some(req) = req
                 && !matches(req, &pack.version)
             {
-                return Some(format!(
-                    "Requires {} {req} (open {})",
-                    pack.name, pack.version
-                ));
+                return Some(Inactive {
+                    code: InactiveCode::PackVersion,
+                    subject: pack.name.clone(),
+                    required: req.to_string(),
+                    actual: Some(pack.version.clone()).filter(|v| !v.trim().is_empty()),
+                });
             }
         }
         if let Some(namespace) = &self.extension
@@ -295,14 +332,78 @@ impl Manifest {
         {
             let current = pack.extensions.get(namespace);
             if !current.is_some_and(|v| self.extension_versions.contains(v)) {
-                let got = current.map_or_else(|| "missing".into(), u16::to_string);
-                return Some(format!(
-                    "Requires extension {namespace} {:?} (found {got})",
-                    self.extension_versions
-                ));
+                return Some(Inactive {
+                    code: InactiveCode::Extension,
+                    subject: namespace.clone(),
+                    required: self
+                        .extension_versions
+                        .iter()
+                        .map(u16::to_string)
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                    actual: current.map(u16::to_string),
+                });
             }
         }
         None
+    }
+
+    /// Each tool grant covers one local name and its declared audience.
+    fn tool_scope(t: &Tool) -> String {
+        let audience = match t.audience {
+            Audience::All => "all",
+            Audience::Host => "host",
+            Audience::Persons => "persons",
+        };
+        format!("tool:{}:{audience}", t.name)
+    }
+
+    pub fn requested(&self) -> Vec<String> {
+        let mut scopes: Vec<_> = self
+            .hooks
+            .iter()
+            .map(|h| format!("hook:{}", h.name()))
+            .collect();
+        scopes.extend(self.tools.iter().map(Self::tool_scope));
+        if self.share_extension
+            && let Some(ns) = &self.extension
+        {
+            scopes.push(format!("extension:{ns}"));
+        }
+        if self.channel_members {
+            scopes.push("channel_members".into());
+        }
+        if self.state_version.is_some() {
+            scopes.push("save_state".into());
+        }
+        scopes
+    }
+
+    /// Only this reduced manifest may enter the dispatcher or a child process.
+    pub(crate) fn restricted(&self, grants: &std::collections::BTreeSet<String>) -> Self {
+        let mut m = self.clone();
+        m.hooks
+            .retain(|h| grants.contains(&format!("hook:{}", h.name())));
+        m.tools.retain(|t| grants.contains(&Self::tool_scope(t)));
+        m.share_extension = self
+            .extension
+            .as_ref()
+            .is_some_and(|ns| grants.contains(&format!("extension:{ns}")));
+        m.channel_members &= grants.contains("channel_members");
+        if !grants.contains("save_state") {
+            m.state_version = None;
+        }
+        m
+    }
+
+    pub(crate) fn context(&self, context: &dyn plugin_api::Context) -> Value {
+        let mut fields = context.fields(self.extension.as_deref().filter(|_| self.share_extension));
+        if !self.channel_members
+            && let Some(channel) = fields.get_mut("channel").and_then(Value::as_object_mut)
+        {
+            channel.remove("persons");
+        }
+        fields
     }
 
     pub fn takes(&self, hook: Hook) -> bool {

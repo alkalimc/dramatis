@@ -36,7 +36,91 @@ pub struct Person {
     pub pronoun: Option<api::types::Pronoun>,
 }
 
+/// A selected corpus or its refusal. The engine and every lazy reader
+/// share this selection, even if the file at its path later changes.
+pub struct Selection {
+    pub(crate) corpus: Option<std::sync::Arc<Corpus>>,
+    pub(crate) state: CorpusState,
+}
+
+impl Selection {
+    pub fn open(path: Option<&Path>, retrieve: index::params::Retrieve, prompts: &Path) -> Self {
+        let Some(path) = path else {
+            return Self {
+                corpus: None,
+                state: CorpusState::Missing,
+            };
+        };
+        match Corpus::open(path, retrieve, prompts) {
+            Ok(c) => Self {
+                state: CorpusState::Loaded { name: c.name() },
+                corpus: Some(c.into()),
+            },
+            Err(e) => Self {
+                corpus: None,
+                state: refusal(&e),
+            },
+        }
+    }
+
+    pub fn handle(&self) -> Option<std::sync::Arc<Corpus>> {
+        self.corpus.clone()
+    }
+}
+
+#[derive(PartialEq)]
+struct BuildStamp {
+    file: FileStamp,
+    wal: Option<FileStamp>,
+}
+
+impl BuildStamp {
+    fn read(path: &Path) -> Option<Self> {
+        let file = FileStamp::read(path)?;
+        let mut log = path.canonicalize().ok()?.into_os_string();
+        log.push("-wal");
+        let wal = FileStamp::read(Path::new(&log)).filter(|w| w.bytes != 0);
+        Some(Self { file, wal })
+    }
+}
+
+#[derive(PartialEq)]
+struct FileStamp {
+    bytes: u64,
+    modified: Option<std::time::SystemTime>,
+    created: Option<std::time::SystemTime>,
+    #[cfg(unix)]
+    identity: (u64, u64),
+}
+
+impl FileStamp {
+    fn read(path: &Path) -> Option<Self> {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+        let m = path.metadata().ok()?;
+        Some(Self {
+            bytes: m.len(),
+            modified: m.modified().ok(),
+            created: m.created().ok(),
+            #[cfg(unix)]
+            identity: (m.dev(), m.ino()),
+        })
+    }
+}
+
+/// Pin a read snapshot on each product connection. Atomic replacement is
+/// still possible, but an open session cannot mix rows from different builds.
+fn pin(folio: &Folio) -> folio::Result<()> {
+    folio
+        .conn()
+        .execute_batch("BEGIN DEFERRED; SELECT count(*) FROM sqlite_schema;")?;
+    Ok(())
+}
+
+const REOPEN: &str = "The corpus file changed. Reopen the corpus before continuing.";
+
 pub struct Corpus {
+    file_stamp: BuildStamp,
     pub manifest: Manifest,
     pub(crate) plugin_pack: plugin_api::PackInfo,
     path: PathBuf,
@@ -116,7 +200,9 @@ impl Corpus {
         retrieve: index::params::Retrieve,
         prompts_dir: &Path,
     ) -> Result<Self, folio::Error> {
+        let before = BuildStamp::read(path);
         let folio = Folio::open(path)?;
+        pin(&folio)?;
         let manifest = folio.manifest().clone();
         projection::compatibility::check_chat(&manifest)?;
 
@@ -179,16 +265,23 @@ impl Corpus {
             .manifest_string("host_avatar_url")?
             .unwrap_or_default();
 
+        let extensions = folio
+            .extensions()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(k, e)| (k, e.version.get()))
+            .collect();
+        let file_stamp = before
+            .filter(|stamp| BuildStamp::read(path).as_ref() == Some(stamp))
+            .ok_or_else(|| folio::Error::UnmetRequirement {
+                requirement: REOPEN.into(),
+            })?;
         Ok(Self {
+            file_stamp,
             plugin_pack: plugin_api::PackInfo {
                 name: manifest.pack.clone(),
                 version: manifest.pack_version.clone(),
-                extensions: folio
-                    .extensions()
-                    .unwrap_or_default()
-                    .into_iter()
-                    .map(|(k, e)| (k, e.version.get()))
-                    .collect(),
+                extensions,
             },
             manifest,
             path: path.to_path_buf(),
@@ -329,18 +422,42 @@ impl Corpus {
         f(&folio).map_err(io)
     }
 
+    /// Both the library and the lazy agent open from this selection.
+    /// Check the file on both sides of open, including legacy builds with no fingerprint.
+    fn open_index(&self, params: index::params::Retrieve) -> Result<Index, String> {
+        let unchanged = || BuildStamp::read(&self.path).as_ref() == Some(&self.file_stamp);
+        if !unchanged() {
+            return Err(REOPEN.into());
+        }
+        let folio = Folio::open(&self.path).map_err(|e| e.to_string())?;
+        pin(&folio).map_err(|e| e.to_string())?;
+        let m = folio.manifest();
+        if !unchanged()
+            || m.pack != self.manifest.pack
+            || m.pack_version != self.manifest.pack_version
+            || m.build_fingerprint != self.manifest.build_fingerprint
+        {
+            return Err(REOPEN.into());
+        }
+        projection::compatibility::check_chat(m).map_err(|e| e.to_string())?;
+        Index::new(folio, params).map_err(|e| e.to_string())
+    }
+
+    pub fn agent_index(&self) -> ApiResult<Index> {
+        self.open_index(self.retrieve.clone())
+            .map_err(|detail| ApiError::Io { detail })
+    }
+
     /// Run against the retrieval index, building it first if nobody has yet.
     pub fn with_index<R>(&self, f: impl FnOnce(&Index) -> index::Result<R>) -> ApiResult<R> {
         let slot = self.index.get_or_init(|| {
             // Lists render hits only. The reader asks for context via get(id, around).
             let mut params = self.retrieve.clone();
             params.neighbours = 0;
-            Index::open(&self.path, params)
-                .map(|index| {
-                    index.warm_in_background();
-                    Mutex::new(index)
-                })
-                .map_err(|e| e.to_string())
+            self.open_index(params).map(|index| {
+                index.warm_in_background();
+                Mutex::new(index)
+            })
         });
         let index = slot.as_ref().map_err(|detail| ApiError::Io {
             detail: detail.clone(),
@@ -478,4 +595,72 @@ mod tests {
             "https://s.example/f?name=x_y&w=1"
         );
     }
+}
+
+#[test]
+fn replaced_file_cannot_supply_either_lazy_index() {
+    let file = folio::fixture::Builder::new().finish();
+    let new = folio::fixture::Builder::new()
+        .manifest("pack_version", r#""1.5.0""#)
+        .finish();
+    let dir = file.path().parent().unwrap();
+    let c = Corpus::open(file.path(), Default::default(), &dir.join("absent")).unwrap();
+    let next = file.path().with_extension("next");
+    std::fs::copy(new.path(), &next).unwrap();
+    std::fs::rename(next, file.path()).unwrap();
+    assert!(matches!(c.agent_index(), Err(ApiError::Io{detail}) if detail == REOPEN));
+    assert!(matches!(c.with_index(|_| Ok(())), Err(ApiError::Io{detail}) if detail == REOPEN));
+    let reopened = Corpus::open(file.path(), Default::default(), &dir.join("absent")).unwrap();
+    assert_eq!(
+        reopened
+            .agent_index()
+            .unwrap()
+            .folio()
+            .manifest()
+            .pack_version,
+        "1.5.0"
+    );
+}
+
+#[test]
+fn warmed_library_and_agent_hold_read_snapshots() {
+    let file = folio::fixture::Builder::new().finish();
+    let writer = rusqlite::Connection::open(file.path()).unwrap();
+    writer.pragma_update(None, "journal_mode", "WAL").unwrap();
+    let c = Corpus::open(
+        file.path(),
+        Default::default(),
+        &file.path().with_extension("absent"),
+    )
+    .unwrap();
+    c.warm();
+    let agent = c.agent_index().unwrap();
+    let value = |f: &Folio| f.manifest_string("pack").unwrap();
+    let original = value(agent.folio());
+    let cold = Corpus::open(
+        file.path(),
+        Default::default(),
+        &file.path().with_extension("absent"),
+    )
+    .unwrap();
+    // A commit that only touches the WAL, leaving the release and build ID intact.
+    writer
+        .execute("INSERT OR REPLACE INTO manifest VALUES ('custom', '1')", [])
+        .unwrap();
+    assert!(matches!(cold.agent_index(), Err(ApiError::Io { detail }) if detail == REOPEN));
+    assert!(
+        matches!(cold.with_index(|_| Ok(())), Err(ApiError::Io { detail }) if detail == REOPEN)
+    );
+    writer
+        .execute(
+            "UPDATE manifest SET value = ?1 WHERE key='pack'",
+            [r#""replacement""#],
+        )
+        .unwrap();
+    assert_eq!(c.with_folio(|f| Ok(value(f))).unwrap(), original);
+    assert_eq!(
+        c.with_index(|idx| Ok(value(idx.folio()))).unwrap(),
+        original
+    );
+    assert_eq!(value(agent.folio()), original);
 }

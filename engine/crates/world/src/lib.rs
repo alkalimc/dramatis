@@ -22,6 +22,7 @@ pub mod message;
 pub mod meta;
 pub mod params;
 pub mod picture;
+pub mod plugin_state;
 pub mod presence;
 pub mod quota;
 pub mod rewind;

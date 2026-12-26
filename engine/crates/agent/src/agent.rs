@@ -128,7 +128,7 @@ pub(crate) struct HostPost {
 }
 
 pub struct Agent {
-    pub(crate) world: Mutex<World>,
+    pub(crate) world: Arc<Mutex<World>>,
     pub(crate) index: Mutex<Index>,
     pub(crate) corpus: Corpus,
     pub(crate) config: Config,
@@ -211,7 +211,7 @@ impl Agent {
         // takes a turn).
         let _ = world::log::discard_stale(&parts.world, &corpus.digest);
         Ok(Self {
-            world: Mutex::new(parts.world),
+            world: Arc::new(Mutex::new(parts.world)),
             index: Mutex::new(parts.index),
             corpus,
             config: parts.config,

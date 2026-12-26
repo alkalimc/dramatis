@@ -3,7 +3,7 @@
 
 mod settings;
 
-pub use settings::{Error, Listing, NoPlugins, Settings};
+pub use settings::{Error, Inactive, InactiveCode, Listing, NoPlugins, Settings};
 
 use serde::Deserialize;
 use serde_json::Value;
@@ -101,12 +101,31 @@ pub struct PackInfo {
     pub extensions: std::collections::BTreeMap<String, u16>,
 }
 
+/// A scoped request can exchange only the calling plugin's portable JSON.
+#[derive(Debug)]
+pub struct StateUnavailable;
+
+pub trait State {
+    fn read(&self, plugin: &str) -> Result<Value, StateUnavailable>;
+    fn replace(
+        &self,
+        plugin: &str,
+        expected: &Value,
+        version: u16,
+        data: &Value,
+    ) -> Result<(), StateUnavailable>;
+}
+
 /// A snapshot of the speaking turn, independent of the process and world locks.
 /// Projection runs on a worker, once per recipient. Only its chosen namespace
 /// and the current speaker's record may be included.
 pub trait Context: Send + Sync {
     fn pack(&self) -> &PackInfo;
     fn fields(&self, extension: Option<&str>) -> Value;
+    /// Only synchronous requests have storage. Notifications never access a database.
+    fn state(&self) -> Option<&dyn State> {
+        None
+    }
 }
 
 /// The queue owns its input until all recipients have been served.

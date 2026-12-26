@@ -162,28 +162,21 @@ impl Engine {
         password: Option<String>,
     ) -> ApiResult<Self> {
         let params = Params::load(&home.params()).map_err(io)?;
-        Self::open_configured(home, folio, ports, password, params)
+        home.create().map_err(io)?;
+        let selection =
+            corpus::Selection::open(folio.as_deref(), params.retrieve.clone(), &home.prompts());
+        Self::open_configured(home, selection, ports, password, params)
     }
 
     /// Use the same configuration snapshot as the host's other services.
     pub fn open_configured(
         home: Home,
-        folio: Option<PathBuf>,
+        selection: corpus::Selection,
         ports: Ports,
         password: Option<String>,
         params: Params,
     ) -> ApiResult<Self> {
-        home.create().map_err(io)?;
-        let (corpus, state) = match folio {
-            None => (None, CorpusState::Missing),
-            Some(path) => match Corpus::open(&path, params.retrieve.clone(), &home.prompts()) {
-                Ok(c) => {
-                    let state = CorpusState::Loaded { name: c.name() };
-                    (Some(Arc::new(c)), state)
-                }
-                Err(e) => (None, corpus::refusal(&e)),
-            },
-        };
+        let corpus::Selection { corpus, state } = selection;
         let endpoints = match std::fs::read_to_string(home.endpoints()) {
             Ok(text) => Endpoints::from_toml(&text).map_err(io)?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Endpoints::default(),
@@ -670,8 +663,13 @@ impl Api for Engine {
     async fn plugins(&self) -> ApiResult<Vec<PluginInfo>> {
         Ok(self.plugins_impl())
     }
-    async fn set_plugin_enabled(&self, name: String, enabled: bool) -> ApiResult<()> {
-        self.set_plugin_enabled_impl(&name, enabled)
+    async fn set_plugin_enabled(
+        &self,
+        name: String,
+        enabled: bool,
+        grants: Vec<String>,
+    ) -> ApiResult<()> {
+        self.set_plugin_enabled_impl(&name, enabled, &grants)
     }
     async fn set_auto_update_check(&self, auto: bool) -> ApiResult<()> {
         self.home.set_auto_update_check(auto).map_err(io)
