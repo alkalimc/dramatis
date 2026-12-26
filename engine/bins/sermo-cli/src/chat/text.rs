@@ -528,6 +528,18 @@ line is one message.",
         "  it was last opened with another release of the corpus pack",
     ),
     (
+        "cli.save.drift.pack_out_of_range",
+        "  a pack release falls outside the supported range",
+    ),
+    (
+        "cli.save.drift.other_pack_build",
+        "  the content changed within this corpus release",
+    ),
+    (
+        "cli.save.drift.blocked",
+        "Select a compatible corpus before opening this save.",
+    ),
+    (
         "cli.save.drift.ask",
         "Load it anyway? Loading brings it up to this version; chats and memories are kept. (y/n)",
     ),

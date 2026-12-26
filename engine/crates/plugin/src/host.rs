@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use plugin_api::{Context, Hooks, Notification, Settings, ToolError};
+use plugin_api::{Context, Hooks, Notification, PackInfo, Settings, ToolError};
 pub use plugin_api::{Error, Listing, MESSAGE_CHARS, ToolDecl, clip};
 use serde_json::{Value, json};
 
@@ -119,7 +119,7 @@ impl Host {
     // ---- discovery and settings ----
 
     /// Every folder of the plugins folder with its state, read afresh.
-    pub fn list(&self) -> Vec<Listing> {
+    pub fn list(&self, pack: Option<&PackInfo>) -> Vec<Listing> {
         self.inner.refresh(true);
         let snap = lock(&self.inner.snapshot);
         snap.found
@@ -135,6 +135,7 @@ impl Host {
                         hooks: m.hooks.iter().map(|h| h.name().to_owned()).collect(),
                         tools: m.tools.iter().map(|t| m.full_name(t)).collect(),
                         enabled,
+                        inactive: m.inactive(&self.inner.version, pack),
                         problem: None,
                         status: enabled.then_some(status).flatten(),
                     },
@@ -144,7 +145,8 @@ impl Host {
                         description: String::new(),
                         hooks: Vec::new(),
                         tools: Vec::new(),
-                        enabled: false,
+                        enabled,
+                        inactive: None,
                         problem: Some(e.clone()),
                         status: None,
                     },
@@ -186,11 +188,11 @@ impl Host {
 
     /// The tools of enabled plugins offered to `session` (`Host` or `Persons`), in a
     /// fixed order: by plugin name, then as declared. Starts no process.
-    pub fn tools(&self, session: Audience, pack: &str) -> Vec<ToolDecl> {
+    pub fn tools(&self, session: Audience, pack: &PackInfo) -> Vec<ToolDecl> {
         self.inner
             .enabled_manifests(None)
             .iter()
-            .filter(|m| m.accepts(pack))
+            .filter(|m| m.inactive(&self.inner.version, Some(pack)).is_none())
             .flat_map(|m| {
                 m.tools
                     .iter()
@@ -289,7 +291,8 @@ impl Host {
             .into_iter()
             .find(|m| {
                 m.name == plugin
-                    && m.accepts(context.pack())
+                    && m.inactive(&self.inner.version, Some(context.pack()))
+                        .is_none()
                     && m.tools
                         .iter()
                         .any(|t| t.name == tool && t.audience.includes(session))
@@ -344,8 +347,8 @@ impl Host {
 }
 
 impl Settings for Host {
-    fn list(&self) -> Vec<Listing> {
-        Host::list(self)
+    fn list(&self, pack: Option<&PackInfo>) -> Vec<Listing> {
+        Host::list(self, pack)
     }
 
     fn set_enabled(&self, name: &str, on: bool) -> Result<(), Error> {
@@ -366,7 +369,7 @@ impl Hooks for Host {
             })
     }
 
-    fn tools(&self, session: Audience, pack: &str) -> Vec<ToolDecl> {
+    fn tools(&self, session: Audience, pack: &PackInfo) -> Vec<ToolDecl> {
         Host::tools(self, session, pack)
     }
 
@@ -510,11 +513,13 @@ impl Inner {
     }
 
     /// Enabled, running-capable plugins that take `hook`.
-    fn hooked(&self, hook: Hook, pack: &str, queued: Option<Instant>) -> Vec<Arc<Manifest>> {
+    fn hooked(&self, hook: Hook, pack: &PackInfo, queued: Option<Instant>) -> Vec<Arc<Manifest>> {
         self.enabled_manifests(queued)
             .into_iter()
             .filter(|m| {
-                m.accepts(pack) && m.takes(hook) && !lock(&self.slot(&m.name).health).stopped
+                m.takes(hook)
+                    && m.inactive(&self.version, Some(pack)).is_none()
+                    && !lock(&self.slot(&m.name).health).stopped
             })
             .collect()
     }
@@ -643,10 +648,10 @@ mod tests {
         let queued = Instant::now();
         let old = host
             .inner
-            .hooked(Hook::Message, "toy", Some(queued))
+            .hooked(Hook::Message, &PackInfo::default(), Some(queued))
             .pop()
             .unwrap();
-        host.list();
+        host.list(None);
         assert!(Arc::ptr_eq(&old, &host.inner.enabled_manifests(None)[0]));
         host.set_enabled("probe", false).unwrap();
         host.set_enabled("probe", true).unwrap();

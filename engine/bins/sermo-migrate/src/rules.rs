@@ -50,7 +50,7 @@ Dropped:
                    the pointer into that log
   task             the removed request model (1.0.0 to 1.0.3), with the openings
                    (conclusion, pinned) and sessions (ask) that belonged to it
-  save_meta keys   any key other than app_version, pack, pack_version
+  save_meta keys   unrecognised keys outside the save version record
   any other table the current layout does not have
 ";
 
@@ -65,7 +65,7 @@ pub struct Dropped {
     pub tables: Vec<(String, i64)>,
 }
 
-const META_KEYS: [&str; 3] = ["app_version", "pack", "pack_version"];
+const META_KEYS: &[&str] = world::meta::KEYS;
 
 fn count(conn: &Connection, table: &str) -> rusqlite::Result<i64> {
     conn.query_row(&format!("SELECT count(*) FROM \"{table}\""), [], |r| {

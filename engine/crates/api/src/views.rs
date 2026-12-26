@@ -114,6 +114,8 @@ pub struct PluginInfo {
     /// The tools it adds, by the names the model sees.
     pub tools: Vec<String>,
     pub enabled: bool,
+    /// An unmet dependency for this corpus or app. The stored switch is unchanged.
+    pub inactive: Option<String>,
     /// Why the manifest cannot be used; such a plugin cannot be turned on.
     pub problem: Option<String>,
     /// The last failure of a running plugin, or that it was stopped after repeated ones.
@@ -884,6 +886,10 @@ pub struct VersionStamp {
     pub app: Option<String>,
     pub pack: Option<String>,
     pub pack_version: Option<String>,
+    /// Pack releases whose saves can be exchanged. Missing on legacy files.
+    pub pack_range: Option<String>,
+    /// A change within a release is advisory, independent of file formats.
+    pub pack_fingerprint: Option<String>,
     /// The save's database schema; this build's own for the running side.
     pub schema: u32,
 }
@@ -908,6 +914,10 @@ pub enum VersionChange {
     OtherPack,
     /// The same pack, another release of it.
     OtherPackVersion,
+    /// A declared compatibility range excludes the other release.
+    PackOutOfRange,
+    /// The pack release is unchanged but its content fingerprint differs.
+    OtherPackBuild,
 }
 
 /// What opening a save would change: its recorded versions next to the running ones.

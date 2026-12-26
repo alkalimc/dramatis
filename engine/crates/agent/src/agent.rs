@@ -165,6 +165,12 @@ impl Agent {
         parts.index.warm_in_background();
         let folio = parts.index.folio();
         let manifest = folio.manifest();
+        use projection::compatibility::{check_chat, pack_conflict, running, stamp_view};
+        check_chat(manifest)?;
+        let saved = stamp_view(world::meta::read(&parts.world)?);
+        if pack_conflict(&saved, &running(Some(manifest))).is_some() {
+            return Err(crate::error::Error::Invalid("save_pack".into()));
+        }
         let wording = Wording::new(&manifest.wording);
         let descriptions: Descriptions = manifest
             .wording

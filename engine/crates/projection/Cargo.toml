@@ -12,6 +12,7 @@ repository.workspace = true
 unsafe_code = "forbid"
 
 [dependencies]
+semver.workspace = true
 api.workspace = true
 world.workspace = true
 index = { workspace = true, optional = true }
@@ -22,4 +23,5 @@ serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 
 [features]
-messages = ["dep:index", "dep:folio", "dep:media", "dep:serde", "dep:serde_json"]
+corpus = ["dep:folio"]
+messages = ["corpus", "dep:index", "dep:media", "dep:serde", "dep:serde_json"]

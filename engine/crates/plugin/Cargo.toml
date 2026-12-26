@@ -12,6 +12,7 @@ repository.workspace = true
 unsafe_code = "forbid"
 
 [dependencies]
+semver.workspace = true
 parking_lot.workspace = true
 plugin-api.workspace = true
 serde.workspace = true

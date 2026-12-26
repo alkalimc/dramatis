@@ -289,6 +289,32 @@ voice = Extension(version=1, persons=profile)
 
 A normal `./forge build` validates the data against the newly built roster. For static maps only, close clients using the file and run `./forge extensions` from `forge/` to replace the extension entry in an existing file of the same format, pack name and release. An empty mapping removes it. The update preserves personas and units, refreshes the build fingerprint and keeps a matching lexical cache usable. An error rolls back the change. A new fingerprint invalidates the derived model log cache on reopen. Stored messages and saves keep their format. `./forge wording` leaves extension data alone. Older files need no conversion.
 
+### Chat and save compatibility
+
+Pack identity, content release, chat client release and SQLite layout have separate meanings. Keep the pack name stable across releases. A pack may add either or both rules when its authors know the supported releases.
+
+```python
+from dataclasses import replace
+
+PACK = replace(PACK, requires_app=">=1.2.0, <2.0.0", save_versions=">=1.0.0, <2.0.0")
+```
+
+Forge accepts up to 16 comma-separated comparisons using `=`, `>`, `>=`, `<` or `<=` and three unsigned decimal components. Each rule fits in 256 bytes. All comparisons must hold. The pack's own release must satisfy `save_versions`. Use `./forge build` to change these rules. A metadata refresh only replaces extension data.
+
+The compiler writes the supplied rules as `chat_versions.app` and `chat_versions.saves` plus the `chat_versions` entry in the required capabilities list. Readers predating this capability refuse constrained packs. Unconstrained packs keep their existing format. Search has no chat session or save, so the shared reader checks the declaration and leaves client release matching to chat hosts.
+
+| Check | Behavior |
+| --- | --- |
+| Client release outside `requires_app` | Refuse the pack in chat, including when the agent loads its own index. |
+| Different save database schema | Require migration or a newer client. |
+| Save bound to a different named pack | Reject the switch. Open the matching corpus or create a new save. |
+| Pack release outside the saved range, or saved release outside the pack's range | Reject the switch. Both directions matter for downgrades. |
+| Compatible release change or fingerprint change within a release | Offer a warning before loading. |
+| Unbound save or missing historical fingerprint | Bind on successful use. A missing fingerprint alone causes no warning. |
+| Optional plugin missing or incompatible | Continue without the plugin. See [plugin dependencies](plugins.md#release-dependencies). |
+
+The version record in `save_meta` includes `app_version`, `pack`, `pack_version`, and optional `pack_range` and `pack_fingerprint`. The range is retained when opening with an allowed release lacking its own policy. A save stores no required plugin installation, executable path or secret. Names and fingerprints support compatibility decisions and cannot authenticate a publisher.
+
 ## 8. Guards, reports, and unit testing
 
 Every `forge build` runs five automated guards; any **high-severity** finding or missed `FigureSpec.target` exits with status `1`:

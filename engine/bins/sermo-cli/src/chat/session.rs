@@ -2641,8 +2641,18 @@ impl Session {
                         VersionChange::NeedsMigration | VersionChange::NewerSchema => continue,
                         VersionChange::OtherPack => "cli.save.drift.other_pack",
                         VersionChange::OtherPackVersion => "cli.save.drift.other_pack_version",
+                        VersionChange::PackOutOfRange => "cli.save.drift.pack_out_of_range",
+                        VersionChange::OtherPackBuild => "cli.save.drift.other_pack_build",
                     };
                     self.term.line(&self.msg(key));
+                }
+                if check
+                    .changes
+                    .iter()
+                    .any(|c| matches!(c, VersionChange::OtherPack | VersionChange::PackOutOfRange))
+                {
+                    self.term.line(&self.msg("cli.save.drift.blocked"));
+                    return;
                 }
                 self.confirm(
                     self.msg("cli.save.drift.ask"),
@@ -2661,6 +2671,10 @@ impl Session {
         let pack = match &stamp.pack {
             Some(name) => format!("{name} {}", stamp.pack_version.as_deref().unwrap_or("")),
             None => unknown.clone(),
+        };
+        let pack = match &stamp.pack_range {
+            Some(range) => format!("{pack} [{range}]"),
+            None => pack,
         };
         self.names.say(
             key,

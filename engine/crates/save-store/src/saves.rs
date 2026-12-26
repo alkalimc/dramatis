@@ -206,25 +206,21 @@ pub fn changes(saved: &VersionStamp, running: &VersionStamp) -> Vec<VersionChang
         }),
         _ => {}
     }
-    if let (Some(pack), Some(now)) = (&saved.pack, &running.pack) {
-        if pack != now {
-            out.push(VersionChange::OtherPack);
-        } else if saved.pack_version != running.pack_version {
+    if let Some(conflict) = projection::compatibility::pack_conflict(saved, running) {
+        out.push(conflict);
+    } else if saved.pack.is_some() && saved.pack == running.pack {
+        if saved.pack_version != running.pack_version {
             out.push(VersionChange::OtherPackVersion);
+        } else if let (Some(old), Some(new)) = (&saved.pack_fingerprint, &running.pack_fingerprint)
+            && old != new
+        {
+            out.push(VersionChange::OtherPackBuild);
         }
     }
     out
 }
 
-/// The record of a world database's stamp as the seam shows it.
-pub fn stamp_view(s: world::meta::Stamp) -> VersionStamp {
-    VersionStamp {
-        app: s.app,
-        pack: s.pack,
-        pack_version: s.pack_version,
-        schema: u32::try_from(s.schema).unwrap_or(0),
-    }
-}
+pub use projection::compatibility::stamp_view;
 
 fn sidecar(path: &Path, suffix: &str) -> PathBuf {
     let mut file = path.as_os_str().to_owned();
@@ -546,6 +542,7 @@ mod tests {
             pack: pack.map(|p| p.0.into()),
             pack_version: pack.map(|p| p.1.into()),
             schema: 8,
+            ..Default::default()
         }
     }
 

@@ -21,10 +21,10 @@ use super::{Engine, io};
 use crate::lock::SaveLock;
 use crate::saves;
 use crate::saves::LockedSave;
-use crate::update;
 use api::error::{ApiError, ApiResult};
 use api::port::AgentPause;
 use api::views::{SaveCheck, SaveInfo, VersionChange, VersionStamp};
+use projection::compatibility::{pack_conflict, running};
 use projection::convert::world_err;
 
 /// Startup reads (settings, roster, quota) work before a save is chosen. Even
@@ -52,21 +52,42 @@ impl std::ops::Deref for ActiveSave<'_> {
 
 /// The versions running now for a given corpus.
 pub(crate) fn running_stamp(corpus: Option<&crate::corpus::Corpus>) -> VersionStamp {
-    VersionStamp {
-        app: Some(update::VERSION.to_owned()),
-        pack: corpus.map(|c| c.manifest.pack.clone()),
-        pack_version: corpus.map(|c| c.manifest.pack_version.trim().to_owned()),
-        schema: world::SCHEMA_VERSION as u32,
+    running(corpus.map(|c| &c.manifest))
+}
+
+fn incompatible() -> ApiError {
+    ApiError::Invalid {
+        field: "save_pack".into(),
     }
 }
 
-/// A save has opened: its first reads must answer, and then it is recorded as last opened
-/// with the running versions. Failing to record (a file that cannot be written) does not
-/// stop play; it only leaves the old record, so the next open asks again.
+/// Recheck the binding under the write lock. A second client can have bound
+/// an unclaimed save since the read-only picker inspection.
 pub(crate) fn stamp_opened(w: &World, corpus: Option<&crate::corpus::Corpus>) -> ApiResult<()> {
+    stamp_and_select(w, corpus, || Ok(()))
+}
+
+fn stamp_and_select(
+    w: &World,
+    corpus: Option<&crate::corpus::Corpus>,
+    select: impl FnOnce() -> std::io::Result<()>,
+) -> ApiResult<()> {
     world::meta::probe(w).map_err(world_err)?;
-    let pack = corpus.map(|c| (c.manifest.pack.as_str(), c.manifest.pack_version.trim()));
-    let _ = world::meta::write(w, update::VERSION, pack);
+    let current = running_stamp(corpus);
+    let allowed = world::atomic(w, |conn| {
+        let saved = saves::stamp_view(world::meta::read(conn)?);
+        let Ok(pack) = projection::compatibility::binding(&saved, &current) else {
+            return Ok(false);
+        };
+        world::meta::write_opened(conn, api::VERSION, pack)?;
+        // A failed selection must not leave an unopened save permanently bound.
+        select()?;
+        Ok(true)
+    })
+    .map_err(world_err)?;
+    if !allowed {
+        return Err(incompatible());
+    }
     Ok(())
 }
 
@@ -198,6 +219,12 @@ impl Engine {
         let key = self
             .password_of(name)
             .filter(|_| world::cipher::is_encrypted(&path));
+        if let Ok(stamp) = world::meta::peek(&path, key.as_deref())
+            && stamp.fit() == world::meta::Fit::Current
+            && pack_conflict(&saves::stamp_view(stamp), &self.running_stamp()).is_some()
+        {
+            return Err(incompatible());
+        }
         let next = match World::open_existing(&path, key.as_deref()) {
             Ok(w) => w,
             Err(world::Error::Locked) if reopening => {
@@ -215,8 +242,27 @@ impl Engine {
                 return Err(saves::open_err(&path, e));
             }
         };
-        stamp_opened(&next, self.corpus.as_deref())?;
-        self.home.set_current_save(name).map_err(io)?;
+        let mut previous = None;
+        let result = stamp_and_select(&next, self.corpus.as_deref(), || {
+            // Another client may have selected a different save for the next launch.
+            let before = self.home.start_save();
+            self.home.set_current_save(name)?;
+            previous = Some(before);
+            Ok(())
+        });
+        if let Err(error) = result {
+            // Compensate for a SQLite commit failure following the pointer rename.
+            if let Some(before) = previous
+                && self.home.current_save().as_deref() == Some(name)
+            {
+                let original = match before {
+                    super::Start::Open(name) => name,
+                    super::Start::Pick { missing } => missing.unwrap_or_default(),
+                };
+                self.home.set_current_save(&original).map_err(io)?;
+            }
+            return Err(error);
+        }
         *self.missing_save.lock().unwrap_or_else(|e| e.into_inner()) = None;
         *self.w() = next;
         self.reset_watch();

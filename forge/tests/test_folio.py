@@ -198,7 +198,8 @@ def test_contract_folio(built, pack):
     for the engine's contract tests (`engine/crates/{folio,index}/tests/contract.rs`)."""
     voice = Extension(version=1, defaults={"locale": "en"}, persons={"Alice": {"profile": "keeper"}})
     limits = Extension(version=1, defaults={"v": [1e-5] * 584})
-    build(replace(pack, extensions={"voice": voice, "limits": limits}), built)
+    build(replace(pack, extensions={"voice": voice, "limits": limits},
+                  requires_app=">=1.0.0, <2.0.0", save_versions=">=1.0.0, <2.0.0"), built)
     m = manifest(built.folio)
     assert {"format_version", "requires", "segmenter", "stopwords", "chunk_count"} <= set(m)
     out = os.environ.get("SERMO_CONTRACT_OUT")

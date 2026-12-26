@@ -8,7 +8,10 @@ pub struct Listing {
     pub hooks: Vec<String>,
     /// The tools the plugin adds, by the name the model sees.
     pub tools: Vec<String>,
+    /// The stored preference, including when temporarily inactive.
     pub enabled: bool,
+    /// An unmet dependency. Re-evaluated for each opened corpus.
+    pub inactive: Option<String>,
     /// Why the manifest is unusable.
     pub problem: Option<String>,
     /// The last failure of the running plugin, or that it was stopped.
@@ -38,7 +41,7 @@ impl std::error::Error for Error {}
 /// The operations available in the settings panel. This interface grants no
 /// ability to invoke tools or to observe messages.
 pub trait Settings: Send + Sync {
-    fn list(&self) -> Vec<Listing>;
+    fn list(&self, pack: Option<&super::PackInfo>) -> Vec<Listing>;
     fn set_enabled(&self, name: &str, on: bool) -> Result<(), Error>;
 }
 
@@ -47,7 +50,7 @@ pub trait Settings: Send + Sync {
 pub struct NoPlugins;
 
 impl Settings for NoPlugins {
-    fn list(&self) -> Vec<Listing> {
+    fn list(&self, _: Option<&super::PackInfo>) -> Vec<Listing> {
         Vec::new()
     }
 
@@ -63,7 +66,7 @@ mod tests {
     #[test]
     fn without_a_host_every_plugin_is_unknown() {
         let settings: &dyn Settings = &NoPlugins;
-        assert!(settings.list().is_empty());
+        assert!(settings.list(None).is_empty());
         assert_eq!(
             settings.set_enabled("dice", true),
             Err(Error::Unknown("dice".into()))

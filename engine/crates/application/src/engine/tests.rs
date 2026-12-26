@@ -4537,3 +4537,135 @@ fn populated_page_timings() {
     drop(r);
     std::fs::remove_dir_all(home).unwrap();
 }
+
+fn release_fixture(version: &str, policy: &str) -> TempFolio {
+    Builder::new()
+        .manifest("pack_version", &format!("\"{version}\""))
+        .manifest("requires", r#"["neighbor_expand","chat_versions"]"#)
+        .manifest("chat_versions", policy)
+        .manifest("build_fingerprint", r#""revision-a""#)
+        .finish()
+}
+
+#[tokio::test]
+async fn incompatible_client_is_rejected_by_picker_and_startup() {
+    for policy in [
+        r#"{"app":">=99.0.0"}"#,
+        r#"{"saves":"<1.0.0"}"#,
+        r#"{"app":"broken"}"#,
+    ] {
+        let file = release_fixture("1.0.0", policy);
+        assert!(
+            matches!(crate::corpus::choose(file.path().to_str().unwrap()), Err(ApiError::Invalid{field}) if field=="corpus_requirement")
+        );
+        let r = rig_over(file, Arc::new(Offline), "");
+        assert!(matches!(
+            r.engine.app_status().await.unwrap().corpus,
+            CorpusState::MissingRequirement { .. }
+        ));
+    }
+}
+
+#[tokio::test]
+async fn save_dependencies_are_checked_before_switch_and_after_restart() {
+    use api::views::VersionChange::*;
+    let r = rig_over(
+        release_fixture("1.2.0", r#"{"app":">=1.0.0","saves":">=1.0.0, <2.0.0"}"#),
+        Arc::new(Offline),
+        "",
+    );
+    let e = &r.engine;
+    let own = e.check_save("default".into()).await.unwrap();
+    assert_eq!(own.saved, own.running);
+    assert_eq!(own.saved.pack_range.as_deref(), Some(">=1.0.0, <2.0.0"));
+    assert_eq!(own.saved.pack_fingerprint.as_deref(), Some("revision-a"));
+    let path = e.home.save_path("another");
+    e.new_save("another".into()).await.unwrap();
+    let change = |pack: &str, version: &str, range: Option<&str>| {
+        let w = World::open(&path).unwrap();
+        world::meta::write_opened(
+            &w,
+            api::VERSION,
+            Some(world::meta::PackStamp {
+                name: pack,
+                version,
+                range,
+                fingerprint: Some("revision-b"),
+            }),
+        )
+        .unwrap();
+    };
+    for (name, release, range, expected) in [
+        ("other", "1.2.0", None, OtherPack),
+        ("fixture", "1.0.0", Some("=1.0.0"), PackOutOfRange),
+        ("fixture", "2.0.0", None, PackOutOfRange),
+        ("fixture", "1.0.0", Some("garbage"), PackOutOfRange),
+    ] {
+        change(name, release, range);
+        let before = std::fs::read(&path).unwrap();
+        assert_eq!(
+            e.check_save("another".into()).await.unwrap().changes,
+            [expected]
+        );
+        assert!(
+            matches!(e.switch_save("another".into()).await, Err(ApiError::Invalid{field}) if field=="save_pack")
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        assert_eq!(e.open_save(), "default");
+    }
+    change("fixture", "1.2.0", None);
+    assert_eq!(
+        e.check_save("another".into()).await.unwrap().changes,
+        [OtherPackBuild]
+    );
+    change("fixture", "1.1.0", Some(">=1.0.0, <2.0.0"));
+    assert_eq!(
+        e.check_save("another".into()).await.unwrap().changes,
+        [OtherPackVersion]
+    );
+    e.switch_save("another".into()).await.unwrap();
+    assert_eq!(
+        e.check_save("another".into()).await.unwrap().saved,
+        own.running
+    );
+    let before = world::meta::peek(&path, None).unwrap();
+    let next = release_fixture("2.1.0", r#"{"app":">=1.0.0"}"#);
+    let restarted =
+        Engine::open(e.home().clone(), Some(next.path().into()), Ports::default()).unwrap();
+    assert!(restarted.open_save().is_empty());
+    assert_eq!(
+        restarted
+            .check_save("another".into())
+            .await
+            .unwrap()
+            .changes,
+        [PackOutOfRange]
+    );
+    assert_eq!(world::meta::peek(&path, None).unwrap(), before);
+}
+
+#[tokio::test]
+async fn failed_selection_rolls_back_an_unclaimed_save_binding() {
+    let r = rig();
+    let e = &r.engine;
+    e.new_save("unclaimed".into()).await.unwrap();
+    let path = e.home.save_path("unclaimed");
+    let before = world::meta::peek(&path, None).unwrap();
+    assert_eq!(before.pack, None);
+    std::fs::create_dir(e.home.root().join("current_save")).unwrap();
+    assert!(e.switch_save("unclaimed".into()).await.is_err());
+    assert_eq!(e.open_save(), "default");
+    assert_eq!(world::meta::peek(&path, None).unwrap(), before);
+}
+
+#[test]
+fn invalid_startup_settings_do_not_claim_an_unbound_save() {
+    let home = temp_home();
+    home.create().unwrap();
+    let path = home.save_path("default");
+    drop(World::open(&path).unwrap());
+    std::fs::write(home.endpoints(), "[").unwrap();
+    let f = fixture();
+    assert!(Engine::open(home, Some(f.path().into()), Ports::default()).is_err());
+    assert_eq!(world::meta::peek(&path, None).unwrap().pack, None);
+}

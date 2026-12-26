@@ -322,7 +322,9 @@ impl Home {
             .root
             .join(format!("current_save.{}.tmp", std::process::id()));
         std::fs::write(&tmp, name)?;
-        std::fs::rename(&tmp, self.root.join("current_save"))
+        std::fs::rename(&tmp, self.root.join("current_save")).inspect_err(|_| {
+            let _ = std::fs::remove_file(&tmp);
+        })
     }
 
     /// Log out: the next process starts at the save picker.

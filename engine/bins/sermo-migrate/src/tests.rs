@@ -37,10 +37,13 @@ impl Drop for Dir {
 }
 
 fn pack() -> Pack {
-    Pack {
-        name: "demo".into(),
-        version: "1.1.0".into(),
-    }
+    Pack(projection::compatibility::VersionStamp {
+        pack: Some("demo".into()),
+        pack_version: Some("1.1.0".into()),
+        pack_range: Some(">=1.0.0, <2.0.0".into()),
+        pack_fingerprint: Some("build-one".into()),
+        ..Default::default()
+    })
 }
 
 /// A save as the ladder family wrote it at `schema`: rows in every table that layout has,
@@ -258,6 +261,8 @@ fn every_ladder_schema_is_brought_current_keeping_the_chat_and_dropping_the_prom
             (stamp.pack.as_deref(), stamp.pack_version.as_deref()),
             (Some("demo"), Some("1.1.0"))
         );
+        assert_eq!(stamp.pack_range.as_deref(), Some(">=1.0.0, <2.0.0"));
+        assert_eq!(stamp.pack_fingerprint.as_deref(), Some("build-one"));
         if schema >= 8 {
             assert_eq!(report.dropped.meta, ["stray"]);
         }
@@ -718,4 +723,22 @@ fn a_save_already_at_the_current_schema_is_not_sorted_again() {
     let w = assert_current(&out, None);
     // The fixture's fact was written by a person about no one; the step did not run on it.
     assert_eq!(fact_row(&w, 1).unwrap().kind, "fact");
+}
+
+#[test]
+fn migration_preserves_dependencies_and_cannot_rebind_a_named_save() {
+    let d = Dir::new("binding");
+    let (src, out) = (d.path("old.sqlite"), d.path("new.sqlite"));
+    ladder_save(&src, 9, None);
+    let conn = rusqlite::Connection::open(&src).unwrap();
+    conn.execute_batch("INSERT INTO save_meta VALUES ('pack_range', '>=1.0.0, <2.0.0'), ('pack_fingerprint', 'old');").unwrap();
+    drop(conn);
+    let mut other = pack();
+    other.0.pack = Some("foreign".into());
+    assert!(convert(&src, &out, None, Some(&other), false).is_err());
+    assert!(!out.exists());
+    convert(&src, &out, None, None, false).unwrap();
+    let stamp = world::meta::peek(&out, None).unwrap();
+    assert_eq!(stamp.pack_range.as_deref(), Some(">=1.0.0, <2.0.0"));
+    assert_eq!(stamp.pack_fingerprint.as_deref(), Some("old"));
 }

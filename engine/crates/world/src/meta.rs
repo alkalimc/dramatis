@@ -15,6 +15,11 @@ use crate::{Result, cipher};
 const APP: &str = "app_version";
 const PACK: &str = "pack";
 const PACK_VERSION: &str = "pack_version";
+const PACK_RANGE: &str = "pack_range";
+const PACK_FINGERPRINT: &str = "pack_fingerprint";
+
+/// Keys preserved by the migration tool.
+pub const KEYS: &[&str] = &[APP, PACK, PACK_VERSION, PACK_RANGE, PACK_FINGERPRINT];
 
 /// This build's version, which is the app's: one workspace version.
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -27,6 +32,8 @@ pub struct Stamp {
     pub app: Option<String>,
     pub pack: Option<String>,
     pub pack_version: Option<String>,
+    pub pack_range: Option<String>,
+    pub pack_fingerprint: Option<String>,
 }
 
 /// How a save's schema stands against this build's.
@@ -75,6 +82,10 @@ fn get(conn: &Connection, key: &str) -> Result<Option<String>> {
 
 /// The record in `conn`; a schema older than the record reads as unrecorded.
 pub fn read(conn: &Connection) -> Result<Stamp> {
+    crate::snapshot(conn, read_snapshot)
+}
+
+fn read_snapshot(conn: &Connection) -> Result<Stamp> {
     let schema: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
     if !table_exists(conn)? {
         return Ok(Stamp {
@@ -87,6 +98,8 @@ pub fn read(conn: &Connection) -> Result<Stamp> {
         app: get(conn, APP)?,
         pack: get(conn, PACK)?,
         pack_version: get(conn, PACK_VERSION)?,
+        pack_range: get(conn, PACK_RANGE)?,
+        pack_fingerprint: get(conn, PACK_FINGERPRINT)?,
     })
 }
 
@@ -111,11 +124,43 @@ fn put(conn: &Connection, key: &str, value: &str) -> Result<()> {
 /// Record the app version and, when the corpus is known, its pack name and version. The
 /// pack is left as it was when `pack` is `None` (no corpus open to say).
 pub fn write(conn: &Connection, app: &str, pack: Option<(&str, &str)>) -> Result<()> {
+    write_opened(
+        conn,
+        app,
+        pack.map(|(name, version)| PackStamp {
+            name,
+            version,
+            range: None,
+            fingerprint: None,
+        }),
+    )
+}
+
+/// The public metadata needed to bind a save. No process IDs, paths or plugin state.
+pub struct PackStamp<'a> {
+    pub name: &'a str,
+    pub version: &'a str,
+    pub range: Option<&'a str>,
+    pub fingerprint: Option<&'a str>,
+}
+
+pub fn write_opened(conn: &Connection, app: &str, pack: Option<PackStamp<'_>>) -> Result<()> {
     crate::atomic(conn, |conn| {
         put(conn, APP, app)?;
-        if let Some((name, version)) = pack {
-            put(conn, PACK, name)?;
-            put(conn, PACK_VERSION, version)?;
+        if let Some(pack) = pack {
+            put(conn, PACK, pack.name)?;
+            put(conn, PACK_VERSION, pack.version)?;
+            for (key, value) in [
+                (PACK_RANGE, pack.range),
+                (PACK_FINGERPRINT, pack.fingerprint),
+            ] {
+                match value {
+                    Some(text) => put(conn, key, text)?,
+                    None => {
+                        conn.execute("DELETE FROM save_meta WHERE key = ?1", [key])?;
+                    }
+                }
+            }
         }
         Ok(())
     })

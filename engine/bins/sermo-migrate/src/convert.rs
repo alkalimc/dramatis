@@ -10,6 +10,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, anyhow, bail};
+use projection::compatibility;
 use rusqlite::Connection;
 use world::World;
 
@@ -38,21 +39,15 @@ fn world_failure(e: world::Error) -> Failure {
     }
 }
 
-/// What the tool needs of the corpus pack: its name and release, for the save's record.
+/// A validated corpus binding, optional for format-only conversion.
 #[derive(Debug, Clone)]
-pub struct Pack {
-    pub name: String,
-    pub version: String,
-}
+pub struct Pack(pub compatibility::VersionStamp);
 
 impl Pack {
     pub fn from_folio(path: &Path) -> anyhow::Result<Self> {
         let folio = folio::Folio::open(path).with_context(|| format!("{}", path.display()))?;
-        let m = folio.manifest();
-        Ok(Self {
-            name: m.pack.clone(),
-            version: m.pack_version.trim().to_owned(),
-        })
+        compatibility::check_chat(folio.manifest())?;
+        Ok(Self(compatibility::running(Some(folio.manifest()))))
     }
 }
 
@@ -366,12 +361,13 @@ fn run(
     ladder::climb(&mut conn, at)?;
     conn.pragma_update(None, "foreign_keys", true)?;
     report.dropped = rules::apply(&conn)?;
-    world::meta::write(
-        &conn,
-        world::meta::APP_VERSION,
-        pack.map(|p| (p.name.as_str(), p.version.as_str())),
-    )
-    .map_err(world_failure)?;
+    let saved = compatibility::stamp_view(world::meta::read(&conn).map_err(world_failure)?);
+    let binding = pack
+        .map(|p| compatibility::binding(&saved, &p.0))
+        .transpose()
+        .map_err(|reason| anyhow!("incompatible corpus for this save ({reason:?})"))?
+        .flatten();
+    world::meta::write_opened(&conn, world::meta::APP_VERSION, binding).map_err(world_failure)?;
 
     // Every row the player's content lives in came across; only what was meant to go went.
     let after = counts(&conn)?;

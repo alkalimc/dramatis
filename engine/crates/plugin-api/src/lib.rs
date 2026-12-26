@@ -92,11 +92,20 @@ pub enum ToolError {
     Unavailable,
 }
 
+/// Capabilities advertised by one opened corpus, independent of speaker and save.
+/// Only versions are needed for discovery. Payloads stay with the agent.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PackInfo {
+    pub name: String,
+    pub version: String,
+    pub extensions: std::collections::BTreeMap<String, u16>,
+}
+
 /// A snapshot of the speaking turn, independent of the process and world locks.
 /// Projection runs on a worker, once per recipient. Only its chosen namespace
 /// and the current speaker's record may be included.
 pub trait Context: Send + Sync {
-    fn pack(&self) -> &str;
+    fn pack(&self) -> &PackInfo;
     fn fields(&self, extension: Option<&str>) -> Value;
 }
 
@@ -115,7 +124,7 @@ pub trait Hooks: Send + Sync {
         true
     }
 
-    fn tools(&self, session: Audience, pack: &str) -> Vec<ToolDecl>;
+    fn tools(&self, session: Audience, pack: &PackInfo) -> Vec<ToolDecl>;
     fn prompt_lines(&self, text: &str, context: &dyn Context) -> Vec<String>;
     fn tool_result(
         &self,

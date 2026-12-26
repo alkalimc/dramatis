@@ -95,9 +95,26 @@ Manifest rules:
 
 - **`command` resolution**: runs with the plugin directory as working directory. If `command[0]` contains a path separator (`./run.sh`, `.venv/bin/python`), it is resolved inside the plugin directory and may not traverse outside it (`..` and rooted paths are rejected). Otherwise `command[0]` is looked up on `PATH`.
 - **Static tool declaration**: tools live in `plugin.toml` rather than in `initialize` so Settings can display a plugin's capabilities before starting it and conversation tool lists never depend on a live child process.
-- The optional `packs` list applies to **all** subscriptions and tools. The host checks it during tool discovery, dispatch and notification delivery. A missing list means any corpus. An empty list, a blank entry, unknown manifest or tool keys, unknown hooks and invalid names fail validation. Arbitrary schema keys belong inside `tools.parameters`.
-- `extension` selects one [pack namespace](corpus-packs.md#extension-data). Multiple implementations may use the same namespace. Selection alone neither enables the plugin nor makes any request. Missing data leaves ordinary hooks and tools usable.
+- The optional `packs` filter applies to **all** subscriptions and tools. The host checks it during tool discovery, dispatch and notification delivery. An omitted filter permits any corpus. An empty list, a blank entry, unknown manifest or tool keys, unknown hooks and invalid names fail validation. Arbitrary schema keys belong inside `tools.parameters`.
+- `extension` selects one [pack namespace](corpus-packs.md#extension-data). Multiple implementations may use the same namespace. Selection alone neither enables the plugin nor makes any request. With no required schema, missing data leaves ordinary hooks and tools usable.
 - Settings shows subscriptions and tool names without starting a process. A changed manifest is reread on the next scan. Before sending data under the new manifest, the host starts a fresh process.
+
+### Release dependencies
+
+Put the dependencies at the top level, before any tool tables. Omit constraints that the plugin can work without. For example, a controller with resources for two different packs could declare
+
+```toml
+requires_app = ">=1.2.0, <2.0.0"
+packs = { toy = ">=1.0.0, <2.0.0", sample = "=3.0.0" }
+extension = "presentation"
+extension_versions = [1, 3]
+```
+
+- The app range, the pack filter and the extension requirement must all match. Entries within the pack map are alternatives. Choose either the map or the simple list `packs = ["toy"]`. The list works even for a legacy pack without a release number. A map entry requires a parseable release.
+- Plugin ranges follow Cargo SemVer requirements. Use `=1.2.0` for exactly that release. Bare `1.2.0` means `^1.2.0`. A comma means both comparisons must hold. Prereleases need a matching prerelease comparator. The plugin's own `version` is descriptive. The JSON Lines protocol is checked separately.
+- An optional `extension` only selects public data. Adding `extension_versions` requires that namespace and one of the listed positive schema numbers. Missing per-person data is still allowed. If your plugin uses local resources only, omit both fields.
+- Settings exposes the saved preference as `enabled`, a temporary dependency mismatch as `inactive`, a bad manifest as `problem` and a process failure as `status`. Incompatible plugins receive no hooks, notifications or tool calls. On the next compatible corpus the user's switch applies automatically. A broken update can still be switched off.
+- Compatibility is evaluated against each opened corpus. Reopen the corpus after replacing its file. Neither a pack nor a save installs or runs a plugin by naming it.
 
 ## Process lifecycle, wire format, and environment
 

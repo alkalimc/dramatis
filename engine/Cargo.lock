@@ -1232,6 +1232,7 @@ dependencies = [
  "anyhow",
  "clap",
  "folio",
+ "projection",
  "rpassword",
  "rusqlite",
  "serde_json",
@@ -3598,6 +3599,7 @@ version = "1.2.0"
 dependencies = [
  "parking_lot",
  "plugin-api",
+ "semver",
  "serde",
  "serde_json",
  "toml",
@@ -3714,6 +3716,7 @@ dependencies = [
  "folio",
  "index",
  "media",
+ "semver",
  "serde",
  "serde_json",
  "world",

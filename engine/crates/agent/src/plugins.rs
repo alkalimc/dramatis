@@ -72,8 +72,7 @@ pub(crate) struct Plugins {
 /// Immutable data only. Queued work must not retain the agent or lock either database.
 struct Session {
     id: u64,
-    pack: String,
-    version: String,
+    pack: plugin_api::PackInfo,
     scene: (String, String),
     host: String,
     names: BTreeMap<String, String>,
@@ -88,7 +87,7 @@ struct Snapshot {
 }
 
 impl Context for Snapshot {
-    fn pack(&self) -> &str {
+    fn pack(&self) -> &plugin_api::PackInfo {
         &self.session.pack
     }
 
@@ -118,7 +117,7 @@ impl Context for Snapshot {
             "turn_id": self.turn.map(|t| t.id.to_string()),
             "speaker": speaker,
             "channel": self.channel,
-            "pack": {"name": session.pack, "version": session.version, "scene_marker": session.scene},
+            "pack": {"name": session.pack.name, "version": session.pack.version, "scene_marker": session.scene},
             "extension": extension,
         })
     }
@@ -179,10 +178,17 @@ impl Agent {
             .get_mut()
             .unwrap_or_else(|e| e.into_inner())
             .folio();
+        let extensions = folio.extensions().unwrap_or_default();
         let session = Session {
             id: NEXT.fetch_add(1, Ordering::Relaxed),
-            pack: folio.manifest().pack.clone(),
-            version: folio.manifest().pack_version.clone(),
+            pack: plugin_api::PackInfo {
+                name: folio.manifest().pack.clone(),
+                version: folio.manifest().pack_version.clone(),
+                extensions: extensions
+                    .iter()
+                    .map(|(k, e)| (k.clone(), e.version.get()))
+                    .collect(),
+            },
             scene: self.corpus.scene.clone(),
             host: self.corpus.host_name.clone(),
             names: folio
@@ -191,7 +197,7 @@ impl Agent {
                 .into_iter()
                 .map(|p| (p.person_id, p.display))
                 .collect(),
-            extensions: folio.extensions().unwrap_or_default(),
+            extensions,
         };
         self.plugins = Some(Plugins {
             host,

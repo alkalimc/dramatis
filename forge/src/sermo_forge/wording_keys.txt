@@ -352,11 +352,14 @@ cli.save.copied
 cli.save.created
 cli.save.drift
 cli.save.drift.ask
+cli.save.drift.blocked
 cli.save.drift.newer_app
 cli.save.drift.older_app
 cli.save.drift.other_app
 cli.save.drift.other_pack
+cli.save.drift.other_pack_build
 cli.save.drift.other_pack_version
+cli.save.drift.pack_out_of_range
 cli.save.drift.running
 cli.save.drift.saved
 cli.save.drift.unknown
@@ -1080,6 +1083,7 @@ picture.remove
 plugins.folder
 plugins.hint
 plugins.hooks
+plugins.inactive
 plugins.intro
 plugins.none
 plugins.problem
@@ -1193,6 +1197,7 @@ saves.delete
 saves.delete.confirm
 saves.drift.app
 saves.drift.back
+saves.drift.blocked
 saves.drift.hint
 saves.drift.load
 saves.drift.needs_migration
@@ -1201,8 +1206,11 @@ saves.drift.newer_schema
 saves.drift.older_app
 saves.drift.other_app
 saves.drift.other_pack
+saves.drift.other_pack_build
 saves.drift.other_pack_version
 saves.drift.pack
+saves.drift.pack_out_of_range
+saves.drift.range
 saves.drift.running
 saves.drift.saved
 saves.drift.schema

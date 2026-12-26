@@ -17,6 +17,7 @@ path = "src/main.rs"
 
 [dependencies]
 folio.workspace = true
+projection = { workspace = true, features = ["corpus"] }
 world.workspace = true
 anyhow.workspace = true
 clap.workspace = true

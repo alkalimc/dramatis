@@ -7,10 +7,16 @@ use std::process::Command;
 use plugin::{Audience, Fail, Host};
 use serde_json::json;
 
+use plugin_api::{Context, PackInfo};
 struct Fixture;
 impl plugin_api::Context for Fixture {
-    fn pack(&self) -> &str {
-        "toy"
+    fn pack(&self) -> &PackInfo {
+        static PACK: std::sync::OnceLock<PackInfo> = std::sync::OnceLock::new();
+        PACK.get_or_init(|| PackInfo {
+            name: "toy".into(),
+            version: "1.2.0".into(),
+            ..Default::default()
+        })
     }
     fn fields(&self, _: Option<&str>) -> serde_json::Value {
         json!({"session_id":"1","channel":{"id":"4"}})
@@ -98,9 +104,9 @@ fn disabled_by_default_and_listed() {
     std::fs::create_dir_all(dir.join("broken")).unwrap();
     std::fs::write(dir.join("broken/plugin.toml"), "name = \"x\"").unwrap();
     let h = host(&dir);
-    assert!(h.tools(Audience::Host, "toy").is_empty());
+    assert!(h.tools(Audience::Host, Fixture.pack()).is_empty());
     assert!(h.prompt_lines("", &Fixture).is_empty());
-    let list = h.list();
+    let list = h.list(Some(Fixture.pack()));
     assert_eq!(list.len(), 2);
     assert_eq!(list[0].name, "broken");
     assert!(list[0].problem.is_some() && !list[0].enabled);
@@ -110,11 +116,11 @@ fn disabled_by_default_and_listed() {
     assert!(h.set_enabled("broken", true).is_err());
     assert!(h.set_enabled("nope", true).is_err());
     h.set_enabled("dice", true).unwrap();
-    assert!(h.list()[1].enabled);
+    assert!(h.list(Some(Fixture.pack()))[1].enabled);
     // A second host over the same folder sees the same choice.
-    assert_eq!(host(&dir).tools(Audience::Persons, "toy").len(), 1);
+    assert_eq!(host(&dir).tools(Audience::Persons, Fixture.pack()).len(), 1);
     h.set_enabled("dice", false).unwrap();
-    assert!(h.tools(Audience::Persons, "toy").is_empty());
+    assert!(h.tools(Audience::Persons, Fixture.pack()).is_empty());
 }
 
 #[test]
@@ -127,7 +133,7 @@ fn example_plugin_hooks() {
     let h = host(&dir);
     h.set_enabled("dice", true).unwrap();
 
-    let tools = h.tools(Audience::Host, "toy");
+    let tools = h.tools(Audience::Host, Fixture.pack());
     assert_eq!(tools[0].name, "dice__roll");
     assert_eq!(
         tools[0].parameters["properties"]["sides"]["type"],
@@ -278,7 +284,7 @@ fn failures_are_isolated_and_stop_the_plugin() {
         );
     }
     assert!(started.elapsed().as_secs() < 20);
-    let list = h.list();
+    let list = h.list(Some(Fixture.pack()));
     let status = |n: &str| list.iter().find(|l| l.name == n).unwrap().status.clone();
     for n in ["crash", "hang", "junk", "huge", "gone"] {
         assert!(
@@ -292,7 +298,11 @@ fn failures_are_isolated_and_stop_the_plugin() {
     h.set_enabled("crash", false).unwrap();
     h.set_enabled("crash", true).unwrap();
     assert_eq!(
-        h.list().iter().find(|l| l.name == "crash").unwrap().status,
+        h.list(Some(Fixture.pack()))
+            .iter()
+            .find(|l| l.name == "crash")
+            .unwrap()
+            .status,
         None
     );
 }
@@ -353,15 +363,15 @@ audience = "host"
     let h = host(&dir);
     h.set_enabled("private", true).unwrap();
     let hooks: &dyn Hooks = &h;
-    assert_eq!(hooks.tools(Audience::Host, "toy").len(), 1);
-    assert!(hooks.tools(Audience::Persons, "toy").is_empty());
+    assert_eq!(hooks.tools(Audience::Host, Fixture.pack()).len(), 1);
+    assert!(hooks.tools(Audience::Persons, Fixture.pack()).is_empty());
     assert!(!hooks.interested(Hook::Prompt));
     assert_eq!(
         hooks.call_tool(Audience::Persons, "private__notes", "{}", &Fixture),
         Err(ToolError::Unavailable)
     );
     // There was no attempt to start the nonexistent command.
-    assert_eq!(h.list()[0].status, None);
+    assert_eq!(h.list(Some(Fixture.pack()))[0].status, None);
 }
 
 #[test]
@@ -383,7 +393,105 @@ fn concurrent_settings_changes_do_not_overwrite_each_other() {
             });
         }
     });
-    let list = host(&dir).list();
+    let list = host(&dir).list(Some(Fixture.pack()));
     assert_eq!(list.len(), names.len());
     assert!(list.iter().all(|p| p.enabled));
+}
+
+#[test]
+fn unmet_dependencies_pause_every_hook_without_changing_the_switch() {
+    struct Active(PackInfo);
+    impl Context for Active {
+        fn pack(&self) -> &PackInfo {
+            &self.0
+        }
+        fn fields(&self, _: Option<&str>) -> serde_json::Value {
+            panic!("incompatible context was projected")
+        }
+    }
+    let dir = home("ranges");
+    let file = dir.join("probe/plugin.toml");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let manifest = r#"
+name = "probe"
+protocol = 1
+command = ["unused"]
+requires_app = ">=1.2.0, <2.0.0"
+packs = { toy = ">=1.2.0, <2.0.0", alternative = "=3.0.0" }
+extension = "voice"
+extension_versions = [1, 3]
+hooks = ["prompt", "tool_result", "message"]
+[[tools]]
+name = "cue"
+description = "Choose a cue."
+"#;
+    std::fs::write(&file, manifest).unwrap();
+    let h = Host::new(dir.clone(), None, "1.3.0");
+    h.set_enabled("probe", true).unwrap();
+    let switches = || std::fs::read(dir.join("enabled.toml")).unwrap();
+    let original = switches();
+    let mut toy = Fixture.pack().clone();
+    let missing = toy.clone();
+    toy.extensions.insert("voice".into(), 3);
+    let mut stale = toy.clone();
+    stale.extensions.insert("voice".into(), 2);
+    let mut other = toy.clone();
+    other.name = "different".into();
+    let mut old = toy.clone();
+    old.version = "1.1.9".into();
+    let mut future = toy.clone();
+    future.version = "2.0.0".into();
+    let mut unknown = toy.clone();
+    unknown.version.clear();
+    let active = || {
+        let list = h.list(Some(&toy));
+        assert!(list[0].enabled && list[0].inactive.is_none());
+        assert_eq!(h.tools(Audience::Persons, &toy).len(), 1);
+        assert_eq!(switches(), original);
+    };
+    active();
+    for pack in [missing, stale, other, old, future, unknown] {
+        let context = Active(pack);
+        let list = h.list(Some(context.pack()));
+        assert!(list[0].enabled && list[0].inactive.is_some() && list[0].problem.is_none());
+        assert!(h.tools(Audience::Persons, context.pack()).is_empty());
+        assert_eq!(
+            h.call_tool(Audience::Persons, "probe__cue", "{}", &context),
+            Err(Fail::Off)
+        );
+        assert!(h.prompt_lines("private", &context).is_empty());
+        assert_eq!(
+            h.tool_result("t", "{}", "output".into(), &context),
+            "output"
+        );
+        active();
+    }
+    let old_host = Host::new(dir.clone(), None, "1.1.0");
+    assert!(old_host.tools(Audience::Persons, &toy).is_empty());
+    assert!(
+        old_host.list(Some(&toy))[0]
+            .inactive
+            .as_ref()
+            .unwrap()
+            .contains("app")
+    );
+    assert!(h.list(None)[0].inactive.is_some());
+    for bad in [
+        manifest.replace("=3.0.0", "bad"),
+        manifest.replace(">=1.2.0, <2.0.0", "oops"),
+        manifest.replace("[1, 3]", "[]"),
+        manifest.replace("extension = \"voice\"", ""),
+    ] {
+        assert!(plugin::Manifest::parse(&bad, "probe").is_err());
+    }
+    // A broken upgrade may still have permission on disk. Users can revoke it.
+    std::fs::write(&file, manifest.replace("protocol = 1", "protocol = 2")).unwrap();
+    let invalid = &h.list(Some(&toy))[0];
+    assert!(invalid.enabled && invalid.problem.is_some());
+    assert!(h.tools(Audience::Persons, &toy).is_empty());
+    h.set_enabled("probe", false).unwrap();
+    std::fs::write(&file, manifest).unwrap();
+    assert!(!h.list(Some(&toy))[0].enabled);
+    assert!(h.tools(Audience::Persons, &toy).is_empty());
+    std::fs::remove_dir_all(dir).unwrap();
 }

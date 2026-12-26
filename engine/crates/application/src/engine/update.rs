@@ -10,7 +10,7 @@ impl Engine {
     pub(crate) fn plugins_impl(&self) -> Vec<PluginInfo> {
         self.ports
             .plugins
-            .list()
+            .list(self.corpus.as_ref().map(|c| &c.plugin_pack))
             .into_iter()
             .map(|l| PluginInfo {
                 name: l.name,
@@ -19,6 +19,7 @@ impl Engine {
                 hooks: l.hooks,
                 tools: l.tools,
                 enabled: l.enabled,
+                inactive: l.inactive,
                 problem: l.problem,
                 status: l.status,
             })

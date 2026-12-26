@@ -4,9 +4,12 @@
 //! here, statically, so the app can list a plugin's reach before the user enables it and
 //! so the tool list that opens a conversation never depends on a running process.
 
+use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
+use plugin_api::PackInfo;
+use semver::{Version, VersionReq};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -41,7 +44,9 @@ pub struct Tool {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Manifest {
     /// Empty only for unrestricted manifests.
-    pub packs: Vec<String>,
+    pub packs: BTreeMap<String, Option<VersionReq>>,
+    pub requires_app: Option<VersionReq>,
+    pub extension_versions: Vec<u16>,
     pub extension: Option<String>,
     pub name: String,
     pub version: String,
@@ -66,6 +71,17 @@ struct RawTool {
 }
 
 #[derive(Deserialize)]
+#[serde(untagged)]
+enum Packs {
+    Names(Vec<String>),
+    Releases(BTreeMap<String, String>),
+}
+
+fn requirement(text: &str) -> Result<VersionReq, String> {
+    VersionReq::parse(text).map_err(|e| format!("invalid version requirement {text:?}: {e}"))
+}
+
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Raw {
     name: String,
@@ -74,7 +90,9 @@ struct Raw {
     #[serde(default)]
     description: String,
     protocol: u32,
-    packs: Option<Vec<String>>,
+    packs: Option<Packs>,
+    requires_app: Option<String>,
+    extension_versions: Option<Vec<u16>>,
     extension: Option<String>,
     command: Vec<String>,
     #[serde(default)]
@@ -139,10 +157,27 @@ impl Manifest {
                 raw.protocol
             ));
         }
-        if let Some(packs) = &raw.packs
-            && (packs.is_empty() || packs.iter().any(|p| p.trim().is_empty() || p != p.trim()))
+        let requires_app = raw.requires_app.as_deref().map(requirement).transpose()?;
+        let mut packs = BTreeMap::new();
+        if let Some(spec) = raw.packs {
+            match spec {
+                Packs::Names(names) => packs.extend(names.into_iter().map(|name| (name, None))),
+                Packs::Releases(ranges) => {
+                    for (name, range) in ranges {
+                        packs.insert(name, Some(requirement(&range)?));
+                    }
+                }
+            }
+            if packs.is_empty() || packs.keys().any(|p| p.is_empty() || p != p.trim()) {
+                return Err("packs must contain one or more exact pack names".into());
+            }
+        }
+        if let Some(versions) = &raw.extension_versions
+            && (raw.extension.is_none() || versions.is_empty() || versions.contains(&0))
         {
-            return Err("packs must contain one or more exact pack names".into());
+            return Err(
+                "extension_versions needs an extension and positive schema versions".into(),
+            );
         }
         if raw
             .extension
@@ -208,7 +243,9 @@ impl Manifest {
             .unwrap_or(TIMEOUT_DEFAULT_MS)
             .clamp(50, TIMEOUT_MAX_MS);
         Ok(Self {
-            packs: raw.packs.unwrap_or_default(),
+            packs,
+            requires_app,
+            extension_versions: raw.extension_versions.unwrap_or_default(),
             extension: raw.extension,
             name: raw.name,
             version: raw.version,
@@ -220,8 +257,52 @@ impl Manifest {
         })
     }
 
-    pub fn accepts(&self, pack: &str) -> bool {
-        self.packs.is_empty() || self.packs.iter().any(|p| p == pack)
+    /// The same decision drives Settings, discovery, hooks and direct dispatch.
+    /// A name-only allowlist accepts old corpora with no comparable release.
+    pub fn inactive(&self, app: &str, pack: Option<&PackInfo>) -> Option<String> {
+        let matches = |req: &VersionReq, release: &str| {
+            Version::parse(release.trim()).is_ok_and(|v| req.matches(&v))
+        };
+        if let Some(req) = &self.requires_app
+            && !matches(req, app)
+        {
+            return Some(format!("Requires app {req} (running {app})"));
+        }
+        let Some(pack) = pack else {
+            return Some("No compatible corpus is open".into());
+        };
+        if !self.packs.is_empty() {
+            let Some(req) = self.packs.get(&pack.name) else {
+                let names = self
+                    .packs
+                    .keys()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                return Some(format!("Requires pack {names} (open {})", pack.name));
+            };
+            if let Some(req) = req
+                && !matches(req, &pack.version)
+            {
+                return Some(format!(
+                    "Requires {} {req} (open {})",
+                    pack.name, pack.version
+                ));
+            }
+        }
+        if let Some(namespace) = &self.extension
+            && !self.extension_versions.is_empty()
+        {
+            let current = pack.extensions.get(namespace);
+            if !current.is_some_and(|v| self.extension_versions.contains(v)) {
+                let got = current.map_or_else(|| "missing".into(), u16::to_string);
+                return Some(format!(
+                    "Requires extension {namespace} {:?} (found {got})",
+                    self.extension_versions
+                ));
+            }
+        }
+        None
     }
 
     pub fn takes(&self, hook: Hook) -> bool {
@@ -317,7 +398,13 @@ type = "integer"
             .replace("prompt\"]", "prompt\", \"turn\", \"history\"]");
         let scoped = format!("packs = ['toy']\nextension = 'voice'\n{live}");
         let m = Manifest::parse(&scoped, "dice").unwrap();
-        assert!(m.accepts("toy") && !m.accepts("other"));
+        let mut pack = PackInfo {
+            name: "toy".into(),
+            ..Default::default()
+        };
+        assert!(m.inactive("1.2.0", Some(&pack)).is_none());
+        pack.name = "other".into();
+        assert!(m.inactive("1.2.0", Some(&pack)).is_some());
         assert!(m.takes(Hook::Turn) && m.takes(Hook::History) && m.takes(Hook::MessageDelta));
         assert_eq!(m.extension.as_deref(), Some("voice"));
         for bad in ["packs = []", "paks = ['toy']", "extension = '../x'"] {

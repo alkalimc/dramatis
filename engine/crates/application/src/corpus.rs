@@ -38,6 +38,7 @@ pub struct Person {
 
 pub struct Corpus {
     pub manifest: Manifest,
+    pub(crate) plugin_pack: plugin_api::PackInfo,
     path: PathBuf,
     folio: Mutex<Folio>,
     retrieve: index::params::Retrieve,
@@ -98,8 +99,8 @@ pub fn choose(typed: &str) -> ApiResult<PathBuf> {
     let path = path.canonicalize().map_err(|e| ApiError::Io {
         detail: e.to_string(),
     })?;
-    match Folio::open(&path) {
-        Ok(_) => Ok(path),
+    match Folio::open(&path).and_then(|f| projection::compatibility::check_chat(f.manifest())) {
+        Ok(()) => Ok(path),
         Err(folio::Error::UnknownFormat { .. }) => Err(invalid("corpus_version")),
         Err(folio::Error::UnmetRequirement { .. }) => Err(invalid("corpus_requirement")),
         Err(e) if e.missing_part().is_some() => Err(invalid("corpus_incomplete")),
@@ -117,6 +118,7 @@ impl Corpus {
     ) -> Result<Self, folio::Error> {
         let folio = Folio::open(path)?;
         let manifest = folio.manifest().clone();
+        projection::compatibility::check_chat(&manifest)?;
 
         let mut persons = Vec::new();
         for (p, facets) in folio.persons_with_facets()? {
@@ -178,6 +180,16 @@ impl Corpus {
             .unwrap_or_default();
 
         Ok(Self {
+            plugin_pack: plugin_api::PackInfo {
+                name: manifest.pack.clone(),
+                version: manifest.pack_version.clone(),
+                extensions: folio
+                    .extensions()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|(k, e)| (k, e.version.get()))
+                    .collect(),
+            },
             manifest,
             path: path.to_path_buf(),
             folio: Mutex::new(folio),

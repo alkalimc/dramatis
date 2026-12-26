@@ -91,6 +91,7 @@ rusqlite = { version = "=0.44.0", features = ["bundled-sqlcipher-vendored-openss
 anyhow = "=1.0.105"
 thiserror = "=2.0.24"
 serde = { version = "=1.0.230", features = ["derive"] }
+semver = "=1.0.28"
 serde_json = "=1.0.157"
 clap = { version = "=4.6.10", features = ["derive"] }
 jieba-rs = "=0.12.1"
@@ -130,12 +131,12 @@ retrieval-cli = ["anyhow", "clap", "eval", "folio", "index", "serde_json", "wind
 api = ["async-trait", "schemars", "serde", "serde_json", "specta", "thiserror", "toml"]
 world = ["rusqlite", "serde", "serde_json", "sha2", "tempfile", "thiserror"]
 plugin-api = ["serde", "serde_json"]
-plugin = ["parking_lot", "plugin-api", "serde", "serde_json", "toml"]
+plugin = ["parking_lot", "plugin-api", "semver", "serde", "serde_json", "toml"]
 llm = ["async-trait", "futures", "serde", "serde_json", "thiserror", "tokio"]
 model = ["api", "llm"]
 model-service = ["api", "async-trait", "futures", "keyring", "llm", "model", "reqwest", "security-framework", "tokio"]
 media = ["api", "base64", "image", "serde", "sha2"]
-projection = ["api", "chrono", "folio", "index", "media", "serde", "serde_json", "world"]
+projection = ["api", "chrono", "folio", "index", "media", "semver", "serde", "serde_json", "world"]
 save-store = ["api", "projection", "serde", "serde_json", "toml", "windows-sys", "world"]
 application = ["api", "async-trait", "chrono", "folio", "index", "md-5", "media", "plugin-api", "projection", "save-store", "serde", "serde_json", "serde_norway", "sha2", "tokio", "toml", "world"]
 prompt = ["api", "folio", "index", "serde_json", "world"]
@@ -143,7 +144,7 @@ agent = ["api", "folio", "futures", "index", "llm", "media", "model", "plugin-ap
 agent-bridge = ["agent", "api", "async-trait", "index", "llm", "model", "plugin-api", "projection", "tokio", "world"]
 runtime = ["agent-bridge", "api", "application", "llm", "model", "model-service", "plugin"]
 sermo-cli = ["anyhow", "api", "application", "clap", "media", "ratatui", "retrieval-cli", "rpassword", "runtime", "rustyline", "serde_json", "tokio", "unicode-segmentation", "unicode-width", "world"]
-sermo-migrate = ["anyhow", "clap", "folio", "rpassword", "rusqlite", "serde_json", "world"]
+sermo-migrate = ["anyhow", "clap", "folio", "projection", "rpassword", "rusqlite", "serde_json", "world"]
 sermo = ["anyhow", "api", "application", "clap", "image", "mac-notification-sys", "media", "runtime", "serde", "serde_json", "sermo-cli", "specta", "specta-typescript", "tauri", "tauri-build", "tauri-plugin-dialog", "tauri-plugin-notification", "tauri-specta", "tauri-winrt-notification", "tokio", "windows-sys"]
 
 # Only dependencies added exclusively for tests. Features may also be enabled

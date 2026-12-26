@@ -184,6 +184,12 @@ impl Engine {
                 Err(e) => (None, corpus::refusal(&e)),
             },
         };
+        let endpoints = match std::fs::read_to_string(home.endpoints()) {
+            Ok(text) => Endpoints::from_toml(&text).map_err(io)?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Endpoints::default(),
+            Err(e) => return Err(io(e)),
+        };
+
         let mut passwords = HashMap::new();
         let mut held = None;
         let (save, missing, world, locked) = match home.start_save() {
@@ -216,12 +222,6 @@ impl Engine {
             }
             Start::Pick { missing } => (String::new(), missing, saves::stand_in()?, false),
         };
-        let endpoints = match std::fs::read_to_string(home.endpoints()) {
-            Ok(text) => Endpoints::from_toml(&text).map_err(io)?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Endpoints::default(),
-            Err(e) => return Err(io(e)),
-        };
-
         ports.agent.set_endpoints(&endpoints);
         // Only the engine chooses the initial save. A locked or pending save must
         // never be opened independently by a background task.

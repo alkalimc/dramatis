@@ -17,18 +17,7 @@ pub struct Checked {
     pub url: String,
 }
 
-/// `(major, minor, patch, is_release)`: a pre-release sorts below its release.
-fn parse(version: &str) -> Option<(u64, u64, u64, bool)> {
-    let v = version.trim().trim_start_matches(['v', 'V']);
-    let v = v.split('+').next()?;
-    let (core, release) = match v.split_once('-') {
-        Some((core, _)) => (core, false),
-        None => (v, true),
-    };
-    let mut parts = core.split('.').map(|p| p.parse::<u64>().ok());
-    let found = (parts.next()??, parts.next()??, parts.next()??, release);
-    parts.next().is_none().then_some(found)
-}
+use projection::compatibility::release as parse;
 
 /// Whether `latest` is a higher version than `current`. A name that is not a version is
 /// never newer.
@@ -76,6 +65,7 @@ mod tests {
         assert!(is_newer("1.1.0", "1.1.0-rc.1"));
         assert!(!is_newer("1.1.0-rc.1", "1.1.0"));
         assert!(!is_newer("1.1.0+7", "1.1.0"));
+        assert!(is_newer("1.1.0-rc.11", "1.1.0-rc.2"));
         // Not versions: never newer.
         assert!(!is_newer("nightly", "1.0.0"));
         assert!(!is_newer("1.0", "0.9.0"));
