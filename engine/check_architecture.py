@@ -227,6 +227,16 @@ def check_workspace(engine, partial):
     require(not ({"patch", "replace"} & root.keys()), "Unexpected source override")
     for area in ("crates", "bins", "core"):
         for path in (engine / area).rglob("Cargo.toml"):
+            if path == engine / "core/Cargo.toml":
+                # The core can also be tested separately. Only a virtual workspace
+                # declaring exactly the same four libraries is allowed here.
+                standalone = toml(path)
+                require(
+                    set(standalone) <= {"workspace", "profile"}
+                    and set(standalone.get("workspace", {}).get("members", [])) == CORE,
+                    "Unexpected standalone core workspace",
+                )
+                continue
             require(
                 path.parent.relative_to(engine).as_posix() in members,
                 f"Unregistered crate: {path}",

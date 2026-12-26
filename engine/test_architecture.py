@@ -105,6 +105,18 @@ class ArchitectureTest(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         check_workspace(engine, True)
                     file.write_text(original, encoding="utf-8")
+            (engine / "core").mkdir()
+            standalone = engine / "core/Cargo.toml"
+            standalone.write_text(
+                '[workspace]\nmembers = ["folio", "index", "eval", "retrieval-cli"]\n[profile.dev]\n'
+            )
+            check_workspace(engine, True)
+            virtual = standalone.read_text()
+            for extra in ('[package]\nname="shadow"\n', '[patch.crates-io]\n'):
+                standalone.write_text(virtual + extra)
+                with self.assertRaisesRegex(ValueError, "standalone core"):
+                    check_workspace(engine, True)
+            standalone.unlink()
             (engine / "crates/api/shadow").mkdir()
             (engine / "crates/api/shadow/Cargo.toml").touch()
             with self.assertRaisesRegex(ValueError, "Unregistered"):

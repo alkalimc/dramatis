@@ -5,7 +5,7 @@ import pytest
 
 from sermo_forge import segment
 
-VECTORS = Path(__file__).parent / "fixtures" / "segment_vectors.json"
+VECTORS = Path(__file__).resolve().parents[1] / "compiler/tests/fixtures" / "segment_vectors.json"
 
 
 def vectors():

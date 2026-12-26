@@ -46,7 +46,8 @@ The full-screen adapter in `chat/session/panel.rs` builds a view of the current 
 
 ### Forge and UI
 
-- The Python wrapper in `forge/` exposes `sermo_forge`. The product owns the entry points, model clients, persona generator and wording keys under `forge/src/sermo_forge/`. Use `host.py` for distribution settings and `product_commands.py` to register product-specific commands. Shared parsing, build, schema and reporting code lives in `forge/compiler/origo_compiler/`. Editable installs search the pinned source tree. Wheels package these modules under `sermo_forge`. Packs import the product namespace in both cases.
+- Run Cargo from `engine/` for product tests, including SQLCipher. The standalone workspace in `engine/core/` is for developing the four shared libraries with bundled SQLite.
+- The Python wrapper in `forge/` exposes `sermo_forge`. The shared compiler owns its synthetic tests and the segmentation vectors in `forge/compiler/tests/fixtures/`. The product owns the entry points, model clients, persona generator and wording keys under `forge/src/sermo_forge/`. Use `host.py` for distribution settings and `product_commands.py` to register product-specific commands. Shared parsing, build, schema and reporting code lives in `forge/compiler/origo_compiler/`. Editable installs search the pinned source tree. Wheels package these modules under `sermo_forge`. Packs import the product namespace in both cases.
 - The React app lives in `frontend/ui/`. See `frontend/ui/README.md` for browser fixtures and `frontend/docs/chat-ui-handoff.md` for interaction contracts. `src/api/bootstrap.ts` loads the active host. `src/store/core.ts` owns subscriptions independently of React, `src/store/history.ts` coalesces requests per channel and save, `src/store/actions.ts` issues commands, `src/store/events.ts` owns subscriptions and `src/store/reducer.ts` updates state. For an isolated browser session use `pnpm dev` from the UI directory.
 
 ### Save transitions
