@@ -6,7 +6,7 @@ use std::collections::HashMap;
 
 use rusqlite::{Connection, OptionalExtension, Row};
 
-use crate::types::{Actor, ChannelId, ChannelKind, MessageId, Mode, Origin, PersonId, SegmentId};
+use crate::types::{Actor, ChannelId, ChannelKind, MessageId, Mode, Origin, PersonId};
 use crate::{Error, Result, bond, not_found};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -16,7 +16,6 @@ pub struct Channel {
     pub origin: Origin,
     pub topic: Option<String>,
     pub mode: Mode,
-    pub log_segment: Option<SegmentId>,
     pub read_up_to: Option<MessageId>,
     /// Whose direct channel this is; `None` for a group.
     pub owner: Option<Actor>,
@@ -66,6 +65,11 @@ impl Channel {
     }
 }
 
+// Explicit projection keeps future columns from shadowing joined aliases
+// (participant, unread, last_at) and avoids loading unrelated payloads.
+const CHANNEL_FIELDS: &str = "c.id, c.kind, c.origin, c.topic, c.mode, c.read_up_to,
+    c.direct_with, c.deleted_at, c.name, c.avatar, c.archived";
+
 fn read(row: &Row<'_>) -> rusqlite::Result<Channel> {
     let owner: Option<String> = row.get("direct_with")?;
     Ok(Channel {
@@ -74,7 +78,6 @@ fn read(row: &Row<'_>) -> rusqlite::Result<Channel> {
         origin: row.get("origin")?,
         topic: row.get("topic")?,
         mode: row.get("mode")?,
-        log_segment: row.get("log_segment")?,
         read_up_to: row.get("read_up_to")?,
         owner: owner.as_deref().map(Actor::parse),
         deleted_at: row.get("deleted_at")?,
@@ -133,7 +136,7 @@ fn channels(
     params: impl rusqlite::Params,
 ) -> Result<Vec<Channel>> {
     let sql = format!(
-        "SELECT c.*, p.participant FROM channel c
+        "SELECT {CHANNEL_FIELDS}, p.participant FROM channel c
          LEFT JOIN channel_participant p ON p.channel = c.id
          WHERE {filter_and_order}, p.participant"
     );
@@ -195,14 +198,15 @@ pub struct Summary {
 pub fn summaries(conn: &Connection) -> Result<Vec<Summary>> {
     let rows = joined(
         conn,
-        "WITH activity AS (
+        &format!(
+            "WITH activity AS (
            SELECT m.channel, max(m.at) AS newest, max(m.id) AS last_id,
                   count(*) FILTER (WHERE (c.read_up_to IS NULL OR m.id > c.read_up_to)
                     AND m.author <> 'user') AS unread
            FROM message m JOIN channel c ON c.id = m.channel
            WHERE c.deleted_at IS NULL GROUP BY m.channel
          )
-         SELECT c.*, p.participant, last.at AS last_at,
+         SELECT {CHANNEL_FIELDS}, p.participant, last.at AS last_at,
                 coalesce(a.unread, 0) AS unread, b.mode AS owner_mode
          FROM channel c
          LEFT JOIN activity a ON a.channel = c.id
@@ -210,7 +214,8 @@ pub fn summaries(conn: &Connection) -> Result<Vec<Summary>> {
          LEFT JOIN channel_participant p ON p.channel = c.id
          LEFT JOIN bond b ON b.a = 'user' AND b.b = coalesce(c.direct_with, p.participant)
          WHERE c.deleted_at IS NULL
-         ORDER BY a.newest DESC NULLS LAST, c.id, p.participant",
+         ORDER BY a.newest DESC NULLS LAST, c.id, p.participant"
+        ),
         [],
         |row| {
             Ok((
@@ -624,10 +629,10 @@ pub fn delete_group(conn: &Connection, channel: ChannelId, now: i64) -> Result<(
             return Err(Error::Invalid(format!("channel {channel} is not a group")));
         }
         conn.execute(
-            "UPDATE channel SET deleted_at = ?2, log_segment = NULL WHERE id = ?1",
+            "UPDATE channel SET deleted_at = ?2 WHERE id = ?1",
             (channel, now),
         )?;
-        conn.execute("DELETE FROM log_segment WHERE channel = ?1", [channel])?;
+        crate::log::forget(conn, channel)?;
         crate::scene::prune(conn, channel, MessageId(0))?;
         conn.execute("DELETE FROM message WHERE channel = ?1", [channel])?;
         conn.execute(
@@ -644,14 +649,6 @@ pub fn mark_read(conn: &Connection, channel: ChannelId, up_to: MessageId) -> Res
     conn.execute(
         "UPDATE channel SET read_up_to = max(coalesce(read_up_to, ?2), ?2) WHERE id = ?1",
         (channel, up_to),
-    )?;
-    Ok(())
-}
-
-pub fn set_log_segment(conn: &Connection, channel: ChannelId, segment: SegmentId) -> Result<()> {
-    conn.execute(
-        "UPDATE channel SET log_segment = ?2 WHERE id = ?1",
-        (channel, segment),
     )?;
     Ok(())
 }
@@ -996,7 +993,7 @@ mod tests {
         let w = world();
         let g = create_group(&w, &[p("a"), p("b")], None, Origin::User).unwrap();
         crate::message::append(&w, g, &Actor::User, "hi", None, None, 1).unwrap();
-        crate::log::open_segment(&w, g, [b"a", b"b", b"c"], "{}", None, "d", 1).unwrap();
+        crate::log::open_segment(&w, g, [b"a", b"b", b"c"], "{}", None, 1).unwrap();
         crate::session::open(
             &w,
             g,
@@ -1014,7 +1011,7 @@ mod tests {
         .unwrap();
         assert!(delete_group(&w, g, 5).is_err());
         let ch = get(&w, g).unwrap();
-        assert!(ch.deleted_at.is_none() && ch.log_segment.is_some());
+        assert!(ch.deleted_at.is_none());
         assert_eq!(crate::message::last(&w, g).unwrap().unwrap().text, "hi");
         assert!(crate::log::current(&w, g).unwrap().is_some());
     }

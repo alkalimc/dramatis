@@ -1,23 +1,17 @@
 //! Taking one message out of a conversation, and writing a reply again.
 //!
-//! A deleted message is gone from the channel and from what the model is shown next: the
-//! current segment's log entries that carried it are dropped or rewritten, and where the
-//! message sits in the opening block of the segment (it was one of the last messages of
-//! the one before) the line goes from the block. What the log held before the cut keeps its
-//! cached prefix; what follows pays once. Memories and summaries already written from the
-//! conversation stay: a wrap-up covers a whole conversation and names no message, and the
-//! user removes a memory from the memory screen.
+//! Deleting a message invalidates the entire channel cache. A clipped,
+//! quoted or forwarded line cannot be safely removed by searching text.
+//! Previously generated summaries and memories remain separate records.
 //!
-//! Regenerating the latest reply of a person or the host cuts the log back to the entry
-//! that asked for it, and asks again. The old reply leaves the channel at once; if the new
-//! one fails or is cancelled it comes back as the latest message with its log entries.
+//! Regeneration reuses a live question or rebuilds it from durable records.
+//! A failed or cancelled attempt restores the withdrawn reply and its links.
 
 use std::ops::Deref;
 use std::sync::Arc;
 
 use api::events::{MessageAdded, MessageRemoved, WorldChange};
-use llm::Part;
-use world::log::{self, Role};
+use world::log;
 use world::quota::{CallKind, Decision};
 use world::{Actor, ChannelId, ChannelKind, MessageId, SegmentId, Shape, channel, message, seed};
 
@@ -61,10 +55,10 @@ struct Taken {
     entries: Vec<log::Entry>,
     seeds: Vec<i64>,
     segment: SegmentId,
-    /// First slot the replacement can append to.
-    from: u32,
-    /// The segment's opening block as it was, when the question had to be taken from it.
-    block: Option<Vec<u8>>,
+    /// First slot after the live question. None for a newly built prefix
+    /// which must be discarded as a whole on cancellation.
+    from: Option<u32>,
+    asked: Option<message::Message>,
 }
 
 impl Agent {
@@ -79,7 +73,6 @@ impl Agent {
                     "the message is in another channel".into(),
                 ));
             }
-            self.scrub(conn, &m)?;
             message::remove(conn, id)?;
             Ok(())
         })?;
@@ -88,69 +81,6 @@ impl Agent {
             message: view::message_id(id),
         }));
         self.changed(vec![WorldChange::Digest]);
-        Ok(())
-    }
-
-    /// Take `m` out of what the model is shown: its entries in the current segment, or its
-    /// line in that segment's opening block.
-    fn scrub(&self, conn: &world::Connection, m: &message::Message) -> world::Result<()> {
-        let Some(seg) = log::current(conn, m.channel)? else {
-            return Ok(());
-        };
-        let entries = log::entries(conn, seg.id)?;
-        let mut found = false;
-        match &m.author {
-            Actor::User => {
-                let tag = assemble::message_tag(m.id);
-                for e in entries.iter().filter(|e| e.role == Role::User) {
-                    let Some(item) = request::parse(&e.bytes) else {
-                        continue;
-                    };
-                    let carries = item
-                        .parts
-                        .iter()
-                        .any(|p| matches!(p, Part::Text(t) if t.contains(&tag)));
-                    if carries {
-                        log::replace_entry(conn, seg.id, e.seq, None)?;
-                        found = true;
-                    }
-                }
-            }
-            _ => {
-                // The turn's entries lie between the message's start and the next message.
-                let until = message::next_at(conn, m)?.unwrap_or(i64::MAX);
-                let marks = assemble::closing_marks(&self.corpus.wording, true, true).list();
-                for e in entries
-                    .iter()
-                    .filter(|e| e.role == Role::Assistant && e.at >= m.at && e.at <= until)
-                {
-                    let Some(mut item) = request::parse(&e.bytes) else {
-                        continue;
-                    };
-                    let text: Vec<&str> = item
-                        .parts
-                        .iter()
-                        .filter_map(|p| match p {
-                            Part::Text(t) => Some(t.as_str()),
-                            _ => None,
-                        })
-                        .collect();
-                    if !text.iter().any(|t| owns(&m.text, t, &marks)) {
-                        continue;
-                    }
-                    item.parts.retain(|p| !matches!(p, Part::Text(_)));
-                    let bytes = (!item.parts.is_empty()).then(|| request::to_bytes(&item));
-                    log::replace_entry(conn, seg.id, e.seq, bytes.as_deref())?;
-                    found = true;
-                }
-            }
-        }
-        if !found {
-            let block = String::from_utf8_lossy(&seg.prefix_c).into_owned();
-            if let Some(cut) = without_recent(&block, &m.text) {
-                log::replace_prefix_c(conn, seg.id, cut.as_bytes())?;
-            }
-        }
         Ok(())
     }
 
@@ -227,28 +157,41 @@ impl<A: Deref<Target = Agent>> Pending<A> {
         turn.authorized = shape == Shape::Host
             && answers
             && before.as_ref().is_some_and(crate::flows::original_user);
-        if shape == Shape::Host && !host {
-            let names = agent.segment_names(agent.current_segment(ch)?)?;
-            turn.private_instructions = Some(agent.host_group_instructions(ch, &names));
-        }
         let question = before
             .as_ref()
-            .filter(|m| crate::flows::original_user(m))
+            .filter(|m| answers && crate::flows::original_user(m))
             .map(|m| m.text.clone());
-        if matches!(shape, Shape::Direct | Shape::Group | Shape::Interject) && seeds.is_empty() {
-            let asked = if answers {
-                before.clone()
-            } else {
-                message::history(&agent.db(), ch, Some(id), 8)?
+        let asked = before.filter(|_| answers);
+        let (seg, from) = agent.replay_segment(ch, asked.as_ref().map_or(id, |m| m.id))?;
+        let prepare = || -> Result<Taken> {
+            if shape == Shape::Host && !host {
+                let names = agent.segment_names(seg)?;
+                turn.private_instructions = Some(agent.host_group_instructions(ch, &names));
+            }
+            if turn.authorized {
+                turn.note_source = question.clone();
+            }
+            if matches!(shape, Shape::Direct | Shape::Group | Shape::Interject) && seeds.is_empty()
+            {
+                let last_user = message::history(&agent.db(), ch, Some(id), 8)?
                     .into_iter()
                     .rev()
-                    .find(|m| m.author == Actor::User)
-            };
-            if let Some(asked) = asked {
-                agent.guide_reply(agent.current_segment(ch)?, &mut turn, &asked)?;
+                    .find(|m| m.author == Actor::User);
+                if let Some(user) = last_user {
+                    agent.guide_reply(seg, &mut turn, &user)?;
+                }
             }
-        }
-        let taken = agent.take(&m, before.as_ref(), seeds)?;
+            agent.take(&m, asked, seeds, seg, from)
+        };
+        let taken = match prepare() {
+            Ok(taken) => taken,
+            Err(e) => {
+                if from.is_none() {
+                    log::discard(&agent.db(), seg)?;
+                }
+                return Err(e);
+            }
+        };
         let pending = Self {
             agent,
             _guard: guard,
@@ -265,6 +208,11 @@ impl<A: Deref<Target = Agent>> Pending<A> {
 
     async fn finish(mut self) -> Result<()> {
         let agent = &self.agent;
+        let taken = self.taken.as_ref().expect("pending reply");
+        if taken.from.is_none() {
+            // Pending::drop restores the reply even if building context fails.
+            agent.replay_question(&mut self.turn, taken).await?;
+        }
         let result = agent.drive(&mut self.turn, self.question.as_deref()).await;
         let taken = self
             .taken
@@ -289,94 +237,105 @@ impl<A: Deref<Target = Agent>> Pending<A> {
 }
 
 impl Agent {
-    /// Cut `m` and the log entries after the entry that asked for it out of the channel.
+    /// Withdraw the old reply and, on a cache hit, the model's work after
+    /// its question. A cold replay never searches rendered text for a cut.
     fn take(
         &self,
         m: &message::Message,
-        before: Option<&message::Message>,
+        asked: Option<message::Message>,
         seeds: Vec<i64>,
+        segment: SegmentId,
+        from: Option<u32>,
     ) -> Result<Taken> {
-        let (seg, entries) = {
-            let conn = self.db();
-            let seg = log::current_id(&conn, m.channel)?
-                .ok_or_else(|| Error::Invalid("nothing to answer".into()))?;
-            (seg, log::entries(&conn, seg)?)
-        };
-        // A wrap-up request an older build left behind is not the question; it goes with
-        // the old reply.
-        let mut asked = None;
-        for (i, e) in entries.iter().enumerate().rev() {
-            if e.role == Role::User && !self.is_wrapup_request(seg, &e.bytes)? {
-                asked = Some(i);
-                break;
+        let (reply, entries) = world::atomic(&self.db(), |conn| {
+            check_latest(conn, m, segment)?;
+            if let Some(ref user) = asked
+                && message::get(conn, user.id)? != *user
+            {
+                return Err(world::Error::Invalid("the question changed".into()));
             }
-        }
-        let Some(asked) = asked else {
-            return self.take_from_block(m, before, seg, seeds);
-        };
-        let from = entries[asked].seq + 1;
-        let removed: Vec<log::Entry> = entries.into_iter().skip(asked + 1).collect();
-        let reply = world::atomic(&self.db(), |conn| {
-            check_latest(conn, m, seg)?;
-            if let Some(first) = removed.first() {
-                log::truncate(conn, seg, first.seq)?;
+            let mut entries = Vec::new();
+            if let Some(start) = from {
+                entries = log::entries(conn, segment)?;
+                entries.retain(|e| e.seq >= start);
+                log::truncate(conn, segment, start)?;
             }
-            message::WithdrawnReply::take(conn, m.id)
+            Ok((message::WithdrawnReply::take(conn, m.id)?, entries))
         })?;
         Ok(Taken {
             reply,
-            entries: removed,
+            entries,
             seeds,
-            segment: seg,
+            segment,
             from,
-            block: None,
+            asked,
         })
     }
 
-    /// The reply sits in the opening block of a segment that has no turn of its own yet
-    /// (the log rolled over after it was written): both it and the user's words it
-    /// answered leave the block, and those words are asked again as the segment's first
-    /// entry.
-    fn take_from_block(
-        &self,
-        m: &message::Message,
-        before: Option<&message::Message>,
-        seg: SegmentId,
-        seeds: Vec<i64>,
-    ) -> Result<Taken> {
-        let asked = before
-            .filter(|b| b.author == Actor::User)
-            .ok_or(Error::NotRegenerable("regenerate_question"))?;
-        let block = log::get(&self.db(), seg)?.prefix_c;
-        let text = String::from_utf8_lossy(&block).into_owned();
-        let cut = without_recent(&text, &m.text)
-            .and_then(|t| without_recent(&t, &asked.text))
-            .ok_or(Error::NotRegenerable("regenerate_question"))?;
+    /// Recreate exactly one question after a restart, rollover or eviction.
+    /// Attribution, media and opening reasons come from the durable records.
+    async fn replay_question(&self, turn: &mut Turn, taken: &Taken) -> Result<()> {
+        let seg = taken.segment;
+        let names = self.segment_names(seg)?;
+        let speaker = turn.speaker.clone();
+        let name = match &speaker {
+            Actor::Person(p) => self.display(p.as_str())?,
+            Actor::Host => self.corpus.host_name.clone(),
+            Actor::User => return Err(Error::NotRegenerable("regenerate_latest")),
+        };
+        if let Some(&id) = taken.seeds.first() {
+            let person = speaker
+                .person()
+                .ok_or(Error::NotRegenerable("regenerate_question"))?;
+            let opening = seed::delivered_opening(&self.db(), id, turn.channel, person)?
+                .ok_or(Error::NotRegenerable("regenerate_question"))?;
+            if !self.append_opening(seg, turn, &opening)? {
+                return Err(Error::NotRegenerable("regenerate_question"));
+            }
+            return Ok(());
+        }
+
+        let w = &self.corpus.wording;
+        let Some(asked) = &taken.asked else {
+            let key = match turn.shape {
+                Shape::Interject => "harness.interject",
+                Shape::Host => "harness.chorus",
+                _ => "harness.opening",
+            };
+            let line = w.fill(key, &names, &[("name", &name)]);
+            return self.append_user(
+                seg,
+                &assemble::entry(&[&line, &self.context_line(seg, None)?]),
+                None,
+            );
+        };
+        let meta = projection::meta::MessageMeta::of(asked.attachment.as_ref());
+        let image = if let Some(hash) = meta.picture {
+            let (mime, bytes) = world::picture::get(&self.db(), &hash)?
+                .ok_or(Error::NotRegenerable("regenerate_question"))?;
+            Some(request::Image {
+                mime,
+                data_base64: media::base64_encode(&bytes),
+            })
+        } else {
+            None
+        };
         let posted = crate::flows::Posted {
-            channel: m.channel,
+            channel: turn.channel,
             message: asked.id,
-            text: asked.text.clone(),
-            image: None,
-            authorized: false,
+            text: self.history_text(&names, asked)?,
+            image,
+            authorized: turn.authorized,
             reply_to: asked.reply_to,
         };
-        let text = self.user_entry_text(seg, &posted, &[], &[])?;
-        let bytes = request::to_bytes(&request::user(&text, None));
-        let now = self.now().ms;
-        let (from, reply) = world::atomic(&self.db(), |conn| {
-            check_latest(conn, m, seg)?;
-            log::replace_prefix_c(conn, seg, cut.as_bytes())?;
-            let from = log::append(conn, seg, Role::User, &bytes, now)?;
-            Ok((from, message::WithdrawnReply::take(conn, m.id)?))
-        })?;
-        Ok(Taken {
-            reply,
-            entries: Vec::new(),
-            seeds,
-            segment: seg,
-            from,
-            block: Some(block),
-        })
+        let mut lines = Vec::new();
+        if channel::get(&self.db(), turn.channel)?.kind == ChannelKind::Group {
+            lines.push(w.fill("harness.speaker", &names, &[("name", &name)]));
+        }
+        if speaker != Actor::Host {
+            lines.extend(self.posted_material(seg, turn, &posted, &name)?);
+        }
+        self.user_entry(turn, seg, &posted, &lines).await
     }
 
     /// The old reply again, after the new one failed: its log entries at the end of the
@@ -387,16 +346,15 @@ impl Agent {
             let m = taken.reply.original();
             let discarded = discard_draft(conn, turn)?;
             if log::current_id(conn, m.channel)? == Some(taken.segment) {
-                // A failed multi-step turn may have already logged tool calls.
-                // Never truncate a later turn posted from another window.
-                if message::last(conn, m.channel)?.is_none_or(|last| last.id.0 < m.id.0) {
-                    log::truncate(conn, taken.segment, taken.from)?;
-                }
-                if let Some(block) = &taken.block {
-                    log::replace_prefix_c(conn, taken.segment, block)?;
-                }
-                for e in &taken.entries {
-                    log::append(conn, taken.segment, e.role, &e.bytes, e.at)?;
+                if let Some(from) = taken.from {
+                    if message::last(conn, m.channel)?.is_none_or(|last| last.id.0 < m.id.0) {
+                        log::truncate(conn, taken.segment, from)?;
+                    }
+                    for e in &taken.entries {
+                        log::append(conn, taken.segment, e.role, &e.bytes, e.at)?;
+                    }
+                } else {
+                    log::discard(conn, taken.segment)?;
                 }
             }
             let stored = taken.reply.restore(conn)?;
@@ -452,43 +410,6 @@ fn check_latest(
     Ok(())
 }
 
-/// Whether `entry` (the text of one reply step in the log) is the words of the message
-/// `text`: at least half of its lines of speech occur in it. Closing lines and citation
-/// lines are not speech.
-fn owns(text: &str, entry: &str, marks: &[&str]) -> bool {
-    let text = api::cites::strip(text);
-    let lines: Vec<String> = api::cites::strip(entry)
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty() && !marks.iter().any(|m| !m.is_empty() && l.starts_with(m)))
-        .map(str::to_owned)
-        .collect();
-    if lines.is_empty() {
-        return false;
-    }
-    let inside = lines.iter().filter(|l| text.contains(l.as_str())).count();
-    inside * 2 >= lines.len()
-}
-
-/// The opening block without the line `who: text` of a message.
-fn without_recent(block: &str, text: &str) -> Option<String> {
-    let text = text.trim();
-    if text.is_empty() {
-        return None;
-    }
-    let at = block.find(text)?;
-    let start = block[..at].rfind('\n').map_or(0, |i| i + 1);
-    // Only a line that opens with a speaker's name and a colon is a recent message.
-    if !block[start..at].ends_with(": ") {
-        return None;
-    }
-    let mut end = at + text.len();
-    if block[end..].starts_with('\n') {
-        end += 1;
-    }
-    Some(format!("{}{}", &block[..start], &block[end..]))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -497,49 +418,14 @@ mod tests {
     fn a_replacement_rechecks_the_reply_and_log_before_cutting() {
         let w = world::World::in_memory().unwrap();
         let c = channel::direct(&w, &world::PersonId::from("ann")).unwrap();
-        let seg = log::open_segment(&w, c, [b"", b"", b""], "{}", None, "d", 0).unwrap();
+        let seg = log::open_segment(&w, c, [b"", b"", b""], "{}", None, 0).unwrap();
         let id = message::append(&w, c, &Actor::User, "one", None, None, 1).unwrap();
         let m = message::get(&w, id).unwrap();
         check_latest(&w, &m, seg).unwrap();
-        let next = log::open_segment(&w, c, [b"", b"", b""], "{}", None, "d", 2).unwrap();
+        let next = log::open_segment(&w, c, [b"", b"", b""], "{}", None, 2).unwrap();
         assert!(check_latest(&w, &m, seg).is_err());
         check_latest(&w, &m, next).unwrap();
         message::append(&w, c, &Actor::User, "two", None, None, 3).unwrap();
         assert!(check_latest(&w, &m, next).is_err());
-    }
-
-    #[test]
-    fn a_message_is_found_by_its_lines_not_by_closing_lines() {
-        let said = "(looks up)\nThe water wants to be cooler.";
-        let marks = ["\u{21d2}"];
-        assert!(owns(
-            said,
-            "(looks up)\nThe water wants to be cooler.\n\u{21d2} f: bo",
-            &marks
-        ));
-        assert!(!owns(said, "Something else entirely.\nNo overlap.", &marks));
-        assert!(!owns(said, "\u{21d2} f: bo", &marks));
-        // A reply that echoed the line before it still counts: half its lines match.
-        assert!(owns(
-            said,
-            "An echo of the line before.\nThe water wants to be cooler.",
-            &marks
-        ));
-    }
-
-    #[test]
-    fn a_recent_line_leaves_the_opening_block() {
-        let block = "Earlier:\nAnn: first\nsecond line\nBo: hello there\nAnn: last";
-        assert_eq!(
-            without_recent(block, "hello there").as_deref(),
-            Some("Earlier:\nAnn: first\nsecond line\nAnn: last")
-        );
-        assert_eq!(
-            without_recent(block, "first\nsecond line").as_deref(),
-            Some("Earlier:\nBo: hello there\nAnn: last")
-        );
-        // Text that is not a message line stays put.
-        assert_eq!(without_recent(block, "Earlier"), None);
-        assert_eq!(without_recent(block, "absent"), None);
     }
 }

@@ -4,6 +4,19 @@
 
 use serde::{Deserialize, Serialize};
 
+/// UI action indices count only the actions this build can render. Keep the
+/// source offset so a click can patch one field without rewriting its siblings.
+pub fn actions(
+    value: Option<&serde_json::Value>,
+) -> impl Iterator<Item = (usize, api::views::ToolAction)> + '_ {
+    value
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .enumerate()
+        .filter_map(|(i, v)| api::views::ToolAction::deserialize(v).ok().map(|a| (i, a)))
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct MessageMeta {
@@ -34,9 +47,27 @@ impl MessageMeta {
 
     /// The meta a stored message carries; none (or unreadable) is the default.
     pub fn of(attachment: Option<&serde_json::Value>) -> Self {
-        attachment
-            .and_then(|v| Self::deserialize(v).ok())
-            .unwrap_or_default()
+        let Some(v) = attachment else {
+            return Self::default();
+        };
+        // A future confidence level or citation must not erase attribution
+        // and turn a forwarded message into an instruction from the user.
+        let string = |key: &str| v[key].as_str().map(str::to_owned);
+        Self {
+            cites: v["cites"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|c| world::Citation::deserialize(c).ok())
+                .collect(),
+            confidence: index::Level::deserialize(&v["confidence"]).ok(),
+            forwarded_from: string("forwarded_from"),
+            original_at: v["original_at"].as_i64(),
+            service: v["service"].as_bool().unwrap_or_default(),
+            picture: string("picture"),
+            picture_lost: v["picture_lost"].as_bool().unwrap_or_default(),
+            file: string("file"),
+        }
     }
 }
 
@@ -57,8 +88,13 @@ pub(crate) fn picture_of(
             Some(hash) => meta.picture = Some(hash),
             None => meta.picture_lost = true,
         }
-        if let Ok(v) = serde_json::to_value(&meta) {
-            let _ = world::message::set_attachment(conn, m.id, &v);
+        // Only replace the storage fields. Serializing the projection
+        // would strip unknown fields, including nested citation metadata.
+        if let Some(mut value) = m.attachment.clone().filter(|v| v.is_object()) {
+            value["file"] = serde_json::Value::Null;
+            value["picture"] = serde_json::json!(meta.picture);
+            value["picture_lost"] = meta.picture_lost.into();
+            let _ = world::message::set_attachment(conn, m.id, &value);
         }
     }
     if meta.picture_lost {
@@ -108,6 +144,20 @@ pub fn links_of(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn future_metadata_does_not_erase_attribution() {
+        let v = serde_json::json!({
+            "future":true, "confidence":"unknown", "service":true,
+            "forwarded_from":"ann","picture":"hash",
+            "cites":[{"future":true},{"page":"P","revid":1,"span_from":0,"span_to":3,"chunk_id":"x","optional":1}]
+        });
+        let m = MessageMeta::of(Some(&v));
+        assert_eq!(m.forwarded_from.as_deref(), Some("ann"));
+        assert!(m.service && m.confidence.is_none());
+        assert_eq!(m.picture.as_deref(), Some("hash"));
+        assert_eq!(m.cites.len(), 1);
+    }
 
     #[test]
     fn reads_what_the_writer_stores() {

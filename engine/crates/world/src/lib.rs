@@ -1,9 +1,9 @@
 //! The world database: everything that changes with play.
 //!
 //! One SQLite file holds the narrative state (bonds, channels, messages, memory),
-//! the agent's append-only session logs and the usage meter, so a turn's writes commit
-//! together. This crate never calls a model: where one is needed it returns a [`Call`]
-//! value for the caller to execute.
+//! and the usage meter. Each connection has a private, in-memory request cache.
+//! Cache and content edits participate in the same transactions.
+//! This crate returns a [`Call`] whenever the caller must run a model.
 //!
 //! Every function takes a `&Connection`, so it works the same on a [`World`] (which
 //! derefs to one) and inside a caller's transaction. Time is always passed in
@@ -50,7 +50,7 @@ pub const SCHEMA: &str = include_str!("../schema.sql");
 /// migrated: bringing an older save up to date is the job of `sermo-migrate`, which
 /// keeps the steps from every released layout to this one. Raising this number means
 /// editing `schema.sql` and adding the step to that tool.
-pub const SCHEMA_VERSION: i64 = 10;
+pub const SCHEMA_VERSION: i64 = 11;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -268,7 +268,8 @@ fn setup(conn: &mut Connection) -> Result<()> {
             found,
             supported: SCHEMA_VERSION,
         }),
-    }
+    }?;
+    log::init(conn)
 }
 
 /// Tables every schema version has; a file lacking one is not a world database.
@@ -278,8 +279,6 @@ pub const CORE_TABLES: &[&str] = &[
     "channel_participant",
     "message",
     "fact",
-    "log_segment",
-    "log_entry",
     "meter",
     "settings",
 ];
@@ -327,8 +326,8 @@ pub fn check_file(path: impl AsRef<Path>, key: Option<&str>) -> Result<()> {
     }
 }
 
-/// A consistent single-file copy of the database at `src` (`VACUUM INTO`, so a WAL that
-/// has not been checkpointed is included and the copy needs no side files), encrypted
+/// A consistent single-file copy of the database at `src` via SQLCipher export, including
+/// committed rows in the WAL and excluding the connection-local cache, encrypted
 /// under the same `key` as the source. `dest` must not exist.
 pub fn copy_file(src: impl AsRef<Path>, dest: impl AsRef<Path>, key: Option<&str>) -> Result<()> {
     let conn = cipher::connect_existing(src.as_ref(), key)?;
@@ -376,8 +375,6 @@ mod tests {
         "channel_participant",
         "message",
         "fact",
-        "log_segment",
-        "log_entry",
         "meter",
         "settings",
         "seed",
@@ -415,7 +412,8 @@ mod tests {
         }
         let all: i64 = conn
             .query_row(
-                "SELECT count(*) FROM pragma_table_list WHERE schema = 'main' AND name NOT LIKE 'sqlite_%'",
+                "SELECT count(*) FROM pragma_table_list
+                 WHERE schema = 'main' AND type = 'table' AND name NOT LIKE 'sqlite_%'",
                 [],
                 |row| row.get(0),
             )
@@ -647,30 +645,35 @@ mod tests {
     }
 
     #[test]
-    fn two_connections_can_append_without_reusing_a_log_sequence_number() {
-        let dir = scratch("append");
+    fn request_cache_is_private_to_one_connection_and_never_exported() {
+        let dir = scratch("cache");
         let path = dir.join("a.sqlite");
+        let copy = dir.join("export.sqlite");
         let one = World::open(&path).unwrap();
-        let two = World::open_existing(&path, None).unwrap();
         let ch = channel::direct(&one, &testing::p("a")).unwrap();
-        let seg = log::open_segment(&one, ch, [b"", b"", b""], "{}", None, "d", 0).unwrap();
-        let ready = std::sync::Barrier::new(2);
-        let write = |w: World| {
-            ready.wait();
-            for i in 0..12 {
-                log::append(&w, seg, log::Role::User, b"hi", i).unwrap();
-            }
-            w
-        };
-        let one = std::thread::scope(|s| {
-            let other = s.spawn(|| write(two));
-            let one = write(one);
-            drop(other.join().unwrap());
-            one
-        });
-        let entries = log::entries(&one, seg).unwrap();
-        assert!(entries.iter().map(|e| e.seq).eq(0..24));
-        drop(one);
+        let marker = b"private model prefix";
+        let seg = log::open_segment(&one, ch, [marker, marker, marker], "{}", None, 0).unwrap();
+        log::append(&one, seg, log::Role::User, marker, 1).unwrap();
+        assert_eq!(
+            one.pragma_query_value(None, "temp_store", |r| r.get::<_, i64>(0))
+                .unwrap(),
+            2
+        );
+        let two = World::open_existing(&path, None).unwrap();
+        assert!(log::current(&two, ch).unwrap().is_none());
+        assert!(log::append(&two, seg, log::Role::User, b"foreign", 1).is_err());
+        copy_file(&path, &copy, None).unwrap();
+        assert_eq!(log::entries(&one, seg).unwrap().len(), 1);
+        drop((one, two));
+        for file in [path, copy] {
+            let bytes = std::fs::read(&file).unwrap();
+            assert!(!bytes.windows(marker.len()).any(|w| w == marker));
+            let db = World::open_existing(file, None).unwrap();
+            assert!(log::current(&db, ch).unwrap().is_none());
+            assert!(db.prepare("SELECT * FROM main.log_segment").is_err());
+            assert!(db.prepare("SELECT * FROM main.log_entry").is_err());
+            assert!(db.prepare("SELECT log_segment FROM main.channel").is_err());
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 

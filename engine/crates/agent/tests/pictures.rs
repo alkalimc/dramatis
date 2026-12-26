@@ -259,3 +259,18 @@ async fn a_forwarded_message_keeps_its_picture_and_the_recipient_sees_it() {
     assert!(kept.attachment.is_some());
     assert_eq!(kept.author, api::types::Author::User);
 }
+
+#[tokio::test]
+async fn an_image_only_question_can_be_regenerated_from_the_save() {
+    let e = env(WireApi::Chat);
+    let ch = e.agent.open_direct(&p("ann")).unwrap();
+    e.fake.push([say("First look."), say("Second look.")]);
+    e.agent.send(ch, "", Some(tiny())).await.unwrap();
+    let id = e.agent.with_world(|w| {
+        world::log::clear(w).unwrap();
+        world::message::last(w, ch).unwrap().unwrap().id
+    });
+    e.agent.regenerate(ch, id).await.unwrap();
+    let sent = e.fake.json().last().unwrap().to_string();
+    assert!(sent.contains(TINY) && !sent.contains("First look."));
+}

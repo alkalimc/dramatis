@@ -1417,7 +1417,9 @@ async fn a_suggested_group_is_made_once_and_the_line_remembers_it() {
     let (mid, other) = {
         let w = e.w();
         let ch = convert::world_channel(&direct).unwrap();
-        let calls = serde_json::to_value([ToolAction::Wrapup, offer]).unwrap();
+        let mut calls =
+            serde_json::json!([ToolAction::Wrapup, {"tool":"future","value":17}, offer]);
+        calls[2]["future"] = true.into();
         let m = world::message::append(
             &w,
             ch,
@@ -1458,7 +1460,11 @@ async fn a_suggested_group_is_made_once_and_the_line_remembers_it() {
     );
     // The stored line now names the group, so every front end shows it as opened.
     let stored = world::message::get(&e.w(), other).unwrap();
-    let lines: Vec<ToolAction> = serde_json::from_value(stored.tool_calls.unwrap()).unwrap();
+    let raw = stored.tool_calls.as_ref().unwrap();
+    assert_eq!(raw[1], serde_json::json!({"tool":"future","value":17}));
+    assert_eq!(raw[2]["future"], true);
+    let lines = convert::message(&e.w(), &stored, 0).actions;
+    assert_eq!(lines.len(), 2);
     assert!(matches!(&lines[1], ToolAction::CreateGroup { channel: Some(c), .. } if *c == first));
     // A group deleted since is made again, not returned dead.
     e.delete_group(first.clone()).await.unwrap();

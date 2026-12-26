@@ -1,10 +1,10 @@
 //! Bring a save written by any earlier release to the format the app opens.
 //!
 //! The app opens only the latest format and carries no conversion code. This tool knows
-//! every released format (1.0.0 to 1.1.1) and brings a save from any of them up to the
+//! every released format and brings a save from any of them up to the
 //! current one, then applies this release's rules for what a save holds: the chat records
-//! and what was generated from them stay, prompt material and anything the app no longer
-//! reads goes (see `--help` for the table).
+//! and generated content stay, as do optional extensions. Only explicitly retired data
+//! and prompt material are discarded (see `--help` for the table).
 //!
 //! It works on a copy and writes a new file; the original is not touched. With
 //! `--in-place` the original is kept beside it as `<file>.bak` once the new file is in
@@ -14,6 +14,7 @@
 
 mod bridge;
 mod convert;
+mod extensions;
 mod ladder;
 mod memory;
 mod rules;

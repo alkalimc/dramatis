@@ -155,9 +155,6 @@ impl fmt::Display for Report {
                 m.daily_events, m.event_facts, m.event_seeds
             )?;
         }
-        for (table, n) in &self.dropped.tables {
-            writeln!(f, "drop    {n:>7} {table} (not in the current layout)")?;
-        }
         if self.seeds_dropped + self.sessions_dropped > 0 {
             writeln!(
                 f,
@@ -168,15 +165,8 @@ impl fmt::Display for Report {
         if !self.dropped.settings.is_empty() {
             writeln!(
                 f,
-                "drop    settings keys the app does not read: {}",
+                "drop    retired settings: {}",
                 self.dropped.settings.join(", ")
-            )?;
-        }
-        if !self.dropped.meta.is_empty() {
-            writeln!(
-                f,
-                "drop    save_meta keys: {}",
-                self.dropped.meta.join(", ")
             )?;
         }
         writeln!(
@@ -274,7 +264,8 @@ fn copy_raw(src: &Path, to: &Path) -> anyhow::Result<()> {
 fn counts(conn: &Connection) -> rusqlite::Result<BTreeMap<String, i64>> {
     let mut out = BTreeMap::new();
     for name in rules::tables(conn)? {
-        let n: i64 = conn.query_row(&format!("SELECT count(*) FROM \"{name}\""), [], |r| {
+        let quoted = name.replace('"', "\"\"");
+        let n: i64 = conn.query_row(&format!("SELECT count(*) FROM \"{quoted}\""), [], |r| {
             r.get(0)
         })?;
         out.insert(name, n);
@@ -308,7 +299,11 @@ fn inspect(conn: &Connection) -> Result<Source, Failure> {
     }
     Ok(Source {
         schema,
-        family: ladder::family(conn)?,
+        family: if schema <= ladder::REQUEST_BRIDGE_TO {
+            ladder::family(conn)?
+        } else {
+            Family::Ladder
+        },
     })
 }
 
@@ -345,6 +340,8 @@ fn run(
         bytes_after: 0,
     };
 
+    conn.pragma_update(None, "temp_store", "MEMORY")?;
+    let optional = crate::extensions::capture(&conn, source)?;
     match source.family {
         Family::Ladder => {
             conn.pragma_update(None, "foreign_keys", true)?;
@@ -352,7 +349,7 @@ fn run(
         }
         Family::Request => report.converted = bridge::rebuild(&mut conn)?,
     }
-    // The last step sorts memories into classes; what it will do is counted first.
+    // Step 10 sorts memories into classes; what it will do is counted first.
     let at: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
     if at == ladder::REQUEST_BRIDGE_TO {
         report.memory = memory::survey(&conn)?;
@@ -360,7 +357,11 @@ fn run(
     conn.pragma_update(None, "foreign_keys", true)?;
     ladder::climb(&mut conn, at)?;
     conn.pragma_update(None, "foreign_keys", true)?;
+    crate::extensions::restore(&conn, optional)?;
     report.dropped = rules::apply(&conn)?;
+    // Step 11 and the legacy bridge have already removed the cache tables.
+    report.dropped.log_segments = before.get("log_segment").copied().unwrap_or_default();
+    report.dropped.log_entries = before.get("log_entry").copied().unwrap_or_default();
     let saved = compatibility::stamp_view(world::meta::read(&conn).map_err(world_failure)?);
     let binding = pack
         .map(|p| compatibility::binding(&saved, &p.0))

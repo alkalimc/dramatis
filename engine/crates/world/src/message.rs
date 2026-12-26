@@ -166,6 +166,7 @@ pub fn remove(conn: &Connection, id: MessageId) -> Result<Message> {
     crate::atomic(conn, |conn| {
         let m = get(conn, id)?;
         crate::scene::take(conn, &m)?;
+        crate::log::forget(conn, m.channel)?;
         remove_row(conn, &m)?;
         Ok(m)
     })
@@ -193,7 +194,9 @@ fn remove_row(conn: &Connection, m: &Message) -> Result<()> {
 pub struct WithdrawnReply {
     original: Message,
     scenes: Vec<(String, String)>,
+    extra: Vec<(String, rusqlite::types::Value)>,
     was_read: bool,
+    context_epoch: i64,
 }
 
 impl WithdrawnReply {
@@ -203,17 +206,45 @@ impl WithdrawnReply {
             if original.author == Actor::User {
                 return Err(Error::Invalid("cannot regenerate a user message".into()));
             }
-            let was_read = conn.query_row(
-                "SELECT coalesce(read_up_to >= ?2, 0) FROM channel WHERE id = ?1",
+            let (was_read, context_epoch) = conn.query_row(
+                "SELECT coalesce(read_up_to >= ?2, 0), context_epoch FROM channel WHERE id = ?1",
                 (original.channel, id),
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )?;
+            // A cancelled replacement must restore additive columns too.
+            // Exclude generated columns. Bind values with their SQLite types.
+            let columns = conn
+                .prepare_cached("SELECT name FROM pragma_table_xinfo('message') WHERE hidden=0")?
+                .query_map([], |r| r.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            let names: Vec<_> = columns
+                .into_iter()
+                .filter(|c| !COLUMNS.split(", ").any(|known| known == c))
+                .map(|c| format!("\"{}\"", c.replace('"', "\"\"")))
+                .collect();
+            let extra = if names.is_empty() {
+                Vec::new()
+            } else {
+                conn.query_row(
+                    &format!("SELECT {} FROM message WHERE id=?1", names.join(",")),
+                    [id],
+                    |r| {
+                        names
+                            .into_iter()
+                            .enumerate()
+                            .map(|(i, name)| Ok((name, r.get(i)?)))
+                            .collect::<rusqlite::Result<Vec<_>>>()
+                    },
+                )?
+            };
             let scenes = crate::scene::take(conn, &original)?;
             remove_row(conn, &original)?;
             Ok(Self {
                 original,
                 was_read,
+                context_epoch,
                 scenes,
+                extra,
             })
         })
     }
@@ -228,18 +259,40 @@ impl WithdrawnReply {
     pub fn restore(self, conn: &Connection) -> Result<Message> {
         let m = self.original;
         crate::atomic(conn, |conn| {
+            let tools = m.tool_calls.as_ref().map(Value::to_string);
+            let attachment = m.attachment.as_ref().map(Value::to_string);
+            let mut values: Vec<&dyn rusqlite::ToSql> = vec![
+                &m.id,
+                &m.channel,
+                &m.author,
+                &m.text,
+                &tools,
+                &attachment,
+                &m.at,
+                &m.reply_to,
+            ];
+            let mut names = COLUMNS.to_owned();
+            let mut slots = String::new();
+            for (name, value) in &self.extra {
+                names.push_str(", ");
+                names.push_str(name);
+                slots.push_str(", ?");
+                values.push(value);
+            }
             conn.execute(
-                "INSERT INTO message(id, channel, author, text, tool_calls, attachment, at, reply_to)
+                &format!("INSERT INTO message({names})
                  VALUES (CASE WHEN EXISTS(SELECT 1 FROM message WHERE id = ?1) THEN NULL ELSE ?1 END,
                          ?2, ?3, ?4, ?5, ?6, ?7,
-                         (SELECT id FROM message WHERE id = ?8 AND channel = ?2))",
-                (
-                    m.id, m.channel, &m.author, &m.text,
-                    m.tool_calls.as_ref().map(Value::to_string),
-                    m.attachment.as_ref().map(Value::to_string), m.at, m.reply_to,
-                ),
+                         (SELECT id FROM message WHERE id = ?8 AND channel = ?2){slots})"),
+                values.as_slice(),
             )?;
             let id = MessageId(conn.last_insert_rowid());
+            // A withdrawal during regeneration could not mark this absent row.
+            conn.execute(
+                "UPDATE message SET context_hidden=1 WHERE id=?1 AND
+                 (SELECT context_epoch FROM channel WHERE id=?2) <> ?3",
+                (id, m.channel, self.context_epoch),
+            )?;
             for (mut key, mut value) in self.scenes {
                 if id != m.id {
                     key = key.replacen(&format!(".{:020}.", m.id.0), &format!(".{:020}.", id.0), 1);
@@ -314,16 +367,6 @@ pub fn discard(conn: &Connection, id: MessageId) -> Result<()> {
     Ok(())
 }
 
-/// Earliest timestamp among messages following this one in its channel.
-/// Used to bound the entries that could have produced a reply.
-pub fn next_at(conn: &Connection, message: &Message) -> Result<Option<i64>> {
-    Ok(conn.query_row(
-        "SELECT min(at) FROM message WHERE channel = ?1 AND id > ?2",
-        (message.channel, message.id),
-        |r| r.get(0),
-    )?)
-}
-
 pub fn get(conn: &Connection, id: MessageId) -> Result<Message> {
     conn.query_row(
         &format!("SELECT {COLUMNS} FROM message WHERE id = ?1"),
@@ -341,12 +384,32 @@ pub fn history(
     before: Option<MessageId>,
     limit: u32,
 ) -> Result<Vec<Message>> {
-    let mut stmt = conn.prepare(&format!(
+    read_history(conn, channel, before, limit, false)
+}
+
+/// Only the model-facing history excludes rows retired by a withdrawal.
+pub fn context_history(
+    conn: &Connection,
+    channel: ChannelId,
+    before: Option<MessageId>,
+    limit: u32,
+) -> Result<Vec<Message>> {
+    read_history(conn, channel, before, limit, true)
+}
+
+fn read_history(
+    conn: &Connection,
+    channel: ChannelId,
+    before: Option<MessageId>,
+    limit: u32,
+    model: bool,
+) -> Result<Vec<Message>> {
+    let mut stmt = conn.prepare_cached(&format!(
         "SELECT {COLUMNS} FROM message WHERE channel = ?1 AND (?2 IS NULL OR id < ?2)
-         ORDER BY id DESC LIMIT ?3"
+         AND (NOT ?4 OR context_hidden = 0) ORDER BY id DESC LIMIT ?3"
     ))?;
     let mut rows: Vec<Message> = stmt
-        .query_map((channel, before, limit), read)?
+        .query_map((channel, before, limit, model), read)?
         .collect::<rusqlite::Result<_>>()?;
     rows.reverse();
     Ok(rows)
@@ -607,8 +670,6 @@ mod tests {
         assert_eq!(history(&w, c, Some(r), 10).unwrap()[0].id, m);
         assert_eq!(since(&w, c, Some(m)).unwrap().len(), 1);
         assert_eq!(last_user_message_at(&w).unwrap(), Some(10));
-        assert_eq!(next_at(&w, &get(&w, m).unwrap()).unwrap(), Some(12));
-        assert_eq!(next_at(&w, &get(&w, r).unwrap()).unwrap(), None);
     }
 
     #[test]

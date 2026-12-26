@@ -475,7 +475,7 @@ impl Agent {
         let n = self.config.agent.roll.tail;
         let names = self.names_now(conn)?;
         let mut out = Vec::new();
-        let msgs = message::history(conn, ch, before, n.saturating_mul(4).max(n))?;
+        let msgs = message::context_history(conn, ch, before, n.saturating_mul(4).max(n))?;
         for m in msgs.into_iter().rev().filter(|m| !m.text.trim().is_empty()) {
             if out.len() as u32 >= n {
                 break;
@@ -515,29 +515,59 @@ impl Agent {
         summary: Option<&Summary>,
         tail: Option<Tail>,
     ) -> Result<SegmentId> {
-        let conn = self.db();
+        self.build_segment(ch, summary, tail, false)
+    }
+
+    /// Read history, permissions and any carried summary from the same
+    /// snapshot as the revision attached to the new segment. A conflicting
+    /// write fails this transaction instead of blessing a stale prefix.
+    fn build_segment(
+        &self,
+        ch: ChannelId,
+        summary: Option<&Summary>,
+        tail: Option<Tail>,
+        recover: bool,
+    ) -> Result<SegmentId> {
+        let db = self.db();
+        let conn = db.unchecked_transaction().map_err(world::Error::from)?;
+        // Another client may have changed the transcript or withdrawn a
+        // memory while the old segment was being summarized.
+        let summary = if summary.is_some() && log::current_id(&conn, ch)?.is_none() {
+            None
+        } else {
+            summary
+        };
+        let saved = if recover {
+            log::last_summary(&conn, ch)?
+        } else {
+            None
+        };
+        let opening = saved.as_ref().or(summary);
         let kind = self.log_kind(&conn, ch)?;
         let (role, _) = self.role_for(kind)?;
         let names = self.names_now(&conn)?;
         let shape = self.shape_for(&role, kind, &names);
-        let ([a, b, c], pending) = self.prefix(&conn, ch, &names, summary, tail)?;
+        let ([a, b, c], pending) = self.prefix(&conn, ch, &names, opening, tail)?;
         let id = log::open_segment(
             &conn,
             ch,
             [a.as_bytes(), b.as_bytes(), c.as_bytes()],
             &shape.to_json_with_pending(pending),
             summary,
-            &self.corpus.digest,
             self.now().ms,
         )?;
+        conn.commit().map_err(world::Error::from)?;
         Ok(id)
     }
 
     /// Open a segment with no log behind it to wrap up: the channel's newest stored
     /// summary and its last messages stand in for what the log held.
-    fn open_without_log(&self, ch: ChannelId, before: Option<MessageId>) -> Result<SegmentId> {
-        let summary = log::last_summary(&self.db(), ch)?;
-        self.open_segment(ch, summary.as_ref(), Some(Tail { before, span: None }))
+    pub(crate) fn open_without_log(
+        &self,
+        ch: ChannelId,
+        before: Option<MessageId>,
+    ) -> Result<SegmentId> {
+        self.build_segment(ch, None, Some(Tail { before, span: None }), true)
     }
 
     /// The instants the channel's current segment began and last took an entry, if it has
@@ -599,9 +629,6 @@ impl Agent {
         let Some(seg) = log::current(&conn, ch)? else {
             return Ok(Some(Roll::Fresh));
         };
-        if seg.digest != self.corpus.digest {
-            return Ok(Some(Roll::Stale));
-        }
         let names = self.names_now(&conn)?;
         let Some(stored) = request::Shape::parse(&seg.shape) else {
             return Ok(Some(Roll::Unreadable));
@@ -669,6 +696,39 @@ impl Agent {
         Ok(None)
     }
 
+    /// Regeneration cannot wrap up the reply it is replacing. Reuse only
+    /// a valid live question, otherwise open a new prefix before the exchange.
+    pub(crate) fn replay_segment(
+        &self,
+        ch: ChannelId,
+        before: MessageId,
+    ) -> Result<(SegmentId, Option<u32>)> {
+        let cut = Some(before);
+        let seg = match self.must_roll(ch)? {
+            None => {
+                let seg = self.current_segment(ch)?;
+                let entries = log::entries(&self.db(), seg)?;
+                for entry in entries.iter().rev().filter(|e| e.role == Role::User) {
+                    if !self.is_wrapup_request(seg, &entry.bytes)? {
+                        return Ok((seg, Some(entry.seq + 1)));
+                    }
+                }
+                self.open_without_log(ch, cut)?
+            }
+            Some(Roll::Revoked) => self.open_segment(ch, None, None)?,
+            Some(Roll::Settled) => self.open_segment(
+                ch,
+                None,
+                Some(Tail {
+                    before: cut,
+                    span: None,
+                }),
+            )?,
+            Some(_) => self.open_without_log(ch, cut)?,
+        };
+        Ok((seg, None))
+    }
+
     /// Make sure the channel has a segment that can take the next turn. `before` is a
     /// message about to be appended, which a rollover's tail must not repeat.
     pub(crate) async fn ensure_segment(
@@ -678,7 +738,7 @@ impl Agent {
     ) -> Result<SegmentId> {
         match self.must_roll(ch)? {
             None => {}
-            Some(Roll::Fresh) => {
+            Some(Roll::Fresh | Roll::Unreadable) => {
                 self.open_without_log(ch, before)?;
             }
             Some(Roll::Settled) => {
@@ -689,13 +749,6 @@ impl Agent {
             Some(Roll::Revoked) => {
                 // A summary or a message tail may repeat the withdrawn information.
                 self.open_segment(ch, None, None)?;
-            }
-            Some(Roll::Stale | Roll::Unreadable) => {
-                // Written by another build or pack: nothing more can be appended, and no
-                // wrap-up can run on it either. The context is rebuilt from the stored
-                // summary, the memories and the last messages, and the old log goes.
-                self.open_without_log(ch, before)?;
-                log::discard_stale(&self.db(), &self.corpus.digest)?;
             }
             Some(Roll::Rename | Roll::Material | Roll::Window) => {
                 self.roll(ch, before).await?;
@@ -1888,8 +1941,6 @@ pub(crate) struct Tail {
 
 enum Roll {
     Fresh,
-    /// Written under another build or pack: the cache is dropped, not extended.
-    Stale,
     Unreadable,
     Revoked,
     Settled,

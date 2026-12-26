@@ -1,13 +1,39 @@
-//! The append-only session log: storage only. What goes into the bytes is the agent's;
-//! this module guarantees that sent bytes are never rewritten and that a segment's
-//! opening block is built only from material its readers may see.
+//! Connection-private request cache. Only channel summaries are durable.
+//! Use explicit temp qualifiers so a connection without a cache cannot
+//! accidentally read or write a legacy database's persistent tables.
 
 use rusqlite::{Connection, OptionalExtension, Row};
 
 use crate::fact::{self, Fact};
 use crate::types::{ChannelId, PersonId, SegmentId};
 use crate::wrapup::{self, Summary};
-use crate::{Error, Result, channel};
+use crate::{Error, Result};
+
+pub(crate) fn init(conn: &Connection) -> Result<()> {
+    conn.pragma_update(None, "temp_store", "MEMORY")?;
+    conn.execute_batch(include_str!("../request_cache.sql"))?;
+    Ok(())
+}
+
+/// Drop all request bytes, preserving messages, memories and summaries.
+pub fn clear(conn: &Connection) -> Result<usize> {
+    Ok(conn.execute("DELETE FROM temp.log_segment", [])?)
+}
+
+/// Discard a provisional segment when a replay fails or is cancelled.
+pub fn discard(conn: &Connection, segment: SegmentId) -> Result<()> {
+    conn.execute("DELETE FROM temp.log_segment WHERE id = ?1", [segment])?;
+    Ok(())
+}
+
+pub fn channels(conn: &Connection) -> Result<Vec<ChannelId>> {
+    let mut q = conn.prepare_cached(
+        "SELECT DISTINCT s.channel FROM temp.log_segment s JOIN channel c ON c.id=s.channel
+         WHERE c.deleted_at IS NULL AND s.revision = c.history_revision ORDER BY s.channel",
+    )?;
+    Ok(q.query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?)
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Segment {
@@ -20,9 +46,6 @@ pub struct Segment {
     /// JSON: the request shape that stays byte-identical for the segment's lifetime.
     pub shape: String,
     pub opened_at: i64,
-    /// The build/prompt digest the segment was written under; `""` for a segment of a save
-    /// from before it was recorded.
-    pub digest: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,13 +91,13 @@ fn read_segment(row: &Row<'_>) -> rusqlite::Result<Segment> {
         prefix_c: row.get("prefix_c")?,
         shape: row.get("shape")?,
         opened_at: row.get("opened_at")?,
-        digest: row.get("digest")?,
     })
 }
 
 /// Read the active segment id without loading participants or prefix bytes.
 pub fn current_id(conn: &Connection, channel: ChannelId) -> Result<Option<SegmentId>> {
-    let mut stmt = conn.prepare_cached("SELECT log_segment FROM channel WHERE id = ?1")?;
+    let mut stmt = conn.prepare_cached("SELECT (SELECT id FROM temp.log_segment WHERE channel = ?1 AND revision = c.history_revision
+                 ORDER BY seq DESC LIMIT 1) FROM channel c WHERE id = ?1")?;
     stmt.query_row([channel], |r| r.get(0))
         .optional()?
         .ok_or_else(|| crate::not_found("channel", channel))
@@ -95,15 +118,15 @@ pub fn get(conn: &Connection, id: SegmentId) -> Result<Segment> {
 
 fn find(conn: &Connection, id: SegmentId) -> Result<Option<Segment>> {
     let mut stmt = conn.prepare_cached(
-        "SELECT id, channel, seq, prefix_a, prefix_b, prefix_c, shape, opened_at, digest
-         FROM log_segment WHERE id = ?1",
+        "SELECT id, channel, seq, prefix_a, prefix_b, prefix_c, shape, opened_at
+         FROM temp.log_segment WHERE id = ?1",
     )?;
     Ok(stmt.query_row([id], read_segment).optional()?)
 }
 
 /// The request shape alone, for reading the names attached to a segment.
 pub fn shape(conn: &Connection, id: SegmentId) -> Result<String> {
-    let mut stmt = conn.prepare_cached("SELECT shape FROM log_segment WHERE id = ?1")?;
+    let mut stmt = conn.prepare_cached("SELECT shape FROM temp.log_segment WHERE id = ?1")?;
     stmt.query_row([id], |r| r.get(0))
         .optional()?
         .ok_or_else(|| crate::not_found("log_segment", id))
@@ -113,7 +136,7 @@ pub fn shape(conn: &Connection, id: SegmentId) -> Result<String> {
 /// Entry order follows the sequence, even if the system clock moved backwards.
 pub fn span(conn: &Connection, id: SegmentId) -> Result<Option<(i64, i64)>> {
     let mut stmt = conn.prepare_cached(
-        "SELECT s.opened_at, e.at FROM log_entry e JOIN log_segment s ON s.id = e.segment
+        "SELECT s.opened_at, e.at FROM temp.log_entry e JOIN temp.log_segment s ON s.id = e.segment
          WHERE e.segment = ?1 ORDER BY e.seq DESC LIMIT 1",
     )?;
     Ok(stmt
@@ -123,45 +146,58 @@ pub fn span(conn: &Connection, id: SegmentId) -> Result<Option<(i64, i64)>> {
 
 /// Open the channel's next segment with its prefix, written once and never rewritten.
 /// A rollover passes the previous segment's summary, which must be this channel's; it is
-/// kept apart from the segment ([`last_summary`]) so the segment can be dropped. `digest`
-/// is the build/prompt digest the prefix was made under ([`discard_stale`]).
+/// kept apart from the segment ([`last_summary`]) so the segment can be dropped.
 pub fn open_segment(
     conn: &Connection,
     channel: ChannelId,
     prefix: [&[u8]; 3],
     shape: &str,
     summary: Option<&Summary>,
-    digest: &str,
     now: i64,
 ) -> Result<SegmentId> {
     crate::atomic(conn, |conn| {
+        let revision: i64 = conn
+            .query_row(
+                "SELECT history_revision FROM channel WHERE id=?1",
+                [channel],
+                |row| row.get(0),
+            )
+            .optional()?
+            .ok_or_else(|| crate::not_found("channel", channel))?;
         if let Some(s) = summary {
             wrapup::check_summary_target(s, channel)?;
         }
         serde_json::from_str::<serde_json::Value>(shape)?;
         let seq: u32 = conn.query_row(
-            "SELECT coalesce(max(seq) + 1, 0) FROM log_segment WHERE channel = ?1",
+            "SELECT coalesce(max(seq) + 1, 0) FROM temp.log_segment WHERE channel = ?1",
             [channel],
             |r| r.get(0),
         )?;
+        // The segment id also namespaces provider cache hints. Starting
+        // from 1 on each reopen would reuse another session's hint.
         conn.execute(
-            "INSERT INTO log_segment(channel, seq, prefix_a, prefix_b, prefix_c, shape, opened_at, digest)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            (channel, seq, prefix[0], prefix[1], prefix[2], shape, now, digest),
+            "INSERT INTO temp.log_segment(id, channel, revision, seq, prefix_a, prefix_b, prefix_c, shape, opened_at)
+             VALUES (1 + (random() & 0x3fffffffffffffff), ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            (channel, revision, seq, prefix[0], prefix[1], prefix[2], shape, now),
         )?;
         let id = SegmentId(conn.last_insert_rowid());
-        // A summary carried over unchanged (a segment reopened after a drop) is not stored twice.
-        let known = last_summary(conn, channel)?.map(|s| s.text);
-        if let Some(s) = summary
-            .filter(|s| !s.text.trim().is_empty())
-            .filter(|s| known.as_deref() != Some(s.text.as_str()))
+        if let Some(s) = summary.filter(|s| !s.text.trim().is_empty())
+            && last_summary(conn, channel)?.is_none_or(|known| known.text != s.text)
         {
             conn.execute(
-                "INSERT OR REPLACE INTO channel_summary(channel, at, text) VALUES (?1, ?2, ?3)",
+                "INSERT INTO channel_summary(channel, at, text) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(channel, at) DO UPDATE SET text=excluded.text, usable=1",
                 (channel, now, &s.text),
             )?;
         }
-        channel::set_log_segment(conn, channel, id)?;
+        // Retain two previous segments for recent rewinds and retries. Older rewinds
+        // reconstruct from history, just like reopening the file.
+        if seq >= 3 {
+            conn.execute(
+                "DELETE FROM temp.log_segment WHERE channel = ?1 AND seq < ?2",
+                (channel, seq - 2),
+            )?;
+        }
         Ok(id)
     })
 }
@@ -171,7 +207,7 @@ pub fn open_segment(
 pub fn last_summary(conn: &Connection, channel: ChannelId) -> Result<Option<Summary>> {
     let text: Option<String> = conn
         .query_row(
-            "SELECT text FROM channel_summary WHERE channel = ?1 ORDER BY at DESC LIMIT 1",
+            "SELECT text FROM channel_summary WHERE channel = ?1 AND usable = 1 ORDER BY at DESC LIMIT 1",
             [channel],
             |r| r.get(0),
         )
@@ -183,21 +219,6 @@ pub fn last_summary(conn: &Connection, channel: ChannelId) -> Result<Option<Summ
     }))
 }
 
-/// Drop every segment (with its entries) not written under `digest`: the log is a cache
-/// of what was sent, and a build that would have sent other bytes cannot extend it. The
-/// channels' next turn opens a fresh segment from messages, summary and memories. Returns
-/// how many segments went.
-pub fn discard_stale(conn: &Connection, digest: &str) -> Result<usize> {
-    crate::atomic(conn, |conn| {
-        conn.execute(
-            "UPDATE channel SET log_segment = NULL
-             WHERE log_segment IN (SELECT id FROM log_segment WHERE digest <> ?1)",
-            [digest],
-        )?;
-        Ok(conn.execute("DELETE FROM log_segment WHERE digest <> ?1", [digest])?)
-    })
-}
-
 /// Append one entry after the prefix; returns its sequence number.
 pub fn append(
     conn: &Connection,
@@ -206,12 +227,10 @@ pub fn append(
     bytes: &[u8],
     at: i64,
 ) -> Result<u32> {
-    // Allocate the number inside the insert so two connections cannot choose
-    // the same slot between a separate SELECT and INSERT.
     let mut stmt = conn.prepare_cached(
-        "INSERT INTO log_entry(segment, seq, role, bytes, at)
+        "INSERT INTO temp.log_entry(segment, seq, role, bytes, at)
          SELECT ?1, coalesce(max(seq) + 1, 0), ?2, ?3, ?4
-         FROM log_entry WHERE segment = ?1
+         FROM temp.log_entry WHERE segment = ?1
          RETURNING seq",
     )?;
     stmt.query_one((segment, role.as_str(), bytes, at), |r| r.get(0))
@@ -227,7 +246,7 @@ pub fn append(
 
 pub fn entries(conn: &Connection, segment: SegmentId) -> Result<Vec<Entry>> {
     let mut stmt = conn.prepare_cached(
-        "SELECT seq, role, bytes, at FROM log_entry WHERE segment = ?1 ORDER BY seq",
+        "SELECT seq, role, bytes, at FROM temp.log_entry WHERE segment = ?1 ORDER BY seq",
     )?;
     let rows = stmt.query_map([segment], |r| {
         Ok(Entry {
@@ -244,41 +263,16 @@ pub fn entries(conn: &Connection, segment: SegmentId) -> Result<Vec<Entry>> {
 /// untouched, so the prefix a provider cached stays valid.
 pub fn truncate(conn: &Connection, segment: SegmentId, from_seq: u32) -> Result<()> {
     conn.execute(
-        "DELETE FROM log_entry WHERE segment = ?1 AND seq >= ?2",
+        "DELETE FROM temp.log_entry WHERE segment = ?1 AND seq >= ?2",
         (segment, from_seq),
     )?;
     Ok(())
 }
 
-/// Rewrite one entry (`Some`) or drop it (`None`). Used when the user deletes a message:
-/// what the model is shown must not keep it. Everything after the entry loses its cached
-/// prefix at the next request, which is the price of the deletion.
-pub fn replace_entry(
-    conn: &Connection,
-    segment: SegmentId,
-    seq: u32,
-    bytes: Option<&[u8]>,
-) -> Result<()> {
-    match bytes {
-        Some(b) => conn.execute(
-            "UPDATE log_entry SET bytes = ?3 WHERE segment = ?1 AND seq = ?2",
-            (segment, seq, b),
-        )?,
-        None => conn.execute(
-            "DELETE FROM log_entry WHERE segment = ?1 AND seq = ?2",
-            (segment, seq),
-        )?,
-    };
-    Ok(())
-}
-
-/// Rewrite a segment's opening block C, which carries the last messages of the segment
-/// before it. Only for taking a deleted message out of it.
-pub fn replace_prefix_c(conn: &Connection, segment: SegmentId, bytes: &[u8]) -> Result<()> {
-    conn.execute(
-        "UPDATE log_segment SET prefix_c = ?2 WHERE id = ?1",
-        (segment, bytes),
-    )?;
+/// Invalidate every rendered copy of a conversation, including the
+/// previous segments a rewind might otherwise reactivate.
+pub(crate) fn forget(conn: &Connection, channel: ChannelId) -> Result<()> {
+    conn.execute("DELETE FROM temp.log_segment WHERE channel = ?1", [channel])?;
     Ok(())
 }
 
@@ -296,6 +290,7 @@ pub fn opening_memories(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::channel;
     use crate::fact::Audience;
     use crate::testing::*;
 
@@ -309,7 +304,7 @@ mod tests {
             current_id(&w, ChannelId(99)),
             Err(Error::NotFound { .. })
         ));
-        let s0 = open_segment(&w, c, [b"A", b"B", b"C"], "{}", None, "d", 1).unwrap();
+        let s0 = open_segment(&w, c, [b"A", b"B", b"C"], "{}", None, 1).unwrap();
         assert_eq!(current_id(&w, c).unwrap(), Some(s0));
         assert_eq!(shape(&w, s0).unwrap(), "{}");
         assert_eq!(span(&w, s0).unwrap(), None);
@@ -323,7 +318,7 @@ mod tests {
             audience: Audience::Participants(c),
             text: "s".into(),
         };
-        let s1 = open_segment(&w, c, [b"A", b"B", b"C2"], "{}", Some(&summary), "d", 4).unwrap();
+        let s1 = open_segment(&w, c, [b"A", b"B", b"C2"], "{}", Some(&summary), 4).unwrap();
         let cur = current(&w, c).unwrap().unwrap();
         assert_eq!((cur.id, cur.seq), (s1, 1));
         assert_eq!(get(&w, s1).unwrap(), cur);
@@ -332,41 +327,63 @@ mod tests {
             get(&w, SegmentId(99)),
             Err(Error::NotFound { .. })
         ));
-        assert!(open_segment(&w, c, [b"A", b"B", b"C"], "not json", None, "d", 5).is_err());
+        assert!(open_segment(&w, c, [b"A", b"B", b"C"], "not json", None, 5).is_err());
         assert!(append(&w, SegmentId(99), Role::User, b"x", 6).is_err());
     }
 
     #[test]
-    fn a_stale_segment_is_dropped_and_the_summary_outlives_it() {
+    fn clearing_the_cache_preserves_the_summary() {
         let w = world();
         let c = channel::direct(&w, &p("a")).unwrap();
-        let other = channel::direct(&w, &p("b")).unwrap();
         let summary = Summary {
             channel: c,
             audience: Audience::Participants(c),
             text: "earlier".into(),
         };
-        open_segment(&w, c, [b"A", b"B", b"C"], "{}", None, "old", 1).unwrap();
-        let s1 = open_segment(&w, c, [b"A", b"B", b"C"], "{}", Some(&summary), "old", 2).unwrap();
+        open_segment(&w, c, [b"A", b"B", b"C"], "{}", None, 1).unwrap();
+        let s1 = open_segment(&w, c, [b"A", b"B", b"C"], "{}", Some(&summary), 2).unwrap();
         append(&w, s1, Role::User, b"hi", 3).unwrap();
-        let kept = open_segment(&w, other, [b"A", b"B", b"C"], "{}", None, "new", 4).unwrap();
-        append(&w, kept, Role::User, b"yo", 5).unwrap();
-
-        assert_eq!(discard_stale(&w, "new").unwrap(), 2);
+        assert_eq!(clear(&w).unwrap(), 2);
         assert_eq!(current(&w, c).unwrap(), None);
-        assert_eq!(current(&w, other).unwrap().unwrap().id, kept);
-        assert_eq!(entries(&w, kept).unwrap().len(), 1);
         let left: i64 = w
-            .query_row("SELECT count(*) FROM log_entry", [], |r| r.get(0))
+            .query_row("SELECT count(*) FROM temp.log_entry", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(left, 1);
+        assert_eq!(left, 0);
         // Nothing of the conversation's summary is lost with its log.
         assert_eq!(last_summary(&w, c).unwrap().unwrap().text, "earlier");
-        assert_eq!(last_summary(&w, other).unwrap(), None);
         // A second sweep finds nothing, and the channel can open a segment again.
-        assert_eq!(discard_stale(&w, "new").unwrap(), 0);
-        let again = open_segment(&w, c, [b"A", b"B", b"C"], "{}", None, "new", 6).unwrap();
+        assert_eq!(clear(&w).unwrap(), 0);
+        let again = open_segment(&w, c, [b"A", b"B", b"C"], "{}", None, 6).unwrap();
         assert_eq!(current(&w, c).unwrap().unwrap().id, again);
+    }
+
+    #[test]
+    fn only_external_history_edits_invalidate_a_live_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("shared.sqlite");
+        let local = crate::World::open(&path).unwrap();
+        let other = crate::World::open_existing(&path, None).unwrap();
+        let ch = channel::direct(&local, &p("ann")).unwrap();
+        let seg = open_segment(&local, ch, [b"a", b"b", b"c"], "{}", None, 0).unwrap();
+        let post = |db: &Connection| {
+            crate::message::append(db, ch, &crate::Actor::User, "hello", None, None, 1).unwrap()
+        };
+        let first = post(&local);
+        channel::mark_read(&other, ch, first).unwrap();
+        assert_eq!(current_id(&local, ch).unwrap(), Some(seg));
+        crate::message::remove(&other, first).unwrap();
+        assert_eq!(post(&local), first, "SQLite reused the rowid");
+        assert!(current_id(&local, ch).unwrap().is_none());
+        for i in 1..=6 {
+            open_segment(&local, ch, [b"a", b"b", b"c"], "{}", None, i).unwrap();
+        }
+        assert_eq!(
+            local
+                .query_row("SELECT count(*) FROM temp.log_segment", [], |r| r
+                    .get::<_, i64>(0))
+                .unwrap(),
+            3
+        );
     }
 
     #[test]
@@ -379,7 +396,7 @@ mod tests {
             audience: Audience::Participants(a),
             text: "private".into(),
         };
-        assert!(open_segment(&w, b, [b"A", b"B", b"C"], "{}", Some(&summary), "d", 1).is_err());
+        assert!(open_segment(&w, b, [b"A", b"B", b"C"], "{}", Some(&summary), 1).is_err());
         assert_eq!(current(&w, b).unwrap(), None);
     }
 }

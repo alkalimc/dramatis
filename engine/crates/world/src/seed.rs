@@ -720,6 +720,53 @@ pub fn for_message(conn: &Connection, message: MessageId) -> Result<Vec<i64>> {
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
+/// Rebuild the reason for an opening from its structured record, even
+/// after withdrawing the message has cleared the foreign key. The caller
+/// must check memory and quotation visibility again at delivery time.
+pub fn delivered_opening(
+    conn: &Connection,
+    id: i64,
+    channel: ChannelId,
+    person: &PersonId,
+) -> Result<Option<Opening>> {
+    let row = conn.query_row(
+        "SELECT kind, ref, material FROM seed WHERE id=?1 AND channel=?2 AND person=?3 AND delivered_at IS NOT NULL",
+        (id,channel,person),
+        |r| Ok((r.get::<_, String>(0)?,r.get::<_, String>(1)?,r.get::<_, String>(2)?))
+    ).optional()?;
+    let Some((kind, reference, material)) = row else {
+        return Ok(None);
+    };
+    let invalid = || crate::Error::Invalid("invalid opening reference".into());
+    let number = || reference.parse::<i64>().map_err(|_| invalid());
+    let kind = match kind.as_str() {
+        "plan" => SeedKind::Plan(FactId(number()?)),
+        "memory" => SeedKind::Memory(FactId(number()?)),
+        "words" => SeedKind::Words(MessageId(number()?)),
+        "birthday" => SeedKind::Birthday(reference.parse().map_err(|_| invalid())?),
+        "visit" => {
+            let (day, group) = match reference.split_once(':') {
+                Some((day, group)) if group == channel.0.to_string() => (day, Some(channel)),
+                Some(_) => return Err(invalid()),
+                None => (reference.as_str(), None),
+            };
+            SeedKind::Visit(day.parse().map_err(|_| invalid())?, group)
+        }
+        _ => return Ok(None),
+    };
+    let fact = match kind {
+        SeedKind::Plan(id) | SeedKind::Memory(id) => Some(id),
+        _ => None,
+    };
+    Ok(Some(Opening {
+        person: person.clone(),
+        channel,
+        kind,
+        fact,
+        material: serde_json::from_str(&material)?,
+    }))
+}
+
 /// Link the openings of a removed reply to its replacement, or to the restored
 /// original if regeneration failed. Leave newer deliveries untouched.
 pub fn relink(conn: &Connection, ids: &[i64], message: MessageId) -> Result<()> {

@@ -9,7 +9,7 @@ use api::events::WorldChange;
 use api::types::*;
 use api::views::*;
 use projection::convert::{self, world_err, world_person};
-use projection::meta::MessageMeta;
+use projection::meta::{MessageMeta, actions};
 
 /// The most messages one `history` call returns.
 const HISTORY_MAX: u32 = 500;
@@ -287,18 +287,14 @@ impl ActiveSave<'_> {
             field: "action".into(),
         };
         let stored = message::get(&self.w(), convert::world_message(msg)?).map_err(world_err)?;
-        let actions: Vec<ToolAction> = stored
-            .tool_calls
-            .as_ref()
-            .and_then(|a| serde_json::from_value(a.clone()).ok())
-            .unwrap_or_default();
-        let Some(ToolAction::FindPeople { topic, persons }) = actions.get(action as usize) else {
+        let Some((_, ToolAction::FindPeople { topic, persons })) =
+            actions(stored.tool_calls.as_ref()).nth(action as usize)
+        else {
             return Err(invalid());
         };
         if !persons.iter().any(|p| p.id == *person) {
             return Err(invalid());
         }
-        let topic = topic.clone();
         let ch = self.open_direct_impl(person)?;
         self.ports
             .agent
@@ -336,16 +332,15 @@ impl ActiveSave<'_> {
         };
         let mid = convert::world_message(msg)?;
         let stored = message::get(&self.w(), mid).map_err(world_err)?;
-        let mut actions: Vec<ToolAction> = stored
-            .tool_calls
-            .as_ref()
-            .and_then(|a| serde_json::from_value(a.clone()).ok())
-            .unwrap_or_default();
+        let mut raw = stored.tool_calls.ok_or_else(invalid)?;
+        let (offset, selected) = actions(Some(&raw))
+            .nth(action as usize)
+            .ok_or_else(invalid)?;
         let ToolAction::CreateGroup {
             members,
-            channel,
+            channel: existing,
             purpose,
-        } = actions.get(action as usize).ok_or_else(invalid)?
+        } = selected
         else {
             return Err(invalid());
         };
@@ -353,9 +348,6 @@ impl ActiveSave<'_> {
         for p in &people {
             self.require_available(p)?;
         }
-        let members = members.clone();
-        let purpose = purpose.clone();
-        let existing = channel.clone();
         // One lock from the check to the record, so two clicks cannot both create.
         let w = self.w();
         if let Some(c) = existing
@@ -369,26 +361,16 @@ impl ActiveSave<'_> {
             channel::find_group_with(&w, &ids, purpose.as_deref()).map_err(world_err)?
         {
             let same = convert::channel_id(same.id);
-            actions[action as usize] = ToolAction::CreateGroup {
-                members,
-                channel: Some(same.clone()),
-                purpose,
-            };
-            let value = serde_json::to_value(&actions).map_err(|_| invalid())?;
-            message::set_tool_calls(&w, mid, &value).map_err(world_err)?;
+            raw[offset]["channel"] = serde_json::json!(same);
+            message::set_tool_calls(&w, mid, &raw).map_err(world_err)?;
             return Ok((same, None));
         }
         let created =
             channel::create_proposed_group(&w, &ids, purpose.as_deref(), world::Origin::User)
                 .map_err(world_err)?;
         let created = convert::channel_id(created);
-        actions[action as usize] = ToolAction::CreateGroup {
-            members,
-            channel: Some(created.clone()),
-            purpose: purpose.clone(),
-        };
-        let value = serde_json::to_value(&actions).map_err(|_| invalid())?;
-        message::set_tool_calls(&w, mid, &value).map_err(world_err)?;
+        raw[offset]["channel"] = serde_json::json!(created);
+        message::set_tool_calls(&w, mid, &raw).map_err(world_err)?;
         let opening = purpose.map(|p| (Self::proposer(&stored.author), p));
         Ok((created, opening))
     }
@@ -404,19 +386,14 @@ impl ActiveSave<'_> {
             field: "action".into(),
         };
         let stored = message::get(&self.w(), convert::world_message(msg)?).map_err(world_err)?;
-        let actions: Vec<ToolAction> = stored
-            .tool_calls
-            .as_ref()
-            .and_then(|a| serde_json::from_value(a.clone()).ok())
-            .unwrap_or_default();
-        let Some(ToolAction::InviteToGroup { channel, persons }) = actions.get(action as usize)
+        let Some((_, ToolAction::InviteToGroup { channel, persons })) =
+            actions(stored.tool_calls.as_ref()).nth(action as usize)
         else {
             return Err(invalid());
         };
         if !persons.iter().any(|p| p.id == *person) {
             return Err(invalid());
         }
-        let channel = channel.clone();
         self.add_members_impl(&channel, vec![person.clone()])
             .await?;
         Ok(channel)

@@ -18,7 +18,7 @@ const PACK_VERSION: &str = "pack_version";
 const PACK_RANGE: &str = "pack_range";
 const PACK_FINGERPRINT: &str = "pack_fingerprint";
 
-/// Keys preserved by the migration tool.
+/// Keys understood by this build. Future keys are left untouched.
 pub const KEYS: &[&str] = &[APP, PACK, PACK_VERSION, PACK_RANGE, PACK_FINGERPRINT];
 
 /// This build's version, which is the app's: one workspace version.

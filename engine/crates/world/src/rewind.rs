@@ -15,7 +15,7 @@
 //! sessions carry no link to the message that caused them, only a timestamp, and a person
 //! cannot send a message in the same millisecond as the end of the last reply.
 
-use rusqlite::{Connection, OptionalExtension};
+use rusqlite::Connection;
 
 use crate::fact::{self};
 use crate::types::{Actor, ChannelId, FactKind, MessageId};
@@ -57,25 +57,13 @@ fn rewind_in(conn: &Connection, ch: ChannelId, id: MessageId) -> Result<Rewound>
     let t = m.at;
 
     // The log: segments opened since go whole; the one before keeps its earlier entries.
-    let last: Option<i64> = conn
-        .query_row(
-            "SELECT id FROM log_segment WHERE channel = ?1 AND opened_at < ?2
-             ORDER BY seq DESC LIMIT 1",
-            (ch, t),
-            |r| r.get(0),
-        )
-        .optional()?;
     conn.execute(
-        "UPDATE channel SET log_segment = ?2 WHERE id = ?1",
-        (ch, last),
-    )?;
-    conn.execute(
-        "DELETE FROM log_segment WHERE channel = ?1 AND opened_at >= ?2",
+        "DELETE FROM temp.log_segment WHERE channel = ?1 AND opened_at >= ?2",
         (ch, t),
     )?;
     conn.execute(
-        "DELETE FROM log_entry WHERE at >= ?2
-           AND segment IN (SELECT id FROM log_segment WHERE channel = ?1)",
+        "DELETE FROM temp.log_entry WHERE at >= ?2
+           AND segment IN (SELECT id FROM temp.log_segment WHERE channel = ?1)",
         (ch, t),
     )?;
     // A summary written since summed up what is being taken back.
@@ -179,7 +167,7 @@ mod tests {
         let a = p("a");
         let c = channel::direct(&w, &a).unwrap();
         let person = Actor::Person(a.clone());
-        let s0 = log::open_segment(&w, c, [b"A", b"B", b"C"], "{}", None, "d", 10).unwrap();
+        let s0 = log::open_segment(&w, c, [b"A", b"B", b"C"], "{}", None, 10).unwrap();
         say(&w, c, &Actor::User, "one", 100);
         log::append(&w, s0, Role::User, b"u1", 101).unwrap();
         say(&w, c, &person, "r1", 102);
@@ -201,8 +189,7 @@ mod tests {
             audience: fact::channel_audience(c),
             text: "so far".into(),
         };
-        let s1 =
-            log::open_segment(&w, c, [b"A", b"B", b"C"], "{}", Some(&summary), "d", 203).unwrap();
+        let s1 = log::open_segment(&w, c, [b"A", b"B", b"C"], "{}", Some(&summary), 203).unwrap();
         let late = NewFact::plan(
             person.clone(),
             Audience::Participants(c),
@@ -287,11 +274,39 @@ mod tests {
         let w = world();
         let c = channel::direct(&w, &p("a")).unwrap();
         let m = say(&w, c, &Actor::User, "hello", 100);
-        let s = log::open_segment(&w, c, [b"A", b"B", b"C"], "{}", None, "d", 100).unwrap();
+        let s = log::open_segment(&w, c, [b"A", b"B", b"C"], "{}", None, 100).unwrap();
         log::append(&w, s, Role::User, b"u", 101).unwrap();
         rewind(&w, c, m).unwrap();
         assert_eq!(log::current(&w, c).unwrap(), None);
         assert!(message::history(&w, c, None, 5).unwrap().is_empty());
+    }
+
+    #[test]
+    fn withdrawn_context_stays_with_the_rows_even_after_restore_and_id_reuse() {
+        let w = world();
+        let c = channel::direct(&w, &p("a")).unwrap();
+        let first = say(&w, c, &Actor::User, "old", 100);
+        let reply = say(&w, c, &Actor::Person(p("a")), "old reply", 101);
+        let f = NewFact::new(
+            Actor::User,
+            Audience::Participants(c),
+            FactKind::Fact,
+            "old",
+        );
+        let id = fact::write(&w, &f, 102).unwrap().id();
+        let pending = message::WithdrawnReply::take(&w, reply).unwrap();
+        fact::retract(&w, id).unwrap();
+        let restored = pending.restore(&w).unwrap();
+        message::WithdrawnReply::take(&w, restored.id)
+            .unwrap()
+            .restore(&w)
+            .unwrap();
+        assert!(message::context_history(&w, c, None, 5).unwrap().is_empty());
+        assert_eq!(message::history(&w, c, None, 5).unwrap().len(), 2);
+        rewind(&w, c, first).unwrap();
+        assert_eq!(say(&w, c, &Actor::User, "new", 200), first);
+        assert_eq!(say(&w, c, &Actor::Person(p("a")), "new reply", 201), reply);
+        assert_eq!(message::context_history(&w, c, None, 5).unwrap().len(), 2);
     }
 
     #[test]

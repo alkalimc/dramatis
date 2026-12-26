@@ -838,27 +838,7 @@ pub fn segments(agent: &Agent, ch: ChannelId) -> Vec<world::log::Segment> {
             .map(Result::unwrap)
             .collect();
         ids.into_iter()
-            .map(|id| {
-                w.query_row(
-                    "SELECT id, channel, seq, prefix_a, prefix_b, prefix_c, shape, opened_at, digest
-                     FROM log_segment WHERE id = ?1",
-                    [id],
-                    |r| {
-                        Ok(world::log::Segment {
-                            id: r.get(0)?,
-                            channel: r.get(1)?,
-                            seq: r.get(2)?,
-                            prefix_a: r.get(3)?,
-                            prefix_b: r.get(4)?,
-                            prefix_c: r.get(5)?,
-                            shape: r.get(6)?,
-                            opened_at: r.get(7)?,
-                            digest: r.get(8)?,
-                        })
-                    },
-                )
-                .unwrap()
-            })
+            .map(|id| world::log::get(w, id).unwrap())
             .collect()
     })
 }

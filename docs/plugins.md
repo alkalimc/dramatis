@@ -280,7 +280,7 @@ Called in plugin name order when the user posts a message that starts a turn (`d
 - **Behavior & limits**:
   - Up to **5 lines** per plugin; control characters are turned into spaces, lines are trimmed and clipped to **400 characters**, and total text across all plugins is capped at **1,500 characters**.
   - Shares a **4-second total wall-clock budget** across all enabled plugins; remaining plugins are skipped once the budget is spent.
-  - Lines are appended to the turn's harness entry (alongside the timestamp line), **never** to the conversation's cached prefix, so prompt caching stays intact. Stored lines remain part of that turn's history.
+  - Lines are appended to the turn's harness entry (alongside the timestamp line), **never** to the conversation's cached prefix, so prompt caching stays intact. These lines live only in the current session cache. A regenerated turn rebuilt from the save can invoke the hook again. Keep any durable plugin data in approved plugin state.
 
 ### `tool` — custom model tools
 

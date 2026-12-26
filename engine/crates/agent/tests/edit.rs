@@ -71,13 +71,14 @@ async fn a_deleted_reply_is_gone_from_the_chat_and_from_what_the_model_sees_next
     );
     let log = log_bytes(&e.agent, ch);
     assert!(!log.contains("unfortunate"), "{log}");
-    assert!(log.contains("A good second line.") && log.contains("first words"));
+    assert!(log.is_empty());
 
     e.clock.advance(60_000);
     e.agent.send(ch, "third words", None).await.unwrap();
     let sent = last_request(&e);
     assert!(!sent.contains("unfortunate"));
     assert!(sent.contains("A good second line.") && sent.contains("third words"));
+    assert!(sent.contains("first words"));
 }
 
 #[tokio::test]
@@ -121,13 +122,12 @@ async fn a_message_in_the_opening_block_of_a_later_segment_leaves_that_block() {
 
     let said = id_of(&e, ch, "The harbor was quiet tonight.");
     e.agent.delete_message(ch, said).unwrap();
-    let segs = segments(&e.agent, ch);
-    assert!(
-        !block(&segs[1]).contains("quiet tonight"),
-        "{}",
-        block(&segs[1])
-    );
-    assert!(block(&segs[1]).contains("how was the harbor?"));
+    assert!(segments(&e.agent, ch).is_empty());
+    e.fake.push([say("More.")]);
+    e.agent.send(ch, "continue", None).await.unwrap();
+    let sent = last_request(&e);
+    assert!(!sent.contains("quiet tonight"));
+    assert!(sent.contains("how was the harbor?"));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -202,7 +202,7 @@ async fn a_failed_try_brings_the_old_reply_back() {
 }
 
 #[tokio::test]
-async fn aborting_a_regeneration_restores_the_reply_and_log_on_disk() {
+async fn aborting_a_regeneration_restores_the_reply_on_disk_and_log_in_memory() {
     let dir = tempdir::Dir::new();
     let file = dir.0.join("world.db");
     let open = || {
@@ -232,11 +232,12 @@ async fn aborting_a_regeneration_restores_the_reply_and_log_on_disk() {
     .unwrap();
     running.abort();
     assert!(running.await.unwrap_err().is_cancelled());
+    assert_eq!(log_bytes(&e.agent, ch), log);
     drop(e);
 
     let e = open();
     assert_eq!(texts(&e, ch), ["hello", "The first reply."]);
-    assert_eq!(log_bytes(&e.agent, ch), log);
+    assert!(log_bytes(&e.agent, ch).is_empty());
     again(&e, ch, "The first reply.", "The second reply.").await;
 }
 
@@ -344,6 +345,7 @@ async fn dropping_an_unpolled_regeneration_restores_its_opening_and_releases_the
         seed::for_message(w, old).unwrap()
     });
     assert_eq!(seeds.len(), 1);
+    e.agent.with_world(|w| world::log::clear(w).unwrap());
     e.sink.take();
     let started = e.agent.begin_regenerate(ch, old).unwrap();
     assert_eq!(texts(&e, ch), ["hello"]);

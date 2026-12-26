@@ -65,9 +65,24 @@ pub fn rebuild(conn: &mut Connection) -> rusqlite::Result<Converted> {
     conn.pragma_update(None, "foreign_keys", false)?;
     conn.execute_batch("PRAGMA legacy_alter_table = ON")?;
     let tx = conn.transaction()?;
-    let old = names(&tx, "table")?;
+    // Leave unknown tables and their indexes in place. Only tables
+    // belonging to the released format are rebuilt.
+    let layout = Connection::open_in_memory()?;
+    layout.execute_batch(crate::ladder::SCHEMA_9)?;
+    let wanted = names(&layout, "table")?;
+    let old: Vec<_> = names(&tx, "table")?
+        .into_iter()
+        .filter(|t| wanted.contains(t) || t == "task")
+        .collect();
     for index in names(&tx, "index")? {
-        tx.execute_batch(&format!("DROP INDEX \"{index}\""))?;
+        let table: String = tx.query_row(
+            "SELECT tbl_name FROM sqlite_master WHERE type='index' AND name=?1",
+            [&index],
+            |r| r.get(0),
+        )?;
+        if old.contains(&table) {
+            tx.execute_batch(&format!("DROP INDEX {}", crate::extensions::ident(&index)))?;
+        }
     }
     let count = |sql: &str| tx.query_row(sql, [], |r| r.get::<_, i64>(0));
     let converted = Converted {
@@ -80,10 +95,7 @@ pub fn rebuild(conn: &mut Connection) -> rusqlite::Result<Converted> {
         ))?;
     }
     tx.execute_batch(crate::ladder::SCHEMA_9)?;
-    for table in names(&tx, "table")?
-        .iter()
-        .filter(|t| !t.starts_with("old_"))
-    {
+    for table in &wanted {
         // The model log is cache, not content: it does not cross.
         if table == "log_segment" || table == "log_entry" || !old.contains(table) {
             continue;

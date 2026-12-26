@@ -1454,7 +1454,7 @@ async fn the_save_list_shows_versions_and_an_earlier_release_gets_the_command_no
     let list = r.run("/save list").await;
     assert!(
         list.contains(&format!("app {}", world::meta::APP_VERSION))
-            && list.contains("data format 10"),
+            && list.contains(&format!("data format {}", world::SCHEMA_VERSION)),
         "{list}"
     );
     assert!(

@@ -86,25 +86,6 @@ pub(crate) struct Corpus {
     pub host_tools: Vec<ToolSpec>,
     pub rules: Rules,
     pub leaks: Leaks,
-    /// What the model-facing bytes of a segment depend on: this build, the pack and its
-    /// wording. A stored segment under another digest is dropped ([`world::log::discard_stale`]).
-    pub digest: String,
-}
-
-/// The digest of the prompt material this build and pack produce.
-fn prompt_digest(manifest: &folio::Manifest) -> String {
-    let wording = manifest
-        .wording
-        .iter()
-        .flat_map(|(k, v)| [k.as_str(), v.as_str()]);
-    let head = [
-        api::VERSION,
-        manifest.pack.as_str(),
-        manifest.pack_version.as_str(),
-        manifest.build_fingerprint.as_str(),
-        manifest.user_placeholder.as_str(),
-    ];
-    world::meta::fingerprint(head.into_iter().chain(wording))
 }
 
 /// The model a listing call names: any, since `GET /models` takes none.
@@ -203,13 +184,11 @@ impl Agent {
             host_tools: api::tools::host_tools(&descriptions),
             rules: Rules::new(&wording),
             leaks: Leaks::new(&wording, &manifest.user_placeholder),
-            digest: prompt_digest(manifest),
             wording,
         };
-        // The log is a cache: what an earlier build or pack wrote is dropped before the
-        // first turn, best effort (a segment missed here is caught when its channel next
-        // takes a turn).
-        let _ = world::log::discard_stale(&parts.world, &corpus.digest);
+        // A reused World may still hold another agent's in-memory requests.
+        // Fresh inputs always start from the canonical conversation.
+        world::log::clear(&parts.world)?;
         Ok(Self {
             world: Arc::new(Mutex::new(parts.world)),
             index: Mutex::new(parts.index),

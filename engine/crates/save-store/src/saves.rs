@@ -447,6 +447,9 @@ pub fn export(home: &Home, name: &str, dest: &Path, key: Option<&str>) -> ApiRes
     {
         return Err(invalid("path"));
     }
+    // An older format may still contain a complete request log. Never
+    // publish that as a portable save. Preserve the existing destination.
+    world::check_file(&src, key).map_err(|e| open_err(&src, e))?;
     let part = StagedDatabase::new(dest).map_err(io)?;
     world::copy_file(&src, part.path(), key).map_err(world_err)?;
     part.replace().map_err(io)
@@ -739,6 +742,27 @@ mod tests {
             Some(ApiError::NotFound)
         );
         assert_eq!(list(&h, "One", at(), |_| None).len(), 2);
+        done(&h);
+    }
+
+    #[test]
+    fn exporting_an_unmigrated_save_cannot_distribute_old_requests() {
+        let h = home("export-old");
+        create(&h, "legacy").unwrap();
+        let path = h.save_path("legacy");
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .pragma_update(None, "user_version", 10)
+            .unwrap();
+        let out = h.root().join("out.sqlite");
+        std::fs::write(&out, b"keep").unwrap();
+        assert_eq!(
+            export(&h, "legacy", &out, None),
+            Err(ApiError::NeedsMigration {
+                command: migrate_command(&path)
+            })
+        );
+        assert_eq!(std::fs::read(out).unwrap(), b"keep");
         done(&h);
     }
 

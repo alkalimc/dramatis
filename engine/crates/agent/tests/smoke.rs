@@ -190,7 +190,7 @@ async fn two_turns_and_a_wrapup_hit_the_cache() {
         agent.wrapup(ch).await.unwrap();
         if let Some(ref question) = recall {
             // This entire world lives only for the duration of this test.
-            agent.with_world(|w| world::log::discard_stale(w, "new test segment").unwrap());
+            agent.with_world(|w| world::log::clear(w).unwrap());
             agent.send(ch, question, None).await.unwrap();
         }
     }

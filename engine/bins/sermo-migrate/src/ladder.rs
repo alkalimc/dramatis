@@ -2,13 +2,12 @@
 //!
 //! Two families of saves exist, told apart by what they hold:
 //!
-//! - **Ladder family** (1.0.4 to 1.1.1): `user_version` 1 to 9, each step additive, kept
-//!   here as `steps/NNNN.sql` exactly as the releases shipped them. A save is brought up
-//!   by applying the steps above its version, each in its own transaction.
+//! - **Ladder family** (since 1.0.4). Apply `steps/NNNN.sql` above the file's
+//!   `user_version`, each in its own transaction.
 //! - **Request family** (1.0.0 to 1.0.3): its own `user_version` 1 to 9 with a `task`
 //!   table (the delegated-request model that was later removed), which is the mark that
-//!   tells it from the other. Its numbers mean something else, so no step applies to it;
-//!   it is rebuilt table by table into the current layout (`bridge`).
+//!   tells it from the other. Rebuild it into ladder schema 9 (`bridge`) before
+//!   applying subsequent steps.
 //!
 //! A save with no `save_meta` is any schema below 8. The steps are history: they are never
 //! edited. A change to the current layout adds a step here (and edits `world`'s
@@ -33,7 +32,7 @@ pub const SCHEMA_9: &str = include_str!("../steps/schema9.sql");
 /// The schema number the request family's rebuild reaches before the later steps.
 pub const REQUEST_BRIDGE_TO: i64 = 9;
 
-pub const STEPS: [Step; 10] = [
+pub const STEPS: [Step; 11] = [
     Step {
         to: 1,
         sql: include_str!("../steps/0001.sql"),
@@ -84,11 +83,14 @@ pub const STEPS: [Step; 10] = [
         sql: include_str!("../steps/0010.sql"),
         note: "memory classes: fact rebuilt (commitment -> plan with owner both and outcome kept -> raised, a commitment with no due time or a fact not about the user -> event, about -> subject); daily events, their world facts and event seeds dropped; seed and session rebuilt with plan for commitment",
     },
+    Step {
+        to: 11,
+        sql: include_str!("../steps/0011.sql"),
+        note: "remove model request caches and the channel log pointer",
+    },
 ];
 
-/// The request family's own steps, kept only so the tests can build a save as those
-/// releases wrote it. The tool never applies them.
-#[cfg(test)]
+/// Released request schemas identify optional fields during conversion.
 pub const REQUEST_FAMILY: [&str; 9] = [
     include_str!("../steps/lineage_a/0001.sql"),
     include_str!("../steps/lineage_a/0002.sql"),
@@ -125,7 +127,8 @@ impl Source {
             (Family::Request, _) => "a development build before 1.0.0",
             (Family::Ladder, 7) => "1.0.4 to 1.1.0",
             (Family::Ladder, 8 | 9) => "1.1.1",
-            (Family::Ladder, 10) => "this release",
+            (Family::Ladder, 10) => "memory classes with on-disk request cache",
+            (Family::Ladder, 11) => "this release",
             (Family::Ladder, _) => "a development build before 1.0.4",
         }
     }
@@ -258,8 +261,11 @@ mod tests {
             checks.sort();
             out.push(format!("{name} checks {checks:?}"));
         }
-        let mut indexes: Vec<String> = conn
-            .prepare("SELECT name, tbl_name, sql FROM sqlite_master WHERE type = 'index' AND sql IS NOT NULL")
+        let mut objects: Vec<String> = conn
+            .prepare(
+                "SELECT name, tbl_name, sql FROM sqlite_master
+                      WHERE type IN ('index','view','trigger') AND sql IS NOT NULL",
+            )
             .unwrap()
             .query_map([], |r| {
                 Ok(format!(
@@ -272,8 +278,8 @@ mod tests {
             .unwrap()
             .map(Result::unwrap)
             .collect();
-        indexes.sort();
-        out.extend(indexes);
+        objects.sort();
+        out.extend(objects);
         out
     }
 

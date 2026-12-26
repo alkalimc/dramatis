@@ -1,4 +1,4 @@
--- World database, schema 10: the whole current layout, created in one go for a new save.
+-- World database, schema 11: the whole current layout, created in one go for a new save.
 --
 -- Everything that changes with play lives here; everything that changes with the corpus
 -- lives in the .folio. This database may cite the corpus (person_id, Citation); the
@@ -38,7 +38,7 @@ CREATE TABLE bond (
 --   direct_with  whose direct channel this is (a person_id, or 'host' for the host's own);
 --                a direct channel keeps that owner when a colleague is pulled in.
 --   deleted_at   a deleted group keeps its row and participants, so memories scoped to it
---                stay visible to the people who were there; its messages and logs go.
+--                stay visible to the people who were there; its messages go.
 --   name         a title the user gave the channel (NULL: shown from its members).
 --   avatar       file name of the user's picture for it, under the home's uploads
 --                directory (NULL: composed from the members).
@@ -49,13 +49,14 @@ CREATE TABLE channel (
     origin      TEXT    NOT NULL CHECK (origin IN ('user', 'system')),
     topic       TEXT,
     mode        TEXT    NOT NULL DEFAULT 'frozen' CHECK (mode IN ('enabled', 'frozen', 'disabled')),
-    log_segment INTEGER REFERENCES log_segment(id),
     read_up_to  INTEGER,
     direct_with TEXT    CHECK (direct_with IS NULL OR direct_with <> 'user'),
     deleted_at  INTEGER,
     name        TEXT,
     avatar      TEXT,
-    archived    INTEGER NOT NULL DEFAULT 0 CHECK (archived IN (0, 1))
+    archived    INTEGER NOT NULL DEFAULT 0 CHECK (archived IN (0, 1)),
+    history_revision INTEGER NOT NULL DEFAULT 0,
+    context_epoch INTEGER NOT NULL DEFAULT 0
 ) STRICT;
 CREATE UNIQUE INDEX idx_channel_favorites ON channel(kind) WHERE kind = 'favorites';
 CREATE UNIQUE INDEX idx_channel_direct_with ON channel(direct_with) WHERE direct_with IS NOT NULL;
@@ -78,10 +79,23 @@ CREATE TABLE message (
     tool_calls TEXT    CHECK (tool_calls IS NULL OR json_valid(tool_calls)),
     attachment TEXT    CHECK (attachment IS NULL OR json_valid(attachment)),
     at         INTEGER NOT NULL,
-    reply_to   INTEGER REFERENCES message(id) ON DELETE SET NULL      -- the message this one answers
+    reply_to   INTEGER REFERENCES message(id) ON DELETE SET NULL,     -- the message this one answers
+    context_hidden INTEGER NOT NULL DEFAULT 0
 ) STRICT;
 CREATE INDEX idx_message_channel_at ON message(channel, at);
 CREATE INDEX idx_message_author_at ON message(author, at);
+
+-- An editor or a second client may change history while a session is live.
+-- Only the revision travels with the file. Read receipts never change it.
+CREATE TRIGGER history_insert AFTER INSERT ON message BEGIN
+    UPDATE channel SET history_revision = history_revision + 1 WHERE id = NEW.channel;
+END;
+CREATE TRIGGER history_delete AFTER DELETE ON message BEGIN
+    UPDATE channel SET history_revision = history_revision + 1 WHERE id = OLD.channel;
+END;
+CREATE TRIGGER history_edit AFTER UPDATE OF text, author, attachment, reply_to, at, channel ON message BEGIN
+    UPDATE channel SET history_revision = history_revision + 1 WHERE id IN (OLD.channel, NEW.channel);
+END;
 
 -- Memory (L1, L2). audience is a hard filter applied when candidates are built:
 --   world         audience_ref NULL
@@ -121,45 +135,44 @@ CREATE TABLE fact (
 CREATE INDEX idx_fact_audience ON fact(audience_kind, audience_ref);
 CREATE INDEX idx_fact_due ON fact(kind, delivered, due);
 
--- The model log: a cache of what was sent, not content. A build that would have sent other
--- bytes drops it and rebuilds from messages, summaries and memories. One segment per
--- rollover. prefix_a / prefix_b / prefix_c are the exact bytes of the A (global static),
--- B (personas) and C (opening facts) blocks, written once when the segment opens and
--- never rewritten. shape is the request shape that must stay byte-identical for the
--- segment's lifetime (JSON: model, tool list digest, reasoning). The segment id is what
--- prompt_cache_key is derived from. digest is the build/prompt digest the segment was
--- written under; a segment under another digest is dropped.
-CREATE TABLE log_segment (
-    id         INTEGER PRIMARY KEY,
-    channel    INTEGER NOT NULL REFERENCES channel(id) ON DELETE CASCADE,
-    seq        INTEGER NOT NULL CHECK (seq >= 0),                 -- 0, 1, … within channel
-    prefix_a   BLOB    NOT NULL,
-    prefix_b   BLOB    NOT NULL,
-    prefix_c   BLOB    NOT NULL,
-    shape      TEXT    NOT NULL CHECK (json_valid(shape)),
-    opened_at  INTEGER NOT NULL,
-    digest     TEXT    NOT NULL DEFAULT '',
-    UNIQUE (channel, seq)
-) STRICT;
-
--- Appended after the prefix, in order. bytes are exactly what was sent or received.
-CREATE TABLE log_entry (
-    segment INTEGER NOT NULL REFERENCES log_segment(id) ON DELETE CASCADE,
-    seq     INTEGER NOT NULL CHECK (seq >= 0),
-    role    TEXT    NOT NULL CHECK (role IN ('user', 'assistant', 'tool')),
-    bytes   BLOB    NOT NULL,
-    at      INTEGER NOT NULL,
-    PRIMARY KEY (segment, seq)
-) STRICT, WITHOUT ROWID;
-
--- The summaries a rollover wrote, kept apart from the log so that dropping a segment
--- loses no memory of the conversation. A summary belongs to its channel and goes with it.
+-- Summaries are model output. They survive closing the session cache.
 CREATE TABLE channel_summary (
     channel INTEGER NOT NULL REFERENCES channel(id) ON DELETE CASCADE,
     at      INTEGER NOT NULL,
     text    TEXT    NOT NULL,
+    usable  INTEGER NOT NULL DEFAULT 1,
     PRIMARY KEY (channel, at)
 ) STRICT, WITHOUT ROWID;
+
+-- Mark the actual rows, since rewinding can cause SQLite to reuse message ids.
+-- Scope the reset to channels whose speakers could have seen this memory.
+CREATE VIEW fact_channels AS
+SELECT f.id AS fact_id, c.id AS channel FROM fact f JOIN channel c
+  ON f.audience_kind = 'world'
+  OR (f.audience_kind = 'participants' AND c.id = CAST(f.audience_ref AS INTEGER))
+  OR EXISTS (
+      SELECT 1 FROM channel_participant cp WHERE cp.channel = c.id AND (
+          (f.audience_kind = 'self' AND cp.participant = f.audience_ref)
+          OR (f.audience_kind = 'participants' AND cp.participant IN (
+              SELECT participant FROM channel_participant
+              WHERE channel = CAST(f.audience_ref AS INTEGER) AND participant <> 'host'
+          ))
+      )
+  );
+
+CREATE TRIGGER memory_withdrawn AFTER UPDATE OF retracted, outcome ON fact
+WHEN (NEW.retracted = 1 AND OLD.retracted = 0)
+  OR (NEW.outcome IN ('dropped','lapsed') AND OLD.outcome IS NOT NEW.outcome)
+BEGIN
+    UPDATE channel SET context_epoch = context_epoch + 1, history_revision = history_revision + 1
+    WHERE id IN (SELECT channel FROM fact_channels WHERE fact_id = NEW.id);
+END;
+CREATE TRIGGER retire_context AFTER UPDATE OF context_epoch ON channel
+WHEN NEW.context_epoch <> OLD.context_epoch
+BEGIN
+    UPDATE channel_summary SET usable = 0 WHERE channel = NEW.id AND usable = 1;
+    UPDATE message SET context_hidden = 1 WHERE channel = NEW.id AND context_hidden = 0;
+END;
 
 -- One row per model call, from the endpoint's usage. Quota windows sum points over a
 -- rolling range of at; points is fixed at record time with the prices then in force.

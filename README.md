@@ -244,9 +244,11 @@ Search defaults to local Auto ranking. On normalized Jieba corpora it combines w
 
 ## Saves and version upgrades
 
-Each save is a SQLite file in `$SERMO_HOME/saves/`. SQLCipher encryption is optional. Keep the password safe because it cannot be recovered. The save contains messages, memories, relationships, events, settings and session data. The engine can rebuild prompt caches from the current corpus and conversation history.
+Each save is a SQLite file in `$SERMO_HOME/saves/`. SQLCipher encryption is optional. Keep the password safe because it cannot be recovered. Format 11 keeps the transcript, attachments, model summaries, memories, relationships, events, settings and session data. The prompt, tool definitions and raw model requests live only in memory. Reopening a chat uses the installed corpus and current tools even if the pack version has stayed the same.
 
-Close both clients before migrating saves from earlier releases (1.0.0 through 1.1.1). Preview the conversion with `--dry-run` and review the summary first. The second command writes a separate `.v2.sqlite` file by default.
+The reader skips optional fields it does not understand. An incompatible database layout still requires conversion. A withdrawal leaves the transcript readable but prevents earlier messages and summaries in affected chats from being used to rebuild model context. Earlier formats lack withdrawal timestamps, so conversion applies this precaution to all existing messages in those chats.
+
+Close both clients before migrating older saves, including format 10. Preview the conversion with `--dry-run` and review the summary first. The second command writes a separate `.v2.sqlite` file by default.
 
 ```sh
 save=/path/to/my-save.sqlite
@@ -254,7 +256,7 @@ cargo run --locked --manifest-path engine/Cargo.toml --release -p sermo-migrate 
 cargo run --locked --manifest-path engine/Cargo.toml --release -p sermo-migrate -- "$save"
 ```
 
-Use `--out` for a specific destination. For an in-place conversion, `--in-place` retains the original with a `.bak` suffix. Add `--folio` to stamp the current pack name and version. Encrypted saves prompt for their password and remain encrypted.
+Use `--out` for a specific destination. For an in-place conversion, `--in-place` retains the original with a `.bak` suffix. Add `--folio` to stamp the current pack name and version. Encrypted saves prompt for their password and remain encrypted. The original file or backup may still contain old prompts.
 
 ## Building corpora (`forge`)
 

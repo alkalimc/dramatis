@@ -569,7 +569,7 @@ impl Agent {
         }))
     }
 
-    fn posted_material(
+    pub(crate) fn posted_material(
         &self,
         seg: world::SegmentId,
         turn: &mut Turn,
@@ -1645,10 +1645,17 @@ impl Agent {
         let (role, _) = self.role_for(kind)?;
         let structured = role.structured_wrapup();
         let forced = !structured && role.profile.wire_api.may_force_tool();
-        let Some(seg) = world::log::current_id(&self.db(), ch)? else {
-            return Ok(None);
+        let current = world::log::current_id(&self.db(), ch)?;
+        let seg = match current {
+            Some(seg) if world::log::span(&self.db(), seg)?.is_some() => seg,
+            // An open session can end after a restart. Rebuild its visible
+            // transcript without running a second wrap-up on a fresh rollover.
+            None if !summary && !message::context_history(&self.db(), ch, None, 1)?.is_empty() => {
+                self.open_without_log(ch, None)?
+            }
+            _ => return Ok(None),
         };
-        if self.revoked_context(seg)? || world::log::span(&self.db(), seg)?.is_none() {
+        if self.revoked_context(seg)? {
             return Ok(None);
         }
         if !self.decide(CallKind::UserInitiated)?.allowed() {
@@ -1934,12 +1941,7 @@ impl Agent {
     /// keeps talking about the user under the old name or words. A log with nothing appended yet is
     /// simply replaced.
     pub async fn on_rename(&self) -> Result<()> {
-        let mut channels: Vec<_> = world::channel::list(&self.db())?
-            .into_iter()
-            .filter(|c| c.log_segment.is_some())
-            .map(|c| c.id)
-            .collect();
-        channels.sort();
+        let channels = world::log::channels(&self.db())?;
         for ch in channels {
             // One channel at a time: each roll waits for that channel's turn only.
             let _turn = self.lock_channel(ch).await;
@@ -2448,6 +2450,43 @@ impl Agent {
             return none(false);
         };
         let seg = self.ensure_segment(o.channel, None).await?;
+        let mut turn = Turn::new(o.channel, Actor::Person(o.person.clone()), Shape::Opening);
+        if !self.append_opening(seg, &mut turn, o)? {
+            return none(false);
+        }
+        self.run(&mut turn, self.config.agent.turn_loop.max_steps)
+            .await?;
+        let Some(msg) = turn.message else {
+            return none(false);
+        };
+        let now = self.now();
+        seed::delivered(&self.db(), o, msg, now.ms)?;
+        if settings::notifications(&self.db())? {
+            let text = message::get(&self.db(), msg)?.text;
+            self.emit(Event::Notification(Notification {
+                person: view::person_id(&o.person),
+                channel: view::channel_id(o.channel),
+                message: view::message_id(msg),
+                text,
+            }));
+        }
+        self.changed(vec![WorldChange::Digest]);
+        Ok((
+            true,
+            turn.say
+                .take()
+                .map(|(group, words)| (o.person.clone(), group, words)),
+        ))
+    }
+
+    /// Assemble from the current pack and recheck visibility on every
+    /// replay. This never delivers the seed or opens a second session.
+    pub(crate) fn append_opening(
+        &self,
+        seg: world::SegmentId,
+        turn: &mut Turn,
+        o: &Opening,
+    ) -> Result<bool> {
         let names = self.segment_names(seg)?;
         let name = self.display(o.person.as_str())?;
         let w = &self.corpus.wording;
@@ -2456,13 +2495,13 @@ impl Agent {
             Some(f) if self.readers_may_see(o.channel, &o.person, f)? => {
                 Some(fact::get(&self.db(), f)?.text)
             }
-            Some(_) => return none(false),
+            Some(_) => return Ok(false),
             None => None,
         };
         let words_text = match &o.kind {
             SeedKind::Words(_) => {
                 let Some(text) = seed::opening_words(&self.db(), o)? else {
-                    return none(false);
+                    return Ok(false);
                 };
                 Some(text)
             }
@@ -2487,7 +2526,6 @@ impl Agent {
             }
             found
         };
-        let mut turn = Turn::new(o.channel, Actor::Person(o.person.clone()), Shape::Opening);
         turn.promise = matches!(o.kind, SeedKind::Plan(_));
         if !units.is_empty() {
             let mut seen: HashSet<String> = self.seen(seg)?;
@@ -2501,29 +2539,7 @@ impl Agent {
             &assemble::entry(&lines.iter().map(String::as_str).collect::<Vec<_>>()),
             None,
         )?;
-        self.run(&mut turn, self.config.agent.turn_loop.max_steps)
-            .await?;
-        let Some(msg) = turn.message else {
-            return none(false);
-        };
-        let now = self.now();
-        seed::delivered(&self.db(), o, msg, now.ms)?;
-        if settings::notifications(&self.db())? {
-            let text = message::get(&self.db(), msg)?.text;
-            self.emit(Event::Notification(Notification {
-                person: view::person_id(&o.person),
-                channel: view::channel_id(o.channel),
-                message: view::message_id(msg),
-                text,
-            }));
-        }
-        self.changed(vec![WorldChange::Digest]);
-        Ok((
-            true,
-            turn.say
-                .take()
-                .map(|(group, words)| (o.person.clone(), group, words)),
-        ))
+        Ok(true)
     }
 
     /// Whether everyone who reads the channel's log may recall a fact.

@@ -259,11 +259,9 @@ pub fn message(
     let mut meta = crate::meta::MessageMeta::of(m.attachment.as_ref());
     let (attachment, picture_lost) = crate::meta::picture_of(conn, m, &mut meta);
     let (forwarded_from, reply) = crate::meta::links_of(conn, m, &meta);
-    let actions: Vec<v::ToolAction> = m
-        .tool_calls
-        .as_ref()
-        .and_then(|a| serde::Deserialize::deserialize(a).ok())
-        .unwrap_or_default();
+    let actions = crate::meta::actions(m.tool_calls.as_ref())
+        .map(|(_, action)| action)
+        .collect();
     v::Message {
         anchor_fingerprint: world::scene::fingerprint(m),
         id: message_id(m.id),

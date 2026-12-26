@@ -69,7 +69,12 @@ fn ladder_save(path: &Path, schema: i64, password: Option<&str>) {
              VALUES (1, 'direct', 'm', 10, 0, 5, 1.5);
          INSERT INTO settings VALUES ('user.name', '\"Rhea\"'), ('intensity', '\"high\"'),
              ('voice.ann', '\"v1\"'), ('prompt.tone', '\"a long tone text\"');
-         INSERT INTO log_segment(id, channel, seq, prefix_a, prefix_b, prefix_c, shape, opened_at)
+         ",
+    )
+    .unwrap();
+    if schema < 11 {
+        conn.execute_batch(
+        "INSERT INTO log_segment(id, channel, seq, prefix_a, prefix_b, prefix_c, shape, opened_at)
              VALUES (1, 1, 0, CAST('RULES TEXT' AS BLOB), CAST('PERSONA' AS BLOB),
                      CAST('tone line' AS BLOB), '{\"user\":\"Rhea\"}', 50),
                     (2, 1, 1, CAST('RULES TEXT' AS BLOB), CAST('PERSONA' AS BLOB),
@@ -79,6 +84,7 @@ fn ladder_save(path: &Path, schema: i64, password: Option<&str>) {
                                       (2, 1, 'assistant', CAST('reply bytes' AS BLOB), 131);",
     )
     .unwrap();
+    }
     if schema >= 2 {
         conn.execute_batch(
             "INSERT INTO seed(person, kind, ref, created_at) VALUES ('ann', 'words', '2', 160);
@@ -103,7 +109,7 @@ fn ladder_save(path: &Path, schema: i64, password: Option<&str>) {
     }
     if schema >= 8 {
         conn.execute_batch(
-            "INSERT INTO channel_summary VALUES (1, 120, 'they spoke about tea');
+            "INSERT INTO channel_summary(channel,at,text) VALUES (1, 120, 'they spoke about tea');
              INSERT INTO save_meta VALUES ('app_version', '1.1.1'), ('pack', 'demo'),
                  ('pack_version', '1.0.0'), ('stray', 'x');",
         )
@@ -170,25 +176,20 @@ fn texts(path: &Path, key: Option<&str>) -> Vec<String> {
 fn assert_current(out: &Path, key: Option<&str>) -> World {
     world::check_file(out, key).unwrap();
     let w = World::open_with(out, key).unwrap();
-    for table in ["log_segment", "log_entry"] {
-        assert_eq!(count(&w, table), 0, "{table}");
-    }
-    assert!(
-        world::channel::get(&w, world::ChannelId(1))
-            .unwrap()
-            .log_segment
-            .is_none()
+    assert_eq!(
+        w.query_row(
+            "SELECT count(*) FROM main.sqlite_schema WHERE name IN ('log_segment', 'log_entry')",
+            [],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        0
     );
-    let keys: Vec<String> = w
-        .prepare("SELECT key FROM settings ORDER BY key")
-        .unwrap()
-        .query_map([], |r| r.get(0))
-        .unwrap()
-        .map(Result::unwrap)
-        .collect();
+    assert!(w.prepare("SELECT log_segment FROM main.channel").is_err());
     assert!(
-        keys.iter().all(|k| world::settings::is_known(k)),
-        "{keys:?}"
+        world::log::current_id(&w, world::ChannelId(1))
+            .unwrap()
+            .is_none()
     );
     let stamp = world::meta::read(&w).unwrap();
     assert_eq!(stamp.schema, world::SCHEMA_VERSION);
@@ -221,8 +222,20 @@ fn every_ladder_schema_is_brought_current_keeping_the_chat_and_dropping_the_prom
         );
         assert_eq!(
             (report.dropped.log_segments, report.dropped.log_entries),
-            (2, 2)
+            if schema < 11 { (2, 2) } else { (0, 0) }
         );
+        let bytes = std::fs::read(&out).unwrap();
+        for marker in [
+            "RULES TEXT",
+            "PERSONA",
+            "harness: clock line",
+            "reply bytes",
+        ] {
+            assert!(
+                !bytes.windows(marker.len()).any(|w| w == marker.as_bytes()),
+                "{schema} retained {marker}"
+            );
+        }
         assert_eq!(report.dropped.settings, ["prompt.tone"]);
 
         let w = assert_current(&out, None);
@@ -264,7 +277,13 @@ fn every_ladder_schema_is_brought_current_keeping_the_chat_and_dropping_the_prom
         assert_eq!(stamp.pack_range.as_deref(), Some(">=1.0.0, <2.0.0"));
         assert_eq!(stamp.pack_fingerprint.as_deref(), Some("build-one"));
         if schema >= 8 {
-            assert_eq!(report.dropped.meta, ["stray"]);
+            assert_eq!(
+                w.query_row("SELECT value FROM save_meta WHERE key='stray'", [], |r| {
+                    r.get::<_, String>(0)
+                })
+                .unwrap(),
+                "x"
+            );
         }
         // The summary a roll-over wrote is content and stays.
         if schema >= 8 {
@@ -301,9 +320,13 @@ fn the_request_family_is_rebuilt_into_the_current_layout() {
         (1, 1)
     );
     assert_eq!((report.seeds_dropped, report.sessions_dropped), (2, 1));
-    assert_eq!(report.dropped.settings, ["old.thing"]);
+    assert!(report.dropped.settings.is_empty());
 
     let w = assert_current(&out, None);
+    assert_eq!(
+        world::settings::get::<i64>(&w, "old.thing").unwrap(),
+        Some(1)
+    );
     assert_eq!(texts(&out, None), ["hello there", "hi"]);
     assert_eq!(count(&w, "fact"), 2);
     let conclusion: (String, String) = w
@@ -404,7 +427,7 @@ fn a_dry_run_reports_what_a_real_run_does_and_keeps_nothing() {
 }
 
 #[test]
-fn a_save_already_current_still_loses_its_prompt_log() {
+fn a_current_save_needs_no_layout_step() {
     let d = Dir::new("current");
     let (src, out) = (d.path("old.sqlite"), d.path("new.sqlite"));
     ladder_save(&src, world::SCHEMA_VERSION, None);
@@ -764,5 +787,150 @@ fn unknown_plugin_preferences_survive_migration_without_any_plugin() {
     assert_eq!(
         world::plugin_state::read(&migrated, "uninstalled").unwrap(),
         serde_json::json!({"version":99,"data":{"v":42}})
+    );
+}
+
+#[test]
+fn optional_fields_survive_migration_and_export() {
+    let d = Dir::new("extensions");
+    let src = d.path("before.sqlite");
+    let out = d.path("current.sqlite");
+    let copy = d.path("export.sqlite");
+    ladder_save(&src, 10, None);
+    let db = Connection::open(&src).unwrap();
+    db.execute_batch(r#"
+        ALTER TABLE channel ADD COLUMN unread TEXT DEFAULT 'future';
+        ALTER TABLE channel ADD COLUMN participant TEXT DEFAULT 'unrelated';
+        ALTER TABLE message ADD COLUMN future TEXT;
+        UPDATE message SET future='kept', attachment='{"new_flag":{"k":true},"picture":"h"}' WHERE id=1;
+        INSERT INTO settings VALUES ('future.preference','{"v":17}');
+        INSERT INTO save_meta VALUES ('future.metadata','preserved');
+        CREATE TABLE future_detail(id INTEGER PRIMARY KEY, extra TEXT);
+        INSERT INTO future_detail VALUES(1, 'test');
+    "#).unwrap();
+    drop(db);
+    convert(&src, &out, None, None, false).unwrap();
+    let w = World::open_existing(&out, None).unwrap();
+    world::settings::set_user_name(&w, Some("new name")).unwrap();
+    world::meta::write(&w, "1.3.0", None).unwrap();
+    world::copy_file(&out, &copy, None).unwrap();
+    let c = World::open_existing(&copy, None).unwrap();
+    let select = |sql| c.query_row(sql, [], |r| r.get::<_, String>(0)).unwrap();
+    assert_eq!(select("SELECT future FROM message WHERE id=1"), "kept");
+    assert_eq!(
+        select("SELECT value FROM save_meta WHERE key='future.metadata'"),
+        "preserved"
+    );
+    assert_eq!(select("SELECT extra FROM future_detail"), "test");
+    assert_eq!(
+        select("SELECT value FROM settings WHERE key='future.preference'"),
+        r#"{"v":17}"#
+    );
+    let summary = world::channel::summaries(&c).unwrap().pop().unwrap();
+    assert_eq!(summary.unread, 1);
+    assert_eq!(summary.channel.person().unwrap().as_str(), "ann");
+    let m = world::message::get(&c, world::MessageId(1)).unwrap();
+    assert_eq!(m.attachment.unwrap()["new_flag"]["k"], true);
+}
+
+#[test]
+fn legacy_rebuilds_preserve_optional_columns_by_key() {
+    for family in [Family::Ladder, Family::Request] {
+        let dir = Dir::new(&format!("extra-{family:?}"));
+        let src = dir.path("old.sqlite");
+        let out = dir.path("new.sqlite");
+        match family {
+            Family::Request => request_save(&src, None),
+            Family::Ladder => ladder_save(&src, 9, None),
+        }
+        let db = Connection::open(&src).unwrap();
+        db.execute_batch(
+            r#"
+            CREATE TABLE extra_info(id INTEGER PRIMARY KEY);
+            CREATE INDEX extra_idx ON extra_info(id);
+            INSERT INTO extra_info VALUES(42);
+            ALTER TABLE fact ADD COLUMN "extra""note" TEXT;
+            UPDATE fact SET "extra""note"='note' WHERE id=1;
+            ALTER TABLE seed ADD COLUMN optional BLOB;
+            UPDATE seed SET optional=x'00ab' WHERE id=1;
+            ALTER TABLE session ADD COLUMN ext INTEGER;
+            UPDATE session SET ext=73 WHERE id=1;
+            ALTER TABLE bond ADD COLUMN future REAL;
+            UPDATE bond SET future=1.2;
+        "#,
+        )
+        .unwrap();
+        drop(db);
+        convert(&src, &out, None, None, false).unwrap();
+        let db = assert_current(&out, None);
+        assert_eq!(
+            db.query_row(r#"SELECT "extra""note" FROM fact WHERE id=1"#, [], |r| {
+                r.get::<_, String>(0)
+            })
+            .unwrap(),
+            "note"
+        );
+        assert_eq!(
+            db.query_row("SELECT optional FROM seed WHERE id=1", [], |r| r
+                .get::<_, Vec<u8>>(0))
+                .unwrap(),
+            vec![0, 0xab]
+        );
+        assert_eq!(
+            db.query_row("SELECT ext FROM session WHERE id=1", [], |r| r
+                .get::<_, i64>(0))
+                .unwrap(),
+            73
+        );
+        assert_eq!(
+            db.query_row("SELECT future FROM bond", [], |r| r.get::<_, f64>(0))
+                .unwrap(),
+            1.2
+        );
+        assert_eq!(
+            db.query_row("SELECT id FROM extra_info INDEXED BY extra_idx", [], |r| {
+                r.get::<_, i64>(0)
+            })
+            .unwrap(),
+            42
+        );
+    }
+}
+
+#[test]
+fn old_withdrawals_retire_only_context_that_could_restate_them() {
+    use world::{ChannelId, log, message};
+    let dir = Dir::new("withdrawals");
+    let (src, out) = (dir.path("old.sqlite"), dir.path("new.sqlite"));
+    ladder_save(&src, 10, None);
+    Connection::open(&src)
+        .unwrap()
+        .execute_batch(
+            "UPDATE fact SET retracted=1;
+         INSERT INTO channel(id,kind,origin) VALUES (2,'direct','user'),(3,'group','user');
+         INSERT INTO channel_participant VALUES (2,'bo'), (3,'ann'), (3,'bo');
+         INSERT INTO message(channel,author,text,at) VALUES
+             (2,'bo','unrelated',10),(3,'ann','stale',10);
+         INSERT INTO channel_summary(channel,at,text) VALUES
+             (2,11,'unrelated'),(3,11,'stale');",
+        )
+        .unwrap();
+    convert(&src, &out, None, None, false).unwrap();
+    let w = assert_current(&out, None);
+    for ch in [ChannelId(1), ChannelId(3)] {
+        assert!(log::last_summary(&w, ch).unwrap().is_none());
+        assert!(
+            message::context_history(&w, ch, None, 5)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(!message::history(&w, ch, None, 5).unwrap().is_empty());
+    }
+    assert!(log::last_summary(&w, ChannelId(2)).unwrap().is_some());
+    assert_eq!(
+        message::context_history(&w, ChannelId(2), None, 5)
+            .unwrap()
+            .len(),
+        1
     );
 }

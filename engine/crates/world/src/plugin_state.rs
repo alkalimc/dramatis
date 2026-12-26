@@ -87,7 +87,11 @@ pub fn replace(
         if data.is_null() {
             return settings::unset(db, &key);
         }
-        let record = json!({"version":version, "data":data});
+        // The plugin owns data. Carry optional envelope fields through
+        // without interpreting them or relaxing version checks.
+        let mut record = expected.clone();
+        record["version"] = json!(version);
+        record["data"] = data.clone();
         let encoded = serde_json::to_vec(&record)?;
         if encoded.len() > MAX_BYTES || serde_json::from_slice::<Value>(&encoded).is_err() {
             return Err(invalid());
@@ -99,6 +103,15 @@ pub fn replace(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unknown_envelope_fields_survive_an_update() {
+        let db = crate::World::in_memory().unwrap();
+        let old = json!({"version":1, "data":{}, "future":{"flag":true}});
+        settings::set(&db, "plugin_state.demo", &old).unwrap();
+        replace(&db, "demo", &old, 1, &json!({"choice":1})).unwrap();
+        assert_eq!(read(&db, "demo").unwrap()["future"], old["future"]);
+    }
 
     #[test]
     fn a_busy_save_skips_the_update_and_restores_its_timeout() {

@@ -1570,7 +1570,7 @@ async fn a_rename_without_the_hook_still_rolls_on_the_next_turn() {
 }
 
 #[tokio::test]
-async fn a_log_from_another_build_is_dropped_and_rebuilt_from_what_the_save_keeps() {
+async fn an_evicted_log_is_rebuilt_from_what_the_save_keeps() {
     let e = env(WireApi::Chat);
     let ann = direct(&e, "ann");
     e.fake.push([say("a")]);
@@ -1586,14 +1586,7 @@ async fn a_log_from_another_build_is_dropped_and_rebuilt_from_what_the_save_keep
     ]);
     e.agent.send(ann, "second words", None).await.unwrap();
     assert_eq!(segments(&e.agent, ann).len(), 2);
-    let digest = segments(&e.agent, ann)[1].digest.clone();
-    assert!(!digest.is_empty());
-
-    // The save is opened by another build: its segments carry another digest.
-    e.agent.with_world(|w| {
-        w.execute("UPDATE log_segment SET digest = 'other'", [])
-            .unwrap();
-    });
+    e.agent.with_world(|w| world::log::clear(w).unwrap());
     let before = e.fake.bodies().len();
     e.fake.push([say("c")]);
     e.agent.send(ann, "third words", None).await.unwrap();
@@ -1602,7 +1595,6 @@ async fn a_log_from_another_build_is_dropped_and_rebuilt_from_what_the_save_keep
     assert_eq!(e.fake.bodies().len(), before + 1);
     let segs = segments(&e.agent, ann);
     assert_eq!(segs.len(), 1);
-    assert_eq!(segs[0].digest, digest);
     // The new opening block has the stored summary and the last messages.
     let c = body_text(&segs[0].prefix_c);
     assert!(c.contains("talked about tea"), "{c}");
