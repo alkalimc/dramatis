@@ -201,6 +201,10 @@ impl SaveLock {
 pub(crate) struct Exclusive(SaveLock);
 
 impl Exclusive {
+    pub(crate) fn moved(&self) -> bool {
+        self.0.moved()
+    }
+
     pub(crate) fn downgrade(self) -> ApiResult<SaveLock> {
         let mut lock = self.0;
         // Remember our own rewrite before releasing the lock. A writer that

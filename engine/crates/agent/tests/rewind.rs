@@ -76,7 +76,7 @@ async fn a_running_turn_blocks_the_rewind() {
     e.fake.hold(&hold);
     e.fake.push([say("late")]);
     let posted = e.agent.post(ch, "hello", None).unwrap();
-    let id = posted.message;
+    let id = posted.message();
     let agent = e.agent.clone();
     let running = tokio::spawn(async move { agent.respond(posted).await });
     tokio::time::timeout(Duration::from_secs(20), async {
@@ -144,7 +144,7 @@ async fn rewinding_around_a_failed_tool_turn_keeps_calls_and_outputs_paired() {
     e.fake
         .push([call("request_join", serde_json::json!({"person": "bo"}))]);
     let posted = e.agent.post(ch, "note this", None).unwrap();
-    let failed = posted.message;
+    let failed = posted.message();
     e.agent.respond(posted).await.unwrap_err();
     e.agent
         .with_world(|w| w.execute_batch("DROP TRIGGER refuse_join").unwrap());
@@ -175,4 +175,25 @@ async fn rewinding_around_a_failed_tool_turn_keeps_calls_and_outputs_paired() {
     assert!(!sent.contains("The tool did not finish."));
     assert_calls_paired(last);
     assert_prefix_chain(&[bodies[0].clone(), last.clone()]);
+}
+
+#[tokio::test]
+async fn a_post_and_a_validated_rewind_cannot_target_a_replacement_or_another_agent() {
+    let e = env(WireApi::Chat);
+    let other = env(WireApi::Chat);
+    let ch = direct(&e, "ann");
+    let other_ch = direct(&other, "ann");
+    let post = e.agent.post(ch, "original", None).unwrap();
+    let same = other.agent.post(other_ch, "original", None).unwrap();
+    assert_eq!(post.message(), same.message());
+    assert!(other.agent.respond(post.clone()).await.is_err());
+    assert!(other.fake.bodies().is_empty());
+    let rewind = e.agent.prepare_rewind(ch, post.message()).unwrap();
+    e.agent.delete_message(ch, post.message()).unwrap();
+    let replacement = e.agent.post(ch, "replacement", None).unwrap();
+    assert_eq!(post.message(), replacement.message());
+    assert!(rewind().is_err());
+    e.agent.respond(post).await.unwrap();
+    assert!(e.fake.bodies().is_empty());
+    assert_eq!(texts(&e, ch), ["replacement"]);
 }

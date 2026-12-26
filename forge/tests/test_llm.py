@@ -204,10 +204,14 @@ def test_responses_and_chat_requests():
 def test_usage_reads_every_shape():
     hit_miss = {"usage": {"prompt_cache_hit_tokens": 70, "prompt_cache_miss_tokens": 30,
                           "completion_tokens": 5}}
-    assert llm.usage_of("chat", hit_miss) == llm.Usage(30, 70, 0, 5, 0)
-    assert llm.usage_of("responses", {}) == llm.Usage()
-    assert llm.usage_of("messages", {"usage": {"input_tokens": 3, "output_tokens": 4}}) \
-        == llm.Usage(3, 0, 0, 4, 0)
+    messages = {**recorded("messages_ok.json"), "usage": {"input_tokens": 3, "output_tokens": 4}}
+    for wire, body, expected in [
+        ("chat", {**CHAT, **hit_miss}, llm.Usage(30, 70, 0, 5, 0)),
+        ("responses", {**RESPONSES, "usage": {}}, llm.Usage()),
+        ("messages", messages, llm.Usage(3, 0, 0, 4, 0)),
+    ]:
+        reply = llm.complete(endpoint(wire), request(max_output=500), transport=Fake(body).transport)
+        assert reply.usage == expected
 
 
 def test_openai_incomplete_and_refusal():
@@ -287,10 +291,10 @@ def test_preview_send_and_paginated_listing_use_the_same_gateway(wire, operation
     for sent in fake.requests:
         if wire == "messages":
             assert "authorization" not in sent.headers
-            assert sent.headers["x-api-key"] == ep.key
+            assert sent.headers["x-api-key"] == "sk-test-not-a-real-key"
             assert sent.headers["anthropic-version"] == "2023-06-01"
         else:
-            assert sent.headers["authorization"] == f"Bearer {ep.key}"
+            assert sent.headers["authorization"] == "Bearer sk-test-not-a-real-key"
             assert "x-api-key" not in sent.headers
 
 

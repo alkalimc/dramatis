@@ -30,6 +30,7 @@ pub mod scene;
 pub mod seed;
 pub mod session;
 pub mod settings;
+mod shape;
 pub mod staging;
 pub mod trust;
 pub mod types;
@@ -243,7 +244,8 @@ fn setup(conn: &mut Connection) -> Result<()> {
     conn.pragma_update(None, "foreign_keys", true)?;
     let found: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
     match found {
-        SCHEMA_VERSION => Ok(()),
+        SCHEMA_VERSION => snapshot(conn, shape::check),
+        n if n < 0 => Err(Error::Invalid("negative schema version".into())),
         0 => {
             let tables: i64 = conn.query_row(
                 "SELECT count(*) FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'",
@@ -314,7 +316,7 @@ pub fn check_file(path: impl AsRef<Path>, key: Option<&str>) -> Result<()> {
         return Err(invalid("not a world database"));
     }
     match found {
-        SCHEMA_VERSION => Ok(()),
+        SCHEMA_VERSION => snapshot(&conn, shape::check),
         found if found > SCHEMA_VERSION => Err(Error::TooNew {
             found,
             supported: SCHEMA_VERSION,

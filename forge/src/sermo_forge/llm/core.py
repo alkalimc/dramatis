@@ -9,24 +9,17 @@ from typing import Any
 import httpx
 
 from . import wire_messages, wire_openai
-from .types import PROTOCOLS, Endpoint, LlmError, Request, Response, Usage
+from .types import PROTOCOLS, Endpoint, LlmError, Request, Response
 
 
 def render(endpoint: Endpoint, request: Request) -> tuple[str, dict[str, Any]]:
     """Preview a call using the same adapter that sends it."""
-    protocol = endpoint.protocol
+    protocol = endpoint._protocol
     if protocol not in PROTOCOLS:
         raise ValueError(f"unknown protocol {protocol!r}")
     if protocol == "messages":
         return "messages", wire_messages.kwargs(endpoint.model, request)
     return wire_openai.body(protocol, endpoint.model, request)
-
-
-def usage_of(protocol: str, raw: Any) -> Usage:
-    """Normalised usage of a raw reply body."""
-    if protocol == "messages":
-        return wire_messages.usage_of(raw)
-    return wire_openai.usage_of(raw, protocol)
 
 
 def backoff(attempt: int) -> float:
@@ -65,17 +58,17 @@ def complete(endpoint: Endpoint, request: Request, *,
 def _once(endpoint: Endpoint, request: Request,
           transport: httpx.BaseTransport | None) -> Response:
     path, body = render(endpoint, request)
-    if endpoint.protocol == "messages":
-        return wire_messages.once(endpoint.base_url, endpoint.key, body, transport)
+    if endpoint._protocol == "messages":
+        return wire_messages.once(endpoint._base_url, endpoint._key, body, transport)
     try:
         status, raw, wait = wire_openai.send_full(
-            "POST", endpoint.base_url, path, endpoint.key, transport, json=body)
+            "POST", endpoint._base_url, path, endpoint._key, transport, json=body)
     except httpx.TransportError as exc:
         raise LlmError(f"transport: {exc}", retryable=True) from exc
     _check(status, raw, wait)
     if not isinstance(raw, dict):
         raise LlmError("response body is not a JSON object", raw=raw, retryable=True)
-    return wire_openai.decode(raw, endpoint.protocol)
+    return wire_openai.decode(raw, endpoint._protocol)
 
 
 def _check(status: int, raw: Any, retry_after: float | None = None) -> None:
@@ -90,21 +83,21 @@ def _check(status: int, raw: Any, retry_after: float | None = None) -> None:
 
 def models(endpoint: Endpoint, *, transport: httpx.BaseTransport | None = None) -> list[str]:
     """Model ids from `GET {base_url}/models`. A failure carries the endpoint's own text."""
-    if endpoint.protocol not in PROTOCOLS:
-        raise ValueError(f"unknown protocol {endpoint.protocol!r}")
+    if endpoint._protocol not in PROTOCOLS:
+        raise ValueError(f"unknown protocol {endpoint._protocol!r}")
     headers: dict[str, str] = {}
-    key = endpoint.key
-    if endpoint.protocol == "messages":
+    key = endpoint._key
+    if endpoint._protocol == "messages":
         headers = wire_messages.headers(key)
         key = ""
-    cursor_name = "after_id" if endpoint.protocol == "messages" else "after"
+    cursor_name = "after_id" if endpoint._protocol == "messages" else "after"
     cursor = None
     seen: set[str] = set()
     ids: list[str] = []
     for _ in range(100):
         try:
             status, raw, wait = wire_openai.send_full(
-                "GET", endpoint.base_url, "models", key, transport, headers=headers, cursor=cursor)
+                "GET", endpoint._base_url, "models", key, transport, headers=headers, cursor=cursor)
         except httpx.TransportError as exc:
             raise LlmError(f"transport: {exc}", retryable=True) from exc
         _check(status, raw, wait)

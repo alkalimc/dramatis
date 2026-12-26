@@ -256,8 +256,8 @@ pub fn message(
     m: &world::message::Message,
     offset_min: i32,
 ) -> v::Message {
-    let mut meta = crate::meta::MessageMeta::of(m.attachment.as_ref());
-    let (attachment, picture_lost) = crate::meta::picture_of(conn, m, &mut meta);
+    let meta = crate::meta::MessageMeta::of(m.attachment.as_ref());
+    let (attachment, picture_lost) = crate::meta::picture_of(conn, &meta);
     let (forwarded_from, reply) = crate::meta::links_of(conn, m, &meta);
     let actions = crate::meta::actions(m.tool_calls.as_ref())
         .map(|(_, action)| action)

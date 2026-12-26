@@ -127,7 +127,8 @@ pub trait AgentPort: Send + Sync + 'static {
     async fn forward(&self, message: MessageId, to: ForwardTo) -> ApiResult<ChannelId>;
 
     /// Take back the user's message `message` and everything after it in `channel`;
-    /// returns its text. Refused while a turn is running in the channel. Emits `Rewound`.
+    /// returns its text. Validate before cancelling that channel's replies,
+    /// recheck the target at commit and emit `Rewound` only on success.
     async fn rewind(&self, channel: ChannelId, message: MessageId) -> ApiResult<String>;
 
     /// Delete one message of the channel. Refused while a turn is running there. Emits
@@ -253,6 +254,10 @@ pub trait LlmPort: Send + Sync + 'static {
 
 /// Profile keys. Implementations never hand a key back through this trait.
 pub trait KeyStore: Send + Sync + 'static {
+    /// Called under the home reservation before credential lookup. A store
+    /// caching secrets across calls must honor writes from other clients.
+    fn observe_revision(&self, _revision: u64) {}
+
     fn set(&self, profile: &str, key: &str) -> ApiResult<()>;
     /// A locked keychain must not be confused with an unoccupied account.
     fn exists(&self, profile: &str) -> ApiResult<bool>;
@@ -393,7 +398,7 @@ impl LlmPort for Unwired {
 }
 
 /// Keys in memory: tests, and hosts without a keychain.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct MemoryKeys(Mutex<BTreeMap<String, String>>);
 
 impl MemoryKeys {

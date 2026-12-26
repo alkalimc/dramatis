@@ -25,27 +25,38 @@ pub struct Services {
     pub net: Arc<dyn NetPort>,
 }
 
-/// Use the saved connection settings for system HTTP. An injected transport handles
-/// its own connections and needs no system network configuration.
+impl Services {
+    fn assemble<S: keychain::Store + 'static>(net: Net, keys: Arc<Keys<S>>) -> Self {
+        let client = model::Client::new(Llm::new(net.transport(), Retry::default()), keys.clone());
+        let llm = Arc::new(Models {
+            client: client.clone(),
+        });
+        Self {
+            client,
+            llm,
+            keys,
+            net: Arc::new(net),
+        }
+    }
+
+    /// One isolated store is shared by the settings editor, speech and turns.
+    /// An injected transport cannot accidentally access the system keychain.
+    pub fn isolated(transport: Arc<dyn Transport>) -> Self {
+        let keys = Keys(keychain::Cached::new(keychain::Memory::default()));
+        Self::assemble(Net::External(transport), Arc::new(keys))
+    }
+}
+
+/// Use the saved network and OS credentials. A custom HTTP transport (for
+/// instance the optional real endpoint smoke test) owns its own networking.
 pub fn connect(
     transport: Option<Arc<dyn Transport>>,
     network: &NetworkSetting,
 ) -> ApiResult<Services> {
-    // A desktop process can replace its runtime when changing corpus. No
-    // credential from the previous runtime should survive that transition.
     let keys = Arc::new(Keys(keychain::Cached::new(keychain::System)));
-    let net = Arc::new(match transport {
+    let net = match transport {
         Some(t) => Net::External(t),
         None => Net::Http(Arc::new(http_for(network, &keys)?), keys.clone()),
-    });
-    let client = model::Client::new(Llm::new(net.transport(), Retry::default()), keys.clone());
-    let llm = Arc::new(Models {
-        client: client.clone(),
-    });
-    Ok(Services {
-        client,
-        llm,
-        keys,
-        net,
-    })
+    };
+    Ok(Services::assemble(net, keys))
 }

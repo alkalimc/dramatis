@@ -1,48 +1,45 @@
 //! Desktop image selection. Only the file chosen in the system panel can be
 //! read. The webview gets its basename and contents, never a filesystem grant.
-use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use crate::native::Language;
+use media::picture::ReadError;
 
 const EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "gif", "webp"];
 
-#[derive(serde::Serialize)]
-pub struct Image {
+/// A picture selected with the system dialog. No path or filesystem capability.
+#[derive(serde::Serialize, specta::Type)]
+pub struct PickedImage {
     name: String,
-    size: usize,
+    size: u32,
     mime: &'static str,
     data_base64: String,
 }
 
-fn read(path: &Path) -> Result<Image, &'static str> {
-    let file = std::fs::File::open(path).map_err(|_| "read")?;
-    let metadata = file.metadata().map_err(|_| "read")?;
-    if !metadata.is_file() {
-        return Err("read");
-    }
-    if metadata.len() > media::UPLOAD_MAX as u64 {
-        return Err("large");
-    }
-    let mut bytes = Vec::new();
-    file.take(media::UPLOAD_MAX as u64 + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|_| "read")?;
-    if bytes.is_empty() {
-        return Err("empty");
-    }
-    if bytes.len() > media::UPLOAD_MAX {
-        return Err("large");
-    }
-    let extension = media::image_ext(&bytes).ok_or("invalid")?;
-    Ok(Image {
+#[derive(Debug, PartialEq, Eq, serde::Serialize, specta::Type)]
+#[serde(rename_all = "snake_case")]
+pub enum PickError {
+    Read,
+    Empty,
+    Large,
+    Invalid,
+}
+
+fn read(path: &Path) -> Result<PickedImage, PickError> {
+    let (mime, bytes) = media::picture::read(path).map_err(|error| match error {
+        ReadError::Read => PickError::Read,
+        ReadError::Empty => PickError::Empty,
+        ReadError::Large => PickError::Large,
+        ReadError::Invalid => PickError::Invalid,
+    })?;
+    Ok(PickedImage {
         name: path
             .file_name()
-            .ok_or("read")?
+            .ok_or(PickError::Read)?
             .to_string_lossy()
             .into_owned(),
-        size: bytes.len(),
-        mime: media::image_mime(extension),
+        size: u32::try_from(bytes.len()).map_err(|_| PickError::Large)?,
+        mime,
         data_base64: media::base64_encode(&bytes),
     })
 }
@@ -137,13 +134,13 @@ fn choose(window: &tauri::WebviewWindow, language: Language) -> std::io::Result<
 pub async fn pick_image(
     window: tauri::WebviewWindow,
     locale: String,
-) -> Result<Option<Image>, &'static str> {
+) -> Result<Option<PickedImage>, PickError> {
     tauri::async_runtime::spawn_blocking(move || {
-        let path = choose(&window, Language::from_locale(&locale)).map_err(|_| "read")?;
+        let path = choose(&window, Language::from_locale(&locale)).map_err(|_| PickError::Read)?;
         path.as_deref().map(read).transpose()
     })
     .await
-    .map_err(|_| "read")?
+    .map_err(|_| PickError::Read)?
 }
 
 #[cfg(test)]
@@ -153,19 +150,23 @@ mod tests {
     fn reject_empty_fake_and_oversized_images_and_keep_only_the_basename() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("样例.png");
+        assert_eq!(read(&file).err(), Some(PickError::Read));
         std::fs::write(&file, []).unwrap();
-        assert_eq!(read(&file).err(), Some("empty"));
+        assert_eq!(read(&file).err(), Some(PickError::Empty));
         std::fs::write(&file, b"html").unwrap();
-        assert_eq!(read(&file).err(), Some("invalid"));
+        assert_eq!(read(&file).err(), Some(PickError::Invalid));
         std::fs::write(&file, include_bytes!("../icons/tray.png")).unwrap();
         let image = read(&file).unwrap();
         assert_eq!(image.name, "样例.png");
-        assert_eq!(image.size, include_bytes!("../icons/tray.png").len());
+        assert_eq!(
+            image.size as usize,
+            include_bytes!("../icons/tray.png").len()
+        );
         assert_eq!(image.mime, "image/png");
         std::fs::File::create(&file)
             .unwrap()
             .set_len(media::UPLOAD_MAX as u64 + 1)
             .unwrap();
-        assert_eq!(read(&file).err(), Some("large"));
+        assert_eq!(read(&file).err(), Some(PickError::Large));
     }
 }

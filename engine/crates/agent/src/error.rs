@@ -18,6 +18,9 @@ pub enum Error {
     #[error("json: {0}")]
     Json(#[from] serde_json::Error),
 
+    #[error("invalid or oversized picture")]
+    InvalidImage,
+
     /// No persona in the corpus: such a person never gets a session, like a disabled one.
     #[error("person `{0}` has no persona")]
     NoPersona(PersonId),
@@ -114,6 +117,9 @@ impl From<Error> for ApiError {
             // Existing clients use the invalid-person field to select their explanation.
             Error::NoPersona(_) => ApiError::Invalid {
                 field: "person".into(),
+            },
+            Error::InvalidImage => ApiError::Invalid {
+                field: "image".into(),
             },
             Error::Invalid(_) => ApiError::Invalid {
                 field: "request".into(),

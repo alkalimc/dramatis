@@ -84,7 +84,7 @@ async fn a_followup_uses_its_topic_or_quoted_message_and_a_switch_stands_alone()
         e.agent.post(ch, "then?", None).unwrap();
         let posted = e
             .agent
-            .post_reply(ch, query, None, quoted.then_some(tea.message))
+            .post_reply(ch, query, None, quoted.then_some(tea.message()))
             .unwrap();
         e.fake.push([say("Sure.")]);
         e.agent.respond(posted).await.unwrap();

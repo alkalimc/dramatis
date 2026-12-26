@@ -184,9 +184,9 @@ impl Agent {
         }
         let (targets, explicit) = mentions(&posted.text, &names);
         if !explicit
-            && let Some(id) = posted.reply_to
+            && let Some(id) = posted.original.reply_to
             && let Ok(quoted) = message::get(&self.db(), id)
-            && quoted.channel == posted.channel
+            && quoted.channel == posted.original.channel
             && names.iter().any(|(a, _)| a == &quoted.author)
         {
             return Ok((vec![quoted.author], true));

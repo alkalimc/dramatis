@@ -1,5 +1,4 @@
-"""Provider-neutral types of the forge's LLM layer. Nothing here names a wire format
-except the `protocol` string of an `Endpoint`."""
+"""Provider-neutral request and response types, and a configured model."""
 
 from __future__ import annotations
 
@@ -13,14 +12,20 @@ INTERFACES = {"/v1/chat/completions": "chat", "/v1/responses": "responses", "ant
 PROTOCOLS = tuple(INTERFACES.values())
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, init=False, slots=True)
 class Endpoint:
-    #: One of PROTOCOLS. Named like the endpoints file's `wire_api`.
-    protocol: str
-    #: A host, an API root, or a full operation URL.
-    base_url: str = field(repr=False)
+    """Bind the adapter at configuration time. Only the model is public."""
+
     model: str
-    key: str = field(default="", repr=False)
+    _protocol: str = field(repr=False)
+    _base_url: str = field(repr=False)
+    _key: str = field(repr=False)
+
+    def __init__(self, protocol: str, base_url: str, model: str, key: str = "") -> None:
+        object.__setattr__(self, "model", model)
+        object.__setattr__(self, "_protocol", protocol)
+        object.__setattr__(self, "_base_url", base_url)
+        object.__setattr__(self, "_key", key)
 
 
 @dataclass(frozen=True)

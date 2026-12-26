@@ -146,6 +146,13 @@ fn io(e: impl std::fmt::Display) -> ApiError {
     }
 }
 
+/// An in-process handoff when reopening the same save after a corpus switch.
+/// Only the application can construct or inspect it. It is never serialized.
+pub struct ReopenPassword {
+    path: PathBuf,
+    value: String,
+}
+
 impl Engine {
     /// Open the home directory and, when there is one, the corpus. A corpus that is
     /// absent, refused or unreadable does not fail the open: the state says why and the
@@ -157,11 +164,11 @@ impl Engine {
     /// [`Engine::open`] with the password of the current save, if it is encrypted. Without
     /// the right one the engine still comes up, locked (see `AppStatus::locked`), so a
     /// front end can ask for it.
-    pub fn open_with_password(
+    fn open_with_password(
         home: Home,
         folio: Option<PathBuf>,
         ports: Ports,
-        password: Option<String>,
+        password: Option<ReopenPassword>,
     ) -> ApiResult<Self> {
         let params = Params::load(&home.params()).map_err(io)?;
         home.create().map_err(io)?;
@@ -175,7 +182,7 @@ impl Engine {
         home: Home,
         selection: corpus::Selection,
         ports: Ports,
-        password: Option<String>,
+        password: Option<ReopenPassword>,
         params: Params,
     ) -> ApiResult<Self> {
         let corpus::Selection { corpus, state } = selection;
@@ -186,6 +193,7 @@ impl Engine {
         let (save, missing, world, locked) = match home.start_save() {
             Start::Open(save) => {
                 let path = home.save_path(&save);
+                let password = password.filter(|p| p.path == path).map(|p| p.value);
                 // A save last opened with other versions, or in another format, waits at the
                 // picker for the user's say, before anything is written to it.
                 let waits = world::meta::peek(&path, password.as_deref()).is_ok_and(|s| {
@@ -213,9 +221,11 @@ impl Engine {
             }
             Start::Pick { missing } => (String::new(), missing, saves::stand_in()?, false),
         };
-        ports
-            .agent
-            .set_endpoints(endpoints::selection(&home.endpoints(), &endpoints))?;
+        ports.agent.set_endpoints(endpoints::selection(
+            &home.endpoints(),
+            &endpoints,
+            &ports.keys,
+        ))?;
         // Only the engine chooses the initial save. A locked or pending save must
         // never be opened independently by a background task.
         if !save.is_empty() && !locked {
@@ -435,10 +445,10 @@ impl Engine {
         let Some(c) = &self.corpus else {
             return Wording::default();
         };
-        let mut entries = match self.home.interface_language().unwrap_or_default() {
-            InterfaceLanguage::Corpus => c.manifest.wording.clone(),
-            InterfaceLanguage::English => english_entries(&c.manifest.wording),
-        };
+        let mut entries = interface_entries(
+            &c.manifest.wording,
+            self.home.interface_language().unwrap_or_default(),
+        );
         // Older archives include the former client name. Update only UI labels
         // in the returned copy, never corpus text, character names or prompts.
         for key in ["menu.app", "cli.about.title", "cli.banner"] {
@@ -547,23 +557,20 @@ impl ActiveSave<'_> {
 
 impl Engine {
     fn settings_impl(&self) -> ApiResult<Settings> {
-        let w = self.w();
+        let values = world::settings::Preferences::read(&self.w(), &self.params.world.seed)
+            .map_err(world_err)?;
         Ok(Settings {
-            user_name: world::settings::user_name(&w).map_err(world_err)?,
-            birthday: world::settings::user_birthday(&w)
-                .map_err(world_err)?
-                .map(|d| MonthDay {
-                    month: d.month,
-                    day: d.day,
-                }),
-            bio: world::settings::user_bio(&w).map_err(world_err)?,
-            quiet_hours: world::settings::quiet_hours(&w, &self.params.world.seed)
-                .map_err(world_err)?
-                .map(|q| QuietHours {
-                    from: q.from,
-                    to: q.to,
-                }),
-            notifications: world::settings::notifications(&w).map_err(world_err)?,
+            user_name: values.user_name,
+            birthday: values.birthday.map(|d| MonthDay {
+                month: d.month,
+                day: d.day,
+            }),
+            bio: values.bio,
+            quiet_hours: values.quiet_hours.map(|q| QuietHours {
+                from: q.from,
+                to: q.to,
+            }),
+            notifications: values.notifications,
         })
     }
 }
@@ -595,23 +602,15 @@ impl ActiveSave<'_> {
         {
             return Err(invalid("bio"));
         }
-        let renamed = {
-            let w = self.w();
-            // Both sit in the cached prefix, so a change of either starts new segments.
-            let renamed =
-                world::settings::set_user_name(&w, s.user_name.as_deref()).map_err(world_err)?;
-            let rebio = world::settings::set_user_bio(&w, s.bio.as_deref()).map_err(world_err)?;
-            match birthday {
-                Some(d) => world::settings::set(&w, world::settings::USER_BIRTHDAY, &d),
-                None => world::settings::unset(&w, world::settings::USER_BIRTHDAY),
-            }
-            .map_err(world_err)?;
-            world::settings::set(&w, world::settings::QUIET_HOURS, &quiet).map_err(world_err)?;
-            world::settings::set(&w, world::settings::NOTIFICATIONS, &s.notifications)
-                .map_err(world_err)?;
-            world::settings::set(&w, world::settings::USER_INTRODUCED, &true).map_err(world_err)?;
-            renamed || rebio
-        };
+        let renamed = world::settings::Preferences {
+            user_name: s.user_name,
+            birthday,
+            bio: s.bio,
+            quiet_hours: quiet,
+            notifications: s.notifications,
+        }
+        .save(&self.w())
+        .map_err(world_err)?;
         if renamed {
             // Segments are never rewritten, so a new name reaches the model by rolling over.
             self.ports.agent.on_rename().await?;
@@ -620,14 +619,18 @@ impl ActiveSave<'_> {
     }
 }
 
-/// What of the corpus's wording stays when the interface speaks English: its names, the
-/// facet that tells genders apart, the corpus language's own name, and everything the
-/// model reads (characters keep speaking the corpus's language).
-fn english_entries(all: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+/// The model reads its instructions directly from the manifest. English keeps
+/// the corpus's names, gender labels and the name of its language.
+fn interface_entries(
+    all: &BTreeMap<String, String>,
+    language: InterfaceLanguage,
+) -> BTreeMap<String, String> {
     const KEEP: [&str; 4] = ["host.name", "org.name", "user.title", "lang.corpus"];
-    const KEEP_PREFIX: [&str; 3] = ["harness.", "tool.", "gender."];
     all.iter()
-        .filter(|(k, _)| KEEP.contains(&k.as_str()) || KEEP_PREFIX.iter().any(|p| k.starts_with(p)))
+        .filter(|(k, _)| match language {
+            InterfaceLanguage::Corpus => !k.starts_with("harness.") && !k.starts_with("tool."),
+            InterfaceLanguage::English => KEEP.contains(&k.as_str()) || k.starts_with("gender."),
+        })
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect()
 }

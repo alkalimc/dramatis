@@ -306,18 +306,13 @@ pub(crate) fn host_port(url: &str) -> Option<(String, u16)> {
     Some((host(&parsed)?.to_owned(), parsed.port_or_known_default()?))
 }
 
-pub(crate) fn is_loopback(url: &str) -> bool {
+#[cfg(test)]
+fn is_loopback(url: &str) -> bool {
     http_url(url).as_ref().is_some_and(is_local)
 }
 
 fn is_local(url: &reqwest::Url) -> bool {
-    let Some(host) = host(url) else { return false };
-    let host = host.trim_end_matches('.');
-    host == "localhost"
-        || host.ends_with(".localhost")
-        || host
-            .parse::<std::net::IpAddr>()
-            .is_ok_and(|ip| ip.to_canonical().is_loopback())
+    host(url).is_some_and(api::endpoints::loopback_host)
 }
 
 /// `Retry-After` in seconds. The date form is not read: the delay it would give is not

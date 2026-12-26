@@ -162,9 +162,9 @@ commands! {
     fn wrapup(channel: ChannelId) -> ();
     /// Take back one of the user's own messages and everything after it in the channel, as
     /// if it was never sent: the later messages, the model's log of them, the memories
-    /// they led to. Returns the message's text for the input box. Refused
-    /// while a reply is being written in the channel, and for a message that is not the
-    /// user's. `Rewound` follows.
+    /// they led to. Returns the message's text for the input box. A valid request
+    /// cancels replies queued or running in that channel. Other active turns may
+    /// still prevent the rewind. `Rewound` follows a committed change.
     fn rewind(channel: ChannelId, message: MessageId) -> String;
     /// Delete one message of the channel, the user's or a person's or the host's. It
     /// leaves the chat and what the model is shown next; replies to it stay, and so do

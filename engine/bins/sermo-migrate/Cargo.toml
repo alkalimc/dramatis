@@ -19,9 +19,15 @@ path = "src/main.rs"
 folio.workspace = true
 projection = { workspace = true, features = ["corpus"] }
 world.workspace = true
+save-store.workspace = true
+media.workspace = true
+sha2.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 serde_json.workspace = true
 rusqlite.workspace = true
 # Reads a password without echoing it.
 rpassword.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

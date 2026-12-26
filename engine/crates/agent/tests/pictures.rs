@@ -10,13 +10,8 @@ use api::events::{ActivityFailure, ActivityState, TurnActivity};
 use common::*;
 
 /// A 1x1 PNG.
-const TINY: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
-
 fn tiny() -> Image {
-    Image {
-        mime: "image/png".into(),
-        data_base64: TINY.into(),
-    }
+    noisy(1)
 }
 
 /// A picture that compresses badly, as a PNG, at least `side` pixels wide.
@@ -32,25 +27,9 @@ fn noisy(side: u32) -> Image {
     let mut png = Vec::new();
     img.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
         .unwrap();
-    // Standard base64 by way of the decoder's own alphabet.
-    const ABC: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut text = String::new();
-    for c in png.chunks(3) {
-        let n = c
-            .iter()
-            .enumerate()
-            .fold(0u32, |a, (i, b)| a | u32::from(*b) << (16 - 8 * i));
-        for i in 0..4 {
-            text.push(if i <= c.len() {
-                ABC[(n >> (18 - 6 * i) & 63) as usize] as char
-            } else {
-                '='
-            });
-        }
-    }
     Image {
         mime: "image/png".into(),
-        data_base64: text,
+        data_base64: media::base64_encode(&png),
     }
 }
 
@@ -74,10 +53,11 @@ async fn a_picture_goes_out_in_each_protocols_shape() {
             .await
             .unwrap();
         let body = String::from_utf8(e.fake.bodies().remove(0)).unwrap();
+        let data = tiny().data_base64;
         let sent = match wire {
-            WireApi::Chat => format!(r#""image_url":{{"url":"data:image/png;base64,{TINY}"}}"#),
-            WireApi::Responses => format!(r#""image_url":"data:image/png;base64,{TINY}""#),
-            WireApi::Messages => format!(r#""data":"{TINY}""#),
+            WireApi::Chat => format!(r#""image_url":{{"url":"data:image/png;base64,{data}"}}"#),
+            WireApi::Responses => format!(r#""image_url":"data:image/png;base64,{data}""#),
+            WireApi::Messages => format!(r#""data":"{data}""#),
         };
         assert!(body.contains(&sent), "{wire:?}: {body}");
     }
@@ -132,7 +112,7 @@ async fn a_refused_picture_names_its_kind_and_does_not_poison_the_channel() {
     e.agent.send(ch, "never mind, hello", None).await.unwrap();
     let body = String::from_utf8(e.fake.bodies().pop().unwrap()).unwrap();
     assert!(
-        !body.contains(TINY) && !body.contains("image_url"),
+        !body.contains(&tiny().data_base64) && !body.contains("image_url"),
         "{body}"
     );
     assert!(body.contains("it could not be seen"), "{body}");
@@ -159,7 +139,7 @@ async fn a_model_marked_blind_is_never_sent_a_picture() {
         .unwrap();
     let body = String::from_utf8(e.fake.bodies().pop().unwrap()).unwrap();
     assert!(
-        !body.contains(TINY) && !body.contains("image_url"),
+        !body.contains(&tiny().data_base64) && !body.contains("image_url"),
         "{body}"
     );
     assert!(body.contains("it could not be seen"), "{body}");
@@ -170,7 +150,7 @@ async fn a_sent_picture_is_in_the_message_the_history_and_the_save() {
     let e = env(WireApi::Chat);
     let ch = e.agent.open_direct(&p("ann")).unwrap();
     let posted = e.agent.post(ch, "look", Some(tiny())).unwrap();
-    let url = format!("data:image/png;base64,{TINY}");
+    let url = format!("data:image/png;base64,{}", tiny().data_base64);
 
     let announced = e
         .sink
@@ -195,7 +175,7 @@ async fn a_sent_picture_is_in_the_message_the_history_and_the_save() {
     );
 
     // Taking the message back takes the picture with it.
-    e.agent.rewind(ch, posted.message).unwrap();
+    e.agent.rewind(ch, posted.message()).unwrap();
     assert_eq!(
         e.agent.with_world(|w| world::picture::usage(w).unwrap().0),
         0
@@ -214,12 +194,12 @@ async fn one_picture_sent_twice_is_kept_until_both_messages_are_gone() {
         1
     );
     e.clock.advance(60_000);
-    e.agent.rewind(ch, second.message).unwrap();
+    e.agent.rewind(ch, second.message()).unwrap();
     assert_eq!(
         e.agent.with_world(|w| world::picture::usage(w).unwrap().0),
         1
     );
-    e.agent.rewind(ch, first.message).unwrap();
+    e.agent.rewind(ch, first.message()).unwrap();
     assert_eq!(
         e.agent.with_world(|w| world::picture::usage(w).unwrap().0),
         0
@@ -249,7 +229,7 @@ async fn a_forwarded_message_keeps_its_picture_and_the_recipient_sees_it() {
     assert!(copy.attachment.is_some() && copy.forwarded_from == Some(api::types::Author::User));
     let body = String::from_utf8(e.fake.bodies().pop().unwrap()).unwrap();
     assert!(
-        body.contains(TINY),
+        body.contains(&tiny().data_base64),
         "the picture reaches the recipient's model"
     );
 
@@ -272,5 +252,37 @@ async fn an_image_only_question_can_be_regenerated_from_the_save() {
     });
     e.agent.regenerate(ch, id).await.unwrap();
     let sent = e.fake.json().last().unwrap().to_string();
-    assert!(sent.contains(TINY) && !sent.contains("First look."));
+    assert!(sent.contains(&tiny().data_base64) && !sent.contains("First look."));
+}
+
+#[test]
+fn rejected_images_leave_away_mode_and_history_untouched() {
+    let e = env_with(endpoints_with("max_image_bytes = 4"), |_| {});
+    let ch = e.agent.open_direct(&p("ann")).unwrap();
+    e.agent.with_world(|w| world::away::begin(w, T0).unwrap());
+    for image in [
+        Image {
+            data_base64: "???".into(),
+            ..tiny()
+        },
+        Image {
+            data_base64: "AAAB".into(),
+            ..tiny()
+        },
+        tiny(),
+    ] {
+        let error = e.agent.post(ch, "", Some(image)).unwrap_err();
+        assert!(matches!(error, Error::InvalidImage));
+        assert_eq!(
+            api::ApiError::from(error),
+            api::ApiError::Invalid {
+                field: "image".into()
+            }
+        );
+    }
+    assert!(e.agent.history(ch, None, 10).unwrap().is_empty());
+    e.agent.with_world(|w| {
+        assert!(world::away::is_away(w).unwrap());
+        assert_eq!(world::picture::usage(w).unwrap(), (0, 0));
+    });
 }

@@ -324,6 +324,10 @@ impl Session {
 
     /// Set the user's name; a changed name rolls the channels over, as in the app.
     pub async fn set_user(&mut self, name: &str) -> bool {
+        if self.library && self.engine.chat_configured() {
+            self.needs_model();
+            return false;
+        }
         let result: ApiResult<()> = async {
             let settings = Settings {
                 user_name: Some(name.to_owned()),
@@ -403,6 +407,7 @@ impl Session {
             Command::Fav => self.fav().await,
             Command::Forward(n, to) => self.forward(n, &to).await,
             Command::Delete(n) => self.delete(n).await,
+            Command::Regen if self.library => self.needs_model(),
             Command::Regen => self.regen().await,
             Command::Invite(who) => self.invite(&who).await,
             Command::Remove(who) => self.remove(&who).await,
@@ -415,8 +420,9 @@ impl Session {
             }
             Command::Wrapup if self.library => self.needs_model(),
             Command::Reply(n, text) => self.reply(n, &text).await,
-            // Without any endpoint a rollover has no model to ask; with one it would.
-            Command::Name(_) if self.library && !self.no_model => self.needs_model(),
+            Command::Bio(Some(_)) if self.library && self.engine.chat_configured() => {
+                self.needs_model()
+            }
             Command::Clock => self.clock().await,
             Command::Find(topic) => self.find(&topic).await,
             Command::Waiting => self.waiting().await,

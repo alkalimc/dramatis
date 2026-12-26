@@ -1,13 +1,14 @@
 //! Shrinking an attached picture: endpoints cap the size of a request, and a pasted
 //! screenshot as base64 easily passes it.
 
-use std::io::Cursor;
+use std::io::{Cursor, Read};
+use std::path::Path;
 
 use image::codecs::jpeg::JpegEncoder;
 use image::imageops::FilterType;
 use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, RgbImage};
 
-use crate::base64_encode;
+use crate::{UPLOAD_MAX, base64_decode, base64_encode, image_ext, image_mime};
 use api::views::ImagePart as Image;
 use serde::{Deserialize, Serialize};
 
@@ -30,28 +31,81 @@ impl Default for Picture {
     }
 }
 
-/// Stop reducing the longest side here, even if still over budget.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReadError {
+    Read,
+    Empty,
+    Large,
+    Invalid,
+}
+
+fn identify(bytes: &[u8]) -> Result<&'static str, ReadError> {
+    match bytes.len() {
+        0 => Err(ReadError::Empty),
+        n if n > UPLOAD_MAX => Err(ReadError::Large),
+        _ => image_ext(bytes).ok_or(ReadError::Invalid),
+    }
+}
+
+/// Read at most one byte beyond the limit even if a chosen file grows.
+pub fn read(path: &Path) -> Result<(&'static str, Vec<u8>), ReadError> {
+    let metadata = path.metadata().map_err(|_| ReadError::Read)?;
+    if !metadata.is_file() {
+        return Err(ReadError::Read);
+    }
+    if metadata.len() > UPLOAD_MAX as u64 {
+        return Err(ReadError::Large);
+    }
+    let file = std::fs::File::open(path).map_err(|_| ReadError::Read)?;
+    let mut bytes = Vec::with_capacity(metadata.len() as usize + 1);
+    file.take(UPLOAD_MAX as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| ReadError::Read)?;
+    Ok((image_mime(identify(&bytes)?), bytes))
+}
+
+/// The extension comes from the bytes, regardless of the caller's MIME hint.
+pub fn upload(image: &Image) -> Result<(&'static str, Vec<u8>), ReadError> {
+    // Allow wrapped lines, but never allocate for unbounded whitespace or data.
+    if image.data_base64.len() > 2 * UPLOAD_MAX {
+        return Err(ReadError::Large);
+    }
+    let bytes = base64_decode(&image.data_base64).ok_or(ReadError::Invalid)?;
+    Ok((identify(&bytes)?, bytes))
+}
+
 const FLOOR: u32 = 128;
 
-/// Scale the picture to `params.max_side` and re-encode until its padded base64
-/// text fits `max_bytes` or the longest side reaches 128 pixels. Pictures already
-/// within both limits and pictures that cannot be read pass through unchanged.
-pub fn prepare(image: Image, params: &Picture, max_bytes: Option<u32>) -> Image {
+/// Validate a message picture before posting. Preserve small pictures (including
+/// animations) intact. If scaling is needed, use the first frame. The saved bytes
+/// and the canonical padded base64 delivered to the model must always agree.
+pub fn prepare(
+    mut image: Image,
+    params: &Picture,
+    max_bytes: Option<u32>,
+) -> Result<(Image, Vec<u8>), ReadError> {
     let budget = max_bytes.map_or(usize::MAX, |n| n as usize);
-    let keep_until = (image.data_base64.len() <= budget).then_some(params.max_side);
-    let Some(decoded) =
-        crate::base64_decode(&image.data_base64).and_then(|bytes| decode(&bytes, keep_until))
-    else {
-        return image;
-    };
-    drop(image);
+    let (ext, bytes) = upload(&image)?;
+    let decoded = decode(&bytes).ok_or(ReadError::Invalid)?;
+    if decoded.width().max(decoded.height()) <= params.max_side
+        && bytes.len().div_ceil(3) * 4 <= budget
+    {
+        image.mime = image_mime(ext).into();
+        if image.data_base64.len() != bytes.len().div_ceil(3) * 4
+            || image.data_base64.bytes().any(|b| b.is_ascii_whitespace())
+        {
+            image.data_base64 = base64_encode(&bytes);
+        }
+        return Ok((image, bytes));
+    }
+    drop((image, bytes));
     let original = DynamicImage::ImageRgb8(flatten(decoded));
     let longest = original.width().max(original.height());
     // JPEG stores each dimension in two bytes.
-    let mut side = longest.min(params.max_side.clamp(FLOOR, u32::from(u16::MAX)));
+    let mut side = longest.min(params.max_side.clamp(1, u32::from(u16::MAX)));
     let mut quality = params.quality.clamp(1, 100);
     // Each group of up to three JPEG bytes needs four padded base64 characters.
-    let jpeg_budget = budget / 4 * 3;
+    let jpeg_budget = (budget / 4 * 3).min(UPLOAD_MAX);
     let mut jpeg = Vec::new();
     loop {
         let scaled = (side < longest).then(|| original.resize(side, side, FilterType::Triangle));
@@ -67,36 +121,43 @@ pub fn prepare(image: Image, params: &Picture, max_bytes: Option<u32>) -> Image 
             JpegEncoder::new_with_quality(&mut jpeg, quality)
                 .encode_image(rgb)
                 .expect("RGB with JPEG dimensions encodes to memory");
-            if jpeg.len() <= jpeg_budget || side <= FLOOR {
-                return Image {
-                    mime: "image/jpeg".into(),
-                    data_base64: base64_encode(&jpeg),
-                };
+            if jpeg.len() <= jpeg_budget {
+                return Ok((
+                    Image {
+                        mime: "image/jpeg".into(),
+                        data_base64: base64_encode(&jpeg),
+                    },
+                    jpeg,
+                ));
             }
             if quality <= 40 {
                 break;
             }
             quality -= 20;
         }
+        if side <= FLOOR {
+            return Err(ReadError::Large);
+        }
         side = (side * 3 / 4).max(FLOOR);
     }
 }
 
-fn decode(bytes: &[u8], keep_until: Option<u32>) -> Option<DynamicImage> {
+fn decode(bytes: &[u8]) -> Option<DynamicImage> {
     let mut reader = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .ok()?;
-    if !matches!(reader.format()?, ImageFormat::Png | ImageFormat::Jpeg) {
+    if !matches!(
+        reader.format()?,
+        ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::Gif | ImageFormat::WebP
+    ) {
         return None;
     }
-    // A decompression bomb is a reason to send the picture untouched, not to allocate.
     let mut limits = image::Limits::default();
     limits.max_alloc = Some(256 << 20);
     reader.limits(limits.clone());
     let mut decoder = reader.into_decoder().ok()?;
-    // Only the header is needed to pass through a picture within both limits.
     let (width, height) = decoder.dimensions();
-    if width == 0 || height == 0 || keep_until.is_some_and(|side| width.max(height) <= side) {
+    if width == 0 || height == 0 || u64::from(width) * u64::from(height) > (32 << 20) {
         return None;
     }
     // Preserve ImageReader::decode's allocation check when reusing the decoder.
@@ -152,7 +213,7 @@ mod tests {
 
     fn size(image: &Image) -> (u32, u32) {
         let bytes = crate::base64_decode(&image.data_base64).unwrap();
-        let img = decode(&bytes, None).unwrap();
+        let img = decode(&bytes).unwrap();
         (img.width(), img.height())
     }
 
@@ -173,10 +234,30 @@ mod tests {
     #[test]
     fn small_pictures_are_untouched() {
         let img = noisy(16, 16);
-        let bytes = crate::base64_decode(&img.data_base64).unwrap();
-        assert!(decode(&bytes, Some(16)).is_none());
-        assert!(decode(&bytes, Some(15)).is_some());
-        assert_eq!(prepare(img.clone(), &Picture::default(), None), img);
+        let (sent, stored) = prepare(img.clone(), &Picture::default(), None).unwrap();
+        assert_eq!(sent, img);
+        assert_eq!(base64_encode(&stored), img.data_base64);
+    }
+
+    #[test]
+    fn content_determines_mime_even_for_animated_formats() {
+        for (format, mime) in [
+            (ImageFormat::WebP, "image/webp"),
+            (ImageFormat::Gif, "image/gif"),
+        ] {
+            let mut bytes = Vec::new();
+            RgbaImage::new(16, 16)
+                .write_to(&mut Cursor::new(&mut bytes), format)
+                .unwrap();
+            let img = Image {
+                mime: "image/png".into(),
+                data_base64: format!(" {} ", base64_encode(&bytes)),
+            };
+            let (sent, stored) = prepare(img, &Picture::default(), None).unwrap();
+            assert_eq!(sent.mime, mime);
+            assert_eq!(sent.data_base64, base64_encode(&bytes));
+            assert_eq!(stored, bytes);
+        }
     }
 
     #[test]
@@ -193,33 +274,34 @@ mod tests {
                 ..params
             },
             None,
-        );
+        )
+        .unwrap()
+        .0;
         let exact = expected.data_base64.len() as u32;
-        assert_eq!(prepare(img.clone(), &params, Some(exact)), expected);
-        let smaller = prepare(img, &params, Some(exact - 1));
+        assert_eq!(
+            prepare(img.clone(), &params, Some(exact)).unwrap().0,
+            expected
+        );
+        let smaller = prepare(img, &params, Some(exact - 1)).unwrap().0;
         assert_eq!(size(&smaller), (256, 128));
         assert!(smaller.data_base64.len() < exact as usize);
     }
 
     #[test]
-    fn impossible_budget_stops_at_the_original_aspect_ratio_and_floor() {
-        let img = noisy(384, 192);
-        let expected = prepare(
-            img.clone(),
-            &Picture {
-                max_side: FLOOR,
-                quality: 40,
-            },
-            None,
-        );
-        let out = prepare(img, &Picture::default(), Some(0));
-        assert_eq!(size(&out), (FLOOR, FLOOR / 2));
-        assert_eq!(out, expected);
+    fn impossible_budget_never_sends_an_oversize_picture() {
+        for size in [16, 384] {
+            assert_eq!(
+                prepare(noisy(size, size / 2), &Picture::default(), Some(1)),
+                Err(ReadError::Large)
+            );
+        }
     }
 
     #[test]
     fn large_pictures_are_scaled_to_the_longest_side() {
-        let out = prepare(noisy(1400, 700), &Picture::default(), None);
+        let out = prepare(noisy(1400, 700), &Picture::default(), None)
+            .unwrap()
+            .0;
         assert_eq!(out.mime, "image/jpeg");
         assert_eq!(size(&out), (1024, 512));
     }
@@ -238,33 +320,38 @@ mod tests {
                 ..params
             },
             None,
-        );
+        )
+        .unwrap()
+        .0;
         let budget = expected.data_base64.len() as u32;
         assert!(img.data_base64.len() > budget as usize);
-        assert_eq!(prepare(img, &params, Some(budget)), expected);
+        assert_eq!(prepare(img, &params, Some(budget)).unwrap().0, expected);
     }
 
     #[test]
     fn the_byte_budget_is_kept() {
         let img = noisy(1200, 900);
         assert!(img.data_base64.len() > 128_000);
-        let out = prepare(img, &Picture::default(), Some(60_000));
+        let out = prepare(img, &Picture::default(), Some(60_000)).unwrap().0;
         assert!(out.data_base64.len() <= 60_000, "{}", out.data_base64.len());
         assert_eq!(out.mime, "image/jpeg");
     }
 
     #[test]
-    fn unreadable_pictures_pass_through() {
+    fn unreadable_pictures_are_rejected() {
         let img = Image {
             mime: "image/png".into(),
             data_base64: base64_encode(b"not a picture"),
         };
-        assert_eq!(prepare(img.clone(), &Picture::default(), Some(10)), img);
+        assert_eq!(
+            prepare(img.clone(), &Picture::default(), Some(10)),
+            Err(ReadError::Invalid)
+        );
         let mut malformed = noisy(16, 16);
         malformed.data_base64.push_str("=junk");
         assert_eq!(
             prepare(malformed.clone(), &Picture::default(), Some(10)),
-            malformed
+            Err(ReadError::Invalid)
         );
     }
 }

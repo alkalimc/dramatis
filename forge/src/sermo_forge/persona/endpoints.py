@@ -10,6 +10,7 @@ The file holds no secret. A profile's key lives only in the system keychain, ser
 
 from __future__ import annotations
 
+import math
 import os
 import re
 import shlex
@@ -106,6 +107,15 @@ class Model:
             value = getattr(self, key)
             if value is not None and type(value) not in (int, float):
                 raise EndpointsError(f"endpoints file: `{key}` has the wrong type")
+            if value is not None and (not math.isfinite(value) or value < 0):
+                raise EndpointsError(f"endpoints file: invalid price for {key}")
+        if self.price_in is not None and (
+            self.price_in == 0 or any(
+                value is not None and not math.isfinite(value / self.price_in)
+                for value in (self.price_in_cached, self.price_in_cache_write, self.price_out)
+            )
+        ):
+            raise EndpointsError("endpoints file: invalid model price or price ratio")
         if self.billing is not None and self.billing not in BILLINGS:
             raise EndpointsError("endpoints file: `billing` must be token or request")
 
@@ -279,9 +289,8 @@ def _role(raw: Any, name: str) -> Role:
 class Target:
     """Everything one call needs: where, which model, how hard to think, and the key."""
 
-    profile: Profile
     role: Role
-    key: str = field(repr=False)
+    endpoint: Endpoint
 
 
 KeyLookup = Callable[[str, str], str | None]
@@ -318,7 +327,7 @@ def _target(profile: Profile, role: Role, lookup: KeyLookup | None) -> Target:
     if not key:
         raise EndpointsError(f"no key in the keychain for {KEYCHAIN_SERVICE}/{account}",
                              f"store it with: {fix}")
-    return Target(profile=profile, role=role, key=key)
+    return Target(role=role, endpoint=profile.bind(role.model, key))
 
 
 def persona_target(endpoints: Endpoints, lookup: KeyLookup | None = None) -> Target:

@@ -1,8 +1,9 @@
 //! Endpoint profiles and roles: the file, the keychain and the endpoint-side lookups.
 
 use std::fs::{self, File, TryLockError};
-use std::io::{ErrorKind, Write};
+use std::io::{ErrorKind, Read, Seek, Write};
 use std::path::Path;
+use std::sync::Arc;
 
 use super::{Engine, io};
 use api::endpoints::{
@@ -30,7 +31,7 @@ fn check(profile: &Profile) -> ApiResult<()> {
         invalid(match err {
             Error::InvalidProfileName => "name",
             Error::InvalidAddress => "base_url",
-            Error::DuplicateModel => "model",
+            Error::DuplicateModel | Error::InvalidPrice => "model",
             _ => "profile",
         })
     })
@@ -53,7 +54,18 @@ fn replace(path: &Path, text: &str) -> ApiResult<()> {
 }
 
 /// A read guard lives until the saved profile can no longer look up its key.
-pub(super) struct Reservation(File);
+pub(super) struct Reservation(File, u64);
+
+impl Reservation {
+    /// Only an opaque sequence number lives in the lock file. Advance before
+    /// the OS call so an interrupted write can never leave stale cache hits.
+    fn advance(&self) -> ApiResult<()> {
+        let mut file = &self.0;
+        file.rewind().map_err(io)?;
+        file.write_all(&self.1.wrapping_add(1).to_le_bytes())
+            .map_err(io)
+    }
+}
 
 impl Drop for Reservation {
     fn drop(&mut self) {
@@ -80,7 +92,12 @@ fn reserve(path: &Path, write: bool) -> ApiResult<Reservation> {
         TryLockError::WouldBlock => ApiError::Busy,
         TryLockError::Error(e) => io(e),
     })?;
-    Ok(Reservation(file))
+    let mut bytes = [0; 8];
+    // Lock files created by earlier clients are empty.
+    if file.metadata().map_err(io)?.len() != 0 {
+        (&file).read_exact(&mut bytes).map_err(io)?;
+    }
+    Ok(Reservation(file, u64::from_le_bytes(bytes)))
 }
 
 fn read(path: &Path) -> ApiResult<(Option<String>, Endpoints)> {
@@ -101,21 +118,34 @@ pub(super) fn load(path: &Path) -> ApiResult<(Reservation, Endpoints)> {
 
 /// The bridge may build the agent much later, after another client has edited
 /// the same home. Recheck under a shared lock at each credential lookup.
-pub(super) fn selection(path: &Path, config: &Endpoints) -> EndpointSelection {
+pub(super) fn selection(
+    path: &Path,
+    config: &Endpoints,
+    keys: &Arc<dyn KeyStore>,
+) -> EndpointSelection {
+    let keys = keys.clone();
     let path = path.to_owned();
     EndpointSelection::shared(config.clone(), move |expected| {
         let (guard, current) = load(&path)?;
         if &current != expected {
             return Err(ApiError::Busy);
         }
+        keys.observe_revision(guard.1);
         Ok(Box::new(guard))
     })
+}
+
+enum KeyEdit<'a> {
+    None,
+    Set(&'a str, &'a str),
+    Remove(&'a str),
+    Move(&'a str, &'a str),
 }
 
 /// Keep the exact original text for rollback, including user comments.
 struct Edit<'a> {
     engine: &'a Engine,
-    _file: Reservation,
+    file: Reservation,
     original: Option<String>,
     next: Endpoints,
 }
@@ -144,9 +174,23 @@ impl Edit<'_> {
         Ok(())
     }
 
+    fn write_key(&self, change: KeyEdit<'_>) -> ApiResult<()> {
+        if matches!(change, KeyEdit::None) {
+            return Ok(());
+        }
+        self.file.advance()?;
+        let keys = &self.engine.ports.keys;
+        match change {
+            KeyEdit::Set(name, key) => keys.set(name, key),
+            KeyEdit::Remove(name) => keys.delete(name),
+            KeyEdit::Move(from, to) => keys.rename(from, to),
+            KeyEdit::None => Ok(()),
+        }
+    }
+
     /// A key cannot be read back by the application. Finish all fallible
     /// publication work first, then change the key as the last fallible step.
-    fn commit(self, change_key: impl FnOnce(&dyn KeyStore) -> ApiResult<()>) -> ApiResult<()> {
+    fn commit(self, change: KeyEdit<'_>) -> ApiResult<()> {
         let text = self.next.to_toml().map_err(|_| invalid("profile"))?;
         let path = self.engine.home.endpoints();
         let ports = &self.engine.ports;
@@ -164,12 +208,17 @@ impl Edit<'_> {
             Some(original) => replace(&path, original),
             None => fs::remove_file(&path).map_err(io),
         };
-        if let Err(e) = ports.agent.set_endpoints(selection(&path, &self.next)) {
+        if let Err(e) = ports
+            .agent
+            .set_endpoints(selection(&path, &self.next, &ports.keys))
+        {
             rollback()?;
             return Err(e);
         }
-        if let Err(e) = change_key(ports.keys.as_ref()) {
-            let restore = ports.agent.set_endpoints(selection(&path, &previous));
+        if let Err(e) = self.write_key(change) {
+            let restore = ports
+                .agent
+                .set_endpoints(selection(&path, &previous, &ports.keys));
             rollback()?;
             restore?;
             return Err(e);
@@ -194,7 +243,7 @@ impl Engine {
         }
         Ok(Edit {
             engine: self,
-            _file: file,
+            file,
             original,
             next,
         })
@@ -205,6 +254,7 @@ impl Engine {
         if endpoints != self.current_endpoints() {
             return Err(ApiError::Busy);
         }
+        self.ports.keys.observe_revision(guard.1);
         Ok(guard)
     }
 
@@ -226,12 +276,26 @@ impl Engine {
             profiles: e
                 .profiles
                 .iter()
-                .map(|p| ProfileView {
-                    profile: p.clone(),
-                    has_key: self.ports.keys.has(&p.name),
+                .map(|p| {
+                    Ok(ProfileView {
+                        profile: p.clone(),
+                        has_key: self.ports.keys.exists(&p.name)?,
+                        can_remove: e.roles.as_ref().is_none_or(|roles| {
+                            let Roles {
+                                chat,
+                                host,
+                                tts,
+                                persona,
+                            } = roles;
+                            [Some(chat), host.as_ref(), tts.as_ref(), persona.as_ref()]
+                                .into_iter()
+                                .flatten()
+                                .all(|role| role.profile != p.name)
+                        }),
+                    })
                 })
-                .collect(),
-            roles: e.roles,
+                .collect::<ApiResult<_>>()?,
+            roles: e.roles.map(Into::into),
             presets: presets(),
         })
     }
@@ -308,10 +372,7 @@ impl Engine {
                 })
             }
         }
-        edit.commit(|keys| match key {
-            Some(key) => keys.set(&name, key),
-            None => Ok(()),
-        })
+        edit.commit(key.map_or(KeyEdit::None, |key| KeyEdit::Set(&name, key)))
     }
 
     pub(crate) fn add_profile_impl(&self, profile: Profile) -> ApiResult<()> {
@@ -319,7 +380,7 @@ impl Engine {
         let mut edit = self.edit_endpoints()?;
         edit.check_account(None, &profile)?;
         edit.next.profiles.push(profile);
-        edit.commit(|_| Ok(()))
+        edit.commit(KeyEdit::None)
     }
 
     pub(crate) fn update_profile_impl(&self, name: &str, profile: Profile) -> ApiResult<()> {
@@ -354,14 +415,12 @@ impl Engine {
             }
         }
         edit.next.profiles[at] = profile;
-        edit.commit(|keys| {
-            if !renamed {
-                return Ok(());
-            }
-            if !same_server {
-                return keys.delete(name);
-            }
-            keys.rename(name, &target)
+        edit.commit(if !renamed {
+            KeyEdit::None
+        } else if same_server {
+            KeyEdit::Move(name, &target)
+        } else {
+            KeyEdit::Remove(name)
         })
     }
 
@@ -373,7 +432,7 @@ impl Engine {
         }
         // Validation rejects removal of a profile still referenced by any role.
         edit.next.profiles.retain(|p| p.name != name);
-        edit.commit(|keys| keys.delete(name))
+        edit.commit(KeyEdit::Remove(name))
     }
 
     /// The terminal wizard can list models before saving the profile or its key.
@@ -397,7 +456,7 @@ impl Engine {
         if key.is_empty() {
             return Err(invalid("key"));
         }
-        self.ports.keys.set(profile, key)
+        edit.write_key(KeyEdit::Set(profile, key))
     }
 
     pub(crate) fn set_role_impl(&self, kind: RoleKind, role: Option<Role>) -> ApiResult<()> {
@@ -433,6 +492,6 @@ impl Engine {
                 None => return Err(invalid("chat")),
             },
         }
-        edit.commit(|_| Ok(()))
+        edit.commit(KeyEdit::None)
     }
 }

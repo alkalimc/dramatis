@@ -185,6 +185,9 @@ def build_folio(path: Path, *, placeholder: str = PLACEHOLDER) -> Path:
          0.2, None),
     ]
     with Folio.create(path) as f:
+        f.set_meta("format_version", 2)
+        f.set_meta("pack", "toy")
+        f.set_meta("pack_version", "1.0.0")
         f.add_chunks(units)
         f.add_unit_persons(owners)
         f.write_persons(persons)

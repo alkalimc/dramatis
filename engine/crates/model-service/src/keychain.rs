@@ -7,6 +7,7 @@
 //! A locked desktop credential store may still prompt for an unlock.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use llm::{Error, Result, Secret};
@@ -33,6 +34,7 @@ pub(crate) trait Store: Send + Sync {
 /// for one profile still allows unrelated profiles to proceed.
 struct Entry {
     origin: String,
+    revision: u64,
     secret: Secret,
 }
 
@@ -43,6 +45,7 @@ type Slot = Arc<Mutex<Option<Entry>>>;
 /// for a missing item never prompts.
 pub(crate) struct Cached<S> {
     store: S,
+    revision: AtomicU64,
     keys: Mutex<HashMap<String, Slot>>,
 }
 
@@ -50,8 +53,13 @@ impl<S: Store> Cached<S> {
     pub(crate) fn new(store: S) -> Self {
         Self {
             store,
+            revision: AtomicU64::new(0),
             keys: Mutex::default(),
         }
+    }
+
+    pub(crate) fn observe_revision(&self, revision: u64) {
+        self.revision.store(revision, Ordering::Release);
     }
 
     fn slot(&self, profile: &str) -> Slot {
@@ -87,7 +95,9 @@ impl<S: Store> Cached<S> {
 
     pub(crate) fn get_at(&self, profile: &str, origin: &str) -> Result<Option<Secret>> {
         self.with_slot(profile, |cached| {
+            let revision = self.revision.load(Ordering::Acquire);
             if let Some(entry) = cached
+                && entry.revision == revision
                 && entry.origin == origin
             {
                 return Ok(Some(entry.secret.clone()));
@@ -97,6 +107,7 @@ impl<S: Store> Cached<S> {
             if let Some(key) = &secret {
                 *cached = Some(Entry {
                     origin: origin.to_owned(),
+                    revision,
                     secret: key.clone(),
                 });
             }
@@ -160,6 +171,41 @@ impl<S: Store> Cached<S> {
 
 fn failed(e: impl ToString) -> Error {
     Error::Keychain(e.to_string())
+}
+
+/// A host that supplies a transport can run without an OS credential backend.
+#[derive(Default)]
+pub(crate) struct Memory(Mutex<HashMap<String, Secret>>);
+
+impl Store for Memory {
+    fn read(&self, profile: &str) -> Result<Option<Secret>> {
+        Ok(self
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(profile)
+            .cloned())
+    }
+
+    fn exists(&self, profile: &str) -> Result<bool> {
+        Ok(self.read(profile)?.is_some())
+    }
+
+    fn write(&self, profile: &str, key: &str) -> Result<()> {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(profile.into(), Secret::new(key));
+        Ok(())
+    }
+
+    fn remove(&self, profile: &str) -> Result<()> {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(profile);
+        Ok(())
+    }
 }
 
 pub(crate) struct System;
@@ -371,6 +417,24 @@ mod tests {
                 "second"
             );
         }
+    }
+
+    #[test]
+    fn a_revision_change_refreshes_warm_keys_even_for_the_same_origin() {
+        use api::port::KeyStore;
+        let (cache, reads, _) = cache(&[("a", "initial")]);
+        let writer = Cached::new(cache.store.clone());
+        let reader = crate::ports::Keys(cache);
+        reader.observe_revision(1);
+        let get = || reader.0.get_at("a", SERVER).unwrap().unwrap();
+        assert_eq!(get().expose(), "initial");
+        reader.observe_revision(1);
+        assert_eq!(get().expose(), "initial");
+        assert_eq!(reads.load(SeqCst), 1);
+        writer.set("a", "updated").unwrap();
+        reader.observe_revision(2);
+        assert_eq!(get().expose(), "updated");
+        assert_eq!(reads.load(SeqCst), 2);
     }
 
     #[test]

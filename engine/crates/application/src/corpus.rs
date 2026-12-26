@@ -111,15 +111,6 @@ impl FileStamp {
     }
 }
 
-/// Pin a read snapshot on each product connection. Atomic replacement is
-/// still possible, but an open session cannot mix rows from different builds.
-fn pin(folio: &Folio) -> folio::Result<()> {
-    folio
-        .conn()
-        .execute_batch("BEGIN DEFERRED; SELECT count(*) FROM sqlite_schema;")?;
-    Ok(())
-}
-
 const REOPEN: &str = "The corpus file changed. Reopen the corpus before continuing.";
 
 pub struct Corpus {
@@ -203,8 +194,7 @@ impl Corpus {
         prompts_dir: &Path,
     ) -> Result<Self, folio::Error> {
         let before = BuildStamp::read(path);
-        let folio = Folio::open(path)?;
-        pin(&folio)?;
+        let folio = Folio::open_snapshot(path)?;
         let manifest = folio.manifest().clone();
         projection::compatibility::check_chat(&manifest)?;
 
@@ -443,8 +433,7 @@ impl Corpus {
         if !unchanged() {
             return Err(REOPEN.into());
         }
-        let folio = Folio::open(&self.path).map_err(|e| e.to_string())?;
-        pin(&folio).map_err(|e| e.to_string())?;
+        let folio = Folio::open_snapshot(&self.path).map_err(|e| e.to_string())?;
         let m = folio.manifest();
         if !unchanged()
             || m.pack != self.manifest.pack

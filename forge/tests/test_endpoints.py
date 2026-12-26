@@ -26,6 +26,15 @@ URL = "https://llm.example.invalid/v1"
 CONFIG = ENDPOINTS.format(wire="responses")
 
 
+def assert_bound(config, lookup):
+    bound = persona_target(config, lookup)
+    profile = config.profile(bound.role.profile)
+    assert bound.endpoint == profile.bind(bound.role.model, KEY)
+    assert not any(hasattr(bound, name) for name in ("profile", "key"))
+    assert not any(hasattr(bound.endpoint, name) for name in ("protocol", "base_url", "key"))
+    assert KEY not in repr(bound)
+
+
 @pytest.mark.parametrize("name", ["", " ", "a\t", "a\x00", "a\x80", "(proxy)", " (PrOxY) "])
 def test_bad_accounts_never_reach_either_credential_store(name):
     lookup = key_lookup()
@@ -52,7 +61,7 @@ def test_programmatic_roles_require_profiles_but_models_may_be_typed_by_hand():
     assert not lookup.seen
     config = Endpoints((Profile("local", URL, "/v1/responses"),), roles)
     target = persona_target(config, lookup)
-    assert target.profile.bind(role.model).model == "unlisted"
+    assert target.endpoint.model == "unlisted"
     assert not config.per_request(role)
     assert lookup.seen == [("sermo", "profile.local")]
 
@@ -78,7 +87,7 @@ def test_gateway_query_and_path_survive_routing_but_not_debug_output():
     url = f"http://[::1]:8080/gw/v1/models?token={KEY}"
     profile = Profile("local", url, "chat")
     endpoint = profile.bind("m", KEY)
-    assert api_url(endpoint.base_url, "responses") == url.replace("models", "responses")
+    assert api_url(profile.base_url, "responses") == url.replace("models", "responses")
     assert KEY not in repr(profile) and KEY not in repr(endpoint)
 
 
@@ -141,7 +150,7 @@ def test_malformed_input_and_unknown_keys_do_not_echo_secrets():
 def test_keychain_falls_back_only_for_an_absent_key_and_does_not_echo_backend_errors():
     endpoints = Endpoints.from_toml(CONFIG)
     lookup = Mock(side_effect=[None, KEY])
-    assert persona_target(endpoints, lookup).key == KEY
+    assert_bound(endpoints, lookup)
     assert [call.args for call in lookup.call_args_list] == [
         ("sermo", "profile.primary"), ("dramatis", "profile.primary"),
     ]
@@ -191,7 +200,7 @@ def test_same_home_reassignment_rejects_stale_selection_before_lookup(engine_fil
     assert not lookup.seen
     assert KEY not in str(error.value) and KEY not in error.value.hint
     current = Endpoints.load(path)
-    assert persona_target(current, lookup).profile == current.profiles[0]
+    assert_bound(current, lookup)
 
 
 def test_writer_conflict_blocks_file_lookup_only(engine_files, monkeypatch):
@@ -203,8 +212,8 @@ def test_writer_conflict_blocks_file_lookup_only(engine_files, monkeypatch):
         with pytest.raises(EndpointsError, match="busy"):
             persona_target(endpoints, lookup)
         assert not lookup.seen
-        assert persona_target(Endpoints.from_toml(CONFIG), lookup).key == KEY
-    assert persona_target(endpoints, lookup).key == KEY
+        assert_bound(Endpoints.from_toml(CONFIG), lookup)
+    assert_bound(endpoints, lookup)
 
 
 def test_file_alias_observes_original_engine_lock(engine_files):
@@ -219,7 +228,7 @@ def test_file_alias_observes_original_engine_lock(engine_files):
     with _editor(sidecar), pytest.raises(EndpointsError, match="busy"):
         persona_target(endpoints, lookup)
     assert not lookup.seen
-    assert persona_target(endpoints, lookup).key == KEY
+    assert_bound(endpoints, lookup)
     assert not alias.with_suffix(".toml.lock").exists()
 
 
@@ -236,8 +245,8 @@ def test_shared_guard_covers_both_lookups_and_releases_on_error(engine_files):
 
     # Both readers can proceed simultaneously.
     with read_guard(path):
-        assert persona_target(endpoints, key_lookup()).key == KEY
-    assert persona_target(endpoints, lookup).key == KEY
+        assert_bound(endpoints, key_lookup())
+    assert_bound(endpoints, lookup)
     assert seen == ["sermo", "dramatis"]
     with pytest.raises(EndpointsError, match="keychain"):
         persona_target(endpoints, Mock(side_effect=OSError(KEY)))
@@ -255,7 +264,7 @@ def test_standalone_read_only_source_uses_original_directory_without_creating_fi
     path.chmod(0o444)
     try:
         tmp_path.chmod(0o555)
-        assert persona_target(endpoints, key_lookup()).key == KEY
+        assert_bound(endpoints, key_lookup())
         assert list(tmp_path.iterdir()) == [path]
     finally:
         tmp_path.chmod(0o700)
@@ -273,7 +282,7 @@ def test_first_engine_starting_during_standalone_lookup_discards_key(tmp_path):
 
     with pytest.raises(EndpointsError, match="changed"):
         persona_target(endpoints, lookup)
-    assert persona_target(endpoints, key_lookup()).key == KEY
+    assert_bound(endpoints, key_lookup())
 
 
 def test_noncooperating_edit_during_key_lookup_discards_key(engine_files):

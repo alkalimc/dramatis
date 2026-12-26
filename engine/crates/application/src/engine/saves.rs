@@ -72,7 +72,6 @@ fn stamp_and_select(
     corpus: Option<&crate::corpus::Corpus>,
     select: impl FnOnce() -> std::io::Result<()>,
 ) -> ApiResult<()> {
-    world::meta::probe(w).map_err(world_err)?;
     let current = running_stamp(corpus);
     let allowed = world::atomic(w, |conn| {
         let saved = saves::stamp_view(world::meta::read(conn)?);
@@ -129,8 +128,12 @@ impl Engine {
 
     /// The password entered for the open save in this process, so a front end that
     /// reopens the engine on the same home can carry it over (in memory only).
-    pub fn open_password(&self) -> Option<String> {
-        self.password_of(&self.open_save())
+    pub fn open_password(&self) -> Option<super::ReopenPassword> {
+        let save = self.open_save();
+        self.password_of(&save).map(|value| super::ReopenPassword {
+            path: self.home.save_path(&save),
+            value,
+        })
     }
 
     fn remember(&self, name: &str, password: Option<&str>) {

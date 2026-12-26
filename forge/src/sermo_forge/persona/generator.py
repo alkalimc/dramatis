@@ -14,14 +14,12 @@ current one.
 from __future__ import annotations
 
 import hashlib
-import importlib
 import json
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from types import ModuleType
 from typing import Any
 
-from ..pack import _SEARCH, Pack
+from ..pack import Pack, pack_component
 from .params import Persona
 
 #: Bump when the framework changes how prompts are assembled, which material is selected,
@@ -266,20 +264,9 @@ DEFAULT = Generator(
 )
 
 
-def _module(pack_name: str) -> ModuleType | None:
-    for pattern in _SEARCH:
-        name = pattern.format(name=pack_name) + ".persona"
-        try:
-            return importlib.import_module(name)
-        except ModuleNotFoundError as exc:
-            if exc.name is not None and not name.startswith(exc.name):
-                raise  # a real import error inside the pack's module; do not mask it
-    return None
-
-
 def load(pack: Pack) -> Generator:
     """The pack's `persona.GENERATOR`, else the neutral default."""
-    mod = _module(pack.name)
+    mod = pack_component(pack, "persona")
     if mod is None:
         return DEFAULT
     gen = getattr(mod, "GENERATOR", None)

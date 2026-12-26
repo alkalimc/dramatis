@@ -1,33 +1,77 @@
-//! The desktop adapter for the transport-independent command and event contracts.
+//! Sermo launches a terminal session or the desktop app on the main thread.
+//! The window, the tray and the engine behind the `api` seam run in one
+//! process that opens no port. Closing the window keeps the tray running. On macOS
+//! the Dock remains available if the system has hidden the menu bar item.
+//!
+//! Startup opens the corpus from `$SERMO_FOLIO`, else the one chosen in the
+//! window, else the newest `.folio` in `$SERMO_HOME` (default `~/.sermo`), else the window asks for a file and the home
+//! remembers the choice. Debug builds load the UI from the Vite dev server (`devUrl`); builds
+//! with the `custom-protocol` feature (what `tauri build` enables) embed `frontend/ui/dist`, which
+//! must be built first. See the README's "Desktop app" section. A debug build also sends a
+//! sample notification at startup when `$SERMO_NOTIFY_TEST` is set (see `banner::preview`).
 
-use std::sync::{Arc, RwLock};
+mod banner;
+#[cfg(any(target_os = "macos", windows, test))]
+mod grid;
+mod launch;
+mod native;
+mod picker;
+mod presence;
+mod shell;
 
-use api::Api;
+#[cfg(target_os = "macos")]
+use tauri::RunEvent;
+use tauri::{Manager, WindowEvent};
 
-pub use events::emit;
-
-/// The implementation the app manages as Tauri state; every command forwards to it. It
-/// can be replaced while the app runs (a different corpus was opened); commands already
-/// in flight finish against the one they started with.
-#[derive(Clone)]
-pub struct Handle(Arc<RwLock<Arc<dyn Api>>>);
-
-impl Handle {
-    pub fn new(api: impl Api) -> Self {
-        Self(Arc::new(RwLock::new(Arc::new(api))))
+pub fn run() -> anyhow::Result<()> {
+    #[cfg(target_os = "macos")]
+    if picker::run_panel()? {
+        return Ok(());
     }
-
-    pub fn replace(&self, api: Arc<dyn Api>) {
-        *self.0.write().unwrap_or_else(|e| e.into_inner()) = api;
+    if let Some(terminal) = launch::terminal() {
+        return terminal.run(env!("CARGO_PKG_NAME"));
     }
+    desktop();
+    Ok(())
+}
 
-    pub fn current(&self) -> Arc<dyn Api> {
-        self.0.read().unwrap_or_else(|e| e.into_inner()).clone()
-    }
+fn desktop() {
+    let bindings = builder();
+    let builder = tauri::Builder::default();
+    // The menu bar is macOS's; elsewhere it would sit inside the window.
+    #[cfg(target_os = "macos")]
+    let builder = builder.menu(shell::app_menu);
+    builder
+        .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_dialog::init())
+        .invoke_handler(bindings.invoke_handler())
+        .on_window_event(|window, event| match event {
+            WindowEvent::CloseRequested { api, .. } => {
+                api.prevent_close();
+                shell::hide(window.app_handle());
+            }
+            WindowEvent::Focused(true) => shell::seen(window.app_handle()),
+            _ => {}
+        })
+        .setup(move |app| {
+            bindings.mount_events(app)?;
+            shell::start(app)
+        })
+        .build(tauri::generate_context!())
+        .expect("the app failed to start")
+        .run(|app, event| {
+            // Clicking the Dock icon brings the hidden window back.
+            #[cfg(target_os = "macos")]
+            if let RunEvent::Reopen { .. } = event {
+                shell::show(app);
+            }
+            #[cfg(not(target_os = "macos"))]
+            let _ = (app, event);
+        });
 }
 
 /// Command and event registration for the app, and the source of the TypeScript export.
-pub fn builder() -> tauri_specta::Builder<tauri::Wry> {
+fn builder() -> tauri_specta::Builder<tauri::Wry> {
     tauri_specta::Builder::<tauri::Wry>::new()
         .commands(commands::collect())
         // The UI and mock both consume tagged success and failure values.
@@ -41,13 +85,13 @@ pub fn builder() -> tauri_specta::Builder<tauri::Wry> {
 pub fn export_bindings(path: &std::path::Path) -> Result<(), specta_typescript::Error> {
     builder().export(
         specta_typescript::Typescript::default()
-            .header("// Generated from engine/crates/api by `cargo test -p sermo`. Do not edit.\n"),
+            .header("// Generated from the engine and desktop commands by `cargo test -p sermo`. Do not edit.\n"),
         path,
     )
 }
 
 mod commands {
-    use super::Handle;
+    use api::Api;
     use api::{ApiResult, endpoints::*, types::*, views::*};
 
     macro_rules! handlers {
@@ -55,13 +99,17 @@ mod commands {
             $(
                 $(#[$doc])*
                 #[tauri::command]
-                async fn $name(api: tauri::State<'_, Handle>, $($arg: $ty),*) -> ApiResult<$ret> {
-                    api.current().$name($($arg),*).await
+                async fn $name(app: tauri::AppHandle, $($arg: $ty),*) -> ApiResult<$ret> {
+                    crate::shell::current(&app)?.engine.$name($($arg),*).await
                 }
             )*
 
             pub(super) fn collect() -> tauri_specta::Commands<tauri::Wry> {
-                tauri_specta::collect_commands![$($name),*]
+                tauri_specta::collect_commands![
+                    $($name,)*
+                    crate::shell::set_native_locale,
+                    crate::picker::pick_image,
+                ]
             }
         };
     }

@@ -16,11 +16,11 @@ api.workspace = true
 application.workspace = true
 agent-bridge.workspace = true
 model-service.workspace = true
-model.workspace = true
-llm.workspace = true
 plugin.workspace = true
 
 [dev-dependencies]
+model.workspace = true
+llm.workspace = true
 folio = { workspace = true, features = ["fixture"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt"] }

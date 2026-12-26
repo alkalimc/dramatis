@@ -9,10 +9,12 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, anyhow, bail};
+use crate::snapshot::{self, Snapshot};
+use anyhow::{Context, anyhow};
 use projection::compatibility;
 use rusqlite::Connection;
 use world::World;
+use world::staging::StagedDatabase;
 
 use crate::bridge::{self, Converted};
 use crate::ladder::{self, Family, Source};
@@ -68,6 +70,7 @@ pub struct Report {
     pub sessions_dropped: i64,
     pub pack_given: bool,
     pub dry_run: bool,
+    pub pictures: Option<u64>,
     pub bytes_before: u64,
     pub bytes_after: u64,
 }
@@ -110,6 +113,9 @@ impl fmt::Display for Report {
                 "convert {:>7} conclusion memories -> plain memories",
                 self.converted.conclusions
             )?;
+        }
+        if let Some(count) = self.pictures {
+            writeln!(f, "import  {count:>7} legacy pictures")?;
         }
         let m = &self.memory;
         if m.plans > 0 {
@@ -197,68 +203,8 @@ const CHANGES: &[&str] = &[
     "session",
 ];
 
-fn side(path: &Path, suffix: &str) -> PathBuf {
-    PathBuf::from(format!("{}{suffix}", path.display()))
-}
-
-fn remove_files(path: &Path) {
-    for suffix in ["", "-wal", "-shm", "-journal"] {
-        let _ = std::fs::remove_file(side(path, suffix));
-    }
-}
-
-/// Where the converted file is built before it takes its name.
-fn part_of(dest: &Path) -> PathBuf {
-    side(dest, &format!(".part-{}", std::process::id()))
-}
-
-/// The file an in-place conversion writes first, beside the original.
-pub fn in_place_part(save: &Path) -> PathBuf {
-    let stem = save.file_stem().and_then(|s| s.to_str()).unwrap_or("save");
-    save.with_file_name(format!("{stem}.converted.sqlite"))
-}
-
 pub fn backup_of(save: &Path) -> PathBuf {
-    side(save, ".bak")
-}
-
-/// Put the converted file in the original's place; the original (with the side files of
-/// its journal) is kept as `<file>.bak`. Returns the path of the converted save.
-pub fn swap_in(save: &Path, converted: &Path) -> anyhow::Result<PathBuf> {
-    let bak = backup_of(save);
-    if bak.exists() {
-        bail!(
-            "{} already exists; the converted save stays at {}",
-            bak.display(),
-            converted.display()
-        );
-    }
-    std::fs::rename(save, &bak)?;
-    // A journal left beside the original belongs to the original.
-    for suffix in ["-wal", "-shm"] {
-        if side(save, suffix).exists() {
-            std::fs::rename(side(save, suffix), side(&bak, suffix))?;
-        }
-    }
-    if let Err(e) = std::fs::rename(converted, save) {
-        let _ = std::fs::rename(&bak, save);
-        for suffix in ["-wal", "-shm"] {
-            let _ = std::fs::rename(side(&bak, suffix), side(save, suffix));
-        }
-        return Err(e).context("putting the converted save in place");
-    }
-    Ok(save.to_path_buf())
-}
-
-/// Copy the database file and the side files that are part of its state.
-fn copy_raw(src: &Path, to: &Path) -> anyhow::Result<()> {
-    std::fs::copy(src, to).with_context(|| format!("copying {}", src.display()))?;
-    for suffix in ["-wal", "-shm"] {
-        if side(src, suffix).is_file() {
-            std::fs::copy(side(src, suffix), side(to, suffix))?;
-        }
-    }
-    Ok(())
+    snapshot::side(save, ".bak")
 }
 
 fn counts(conn: &Connection) -> rusqlite::Result<BTreeMap<String, i64>> {
@@ -313,11 +259,15 @@ fn run(
     key: Option<&str>,
     pack: Option<&Pack>,
     dry_run: bool,
+    pictures: Option<&Path>,
 ) -> Result<Report, Failure> {
-    copy_raw(src, part)?;
     let mut conn = world::cipher::connect_existing(part, key).map_err(world_failure)?;
     // One file at rest, as the app keeps it; a leftover write-ahead log is folded in.
-    let _ = conn.pragma_update_and_check(None, "journal_mode", "DELETE", |_| Ok(()));
+    let mode: String =
+        conn.pragma_update_and_check(None, "journal_mode", "DELETE", |row| row.get(0))?;
+    if !mode.eq_ignore_ascii_case("delete") {
+        return Err(anyhow!("could not fold the journal into the converted save").into());
+    }
     let source = inspect(&conn)?;
     let before = counts(&conn)?;
     let steps = ladder::pending(&source);
@@ -336,6 +286,7 @@ fn run(
         sessions_dropped: 0,
         pack_given: pack.is_some(),
         dry_run,
+        pictures: None,
         bytes_before: std::fs::metadata(src)?.len(),
         bytes_after: 0,
     };
@@ -408,6 +359,9 @@ fn run(
             report.kept.insert(table.clone(), (was, now));
         }
     }
+    report.pictures = pictures
+        .map(|dir| crate::pictures::import(&conn, dir))
+        .transpose()?;
     let broken: i64 = conn.query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |r| {
         r.get(0)
     })?;
@@ -431,28 +385,37 @@ fn run(
     Ok(report)
 }
 
-/// Convert the save at `src` into a new file `dest`, under the same password. `src` is only
-/// read (from a copy); nothing is written at `dest` unless the conversion succeeded. With
-/// `dry_run` the whole conversion runs on the copy and is reported, and nothing is kept.
-pub fn convert(
+/// Close every connection to the copy before publishing it. The only
+/// in-place path holds the same reservation as a client rewrite throughout.
+pub fn migrate(
     src: &Path,
     dest: &Path,
     key: Option<&str>,
     pack: Option<&Pack>,
     dry_run: bool,
+    in_place: bool,
+    pictures: Option<&Path>,
 ) -> Result<Report, Failure> {
-    if !dry_run && dest.exists() {
-        return Err(anyhow!("{} already exists", dest.display()).into());
-    }
-    let part = part_of(dest);
-    remove_files(&part);
-    let done = run(src, &part, key, pack, dry_run);
-    let done = done.and_then(|report| {
-        if !dry_run {
-            std::fs::rename(&part, dest)?;
+    let lock = if in_place {
+        if dry_run || dest != src {
+            return Err(anyhow!("in-place conversion requires the original path").into());
         }
-        Ok(report)
-    });
-    remove_files(&part);
-    done
+        Some(save_store::migration::InPlace::reserve(src)?)
+    } else {
+        if !dry_run {
+            snapshot::vacant(dest)?;
+        }
+        None
+    };
+    let stage = StagedDatabase::new(dest)?;
+    let original = Snapshot::copy(src, stage.path())?;
+    let report = run(src, stage.path(), key, pack, dry_run, pictures)?;
+    if let Some(lock) = lock {
+        original.verify(src)?;
+        lock.publish(stage)?;
+    } else if !dry_run {
+        snapshot::vacant(dest)?;
+        stage.publish_new()?;
+    }
+    Ok(report)
 }

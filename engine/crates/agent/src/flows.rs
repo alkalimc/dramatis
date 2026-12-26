@@ -11,6 +11,7 @@
 //! harness's guarantee.
 
 use std::collections::{HashSet, VecDeque};
+use std::sync::{Arc, Mutex, Weak};
 
 use api::events::{AwayChanged, MessageAdded, Notification, WorldChange};
 use world::presence::{Activity, Digest};
@@ -56,17 +57,41 @@ pub enum Forward {
 /// Most of a group's answers, in characters, the host is shown when it reports back.
 const REPORT_CHARS: usize = 3000;
 
-/// A user message stored and waiting for its replies.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A stored user turn. Keep a clone to retry a failed endpoint call.
+/// Only the posting agent can answer it, and only while the row still matches.
+#[derive(Debug, Clone)]
 pub struct Posted {
-    pub channel: ChannelId,
-    pub message: MessageId,
-    pub text: String,
-    pub image: Option<Image>,
-    /// The user wrote this turn: the host may change modes and memories in it.
-    pub authorized: bool,
-    /// The earlier message this one answers.
-    pub reply_to: Option<MessageId>,
+    owner: Weak<Mutex<world::World>>,
+    pub(crate) original: message::Message,
+    pub(crate) text: String,
+    image: Option<Image>,
+    authorized: bool,
+}
+
+impl Posted {
+    pub(crate) fn new(
+        agent: &Agent,
+        original: message::Message,
+        text: String,
+        image: Option<Image>,
+        authorized: bool,
+    ) -> Self {
+        Self {
+            owner: Arc::downgrade(&agent.world),
+            original,
+            text,
+            image,
+            authorized,
+        }
+    }
+
+    pub fn message(&self) -> MessageId {
+        self.original.id
+    }
+
+    pub fn authorized(&self) -> bool {
+        self.authorized
+    }
 }
 
 /// A line a person was asked to post in a group: who, where, and the words.
@@ -224,15 +249,27 @@ impl Agent {
         if text.trim().is_empty() && image.is_none() {
             return Err(Error::Invalid("empty message".into()));
         }
+        // Validate before ending away mode or opening a write transaction.
+        // Keep the bytes paired with the exact image sent to the model.
+        let image = if let Some(image) = image {
+            let kind = self.log_kind(&self.db(), channel)?;
+            let max = self
+                .role_for(kind)
+                .ok()
+                .and_then(|(role, _)| role.model.max_image_bytes);
+            Some(
+                picture::prepare(image, &self.config.agent.picture, max)
+                    .map_err(|_| Error::InvalidImage)?,
+            )
+        } else {
+            None
+        };
         let favorites = channel::get(&self.db(), channel)?.is_favorites();
         // Writing to anyone means he is back; a note to himself is to no one.
         if !favorites {
             self.end_away(true)?;
         }
         let now = self.now();
-        // Before the world is locked: decoding a picture takes a moment.
-        let kind = self.log_kind(&self.db(), channel)?;
-        let image = image.map(|i| self.shrink(i, kind));
         let conn = self.db();
         let ch = channel::get(&conn, channel)?;
         if let Some(p) = ch.person() {
@@ -240,12 +277,10 @@ impl Agent {
         }
         // The picture as shrunk goes into the save with the message: it is what the log
         // keeps too, and no cache or file outside the save can lose it.
-        let id = world::atomic(&conn, |conn| {
+        let stored = world::atomic(&conn, |conn| {
             let mut meta = meta.clone();
-            if let Some(i) = &image
-                && let Some(bytes) = media::base64_decode(&i.data_base64)
-            {
-                meta.picture = Some(world::picture::put(conn, &i.mime, &bytes)?);
+            if let Some((i, bytes)) = &image {
+                meta.picture = Some(world::picture::put(conn, &i.mime, bytes)?);
             }
             let attachment = (!meta.is_empty())
                 .then(|| serde_json::to_value(&meta))
@@ -263,36 +298,30 @@ impl Agent {
             if let Some(r) = reply_to {
                 message::set_reply_to(conn, id, r)?;
             }
-            Ok(id)
+            session::touch_channel(conn, channel, now.ms)?;
+            message::get(conn, id)
         })?;
-        session::touch_channel(&conn, channel, now.ms)?;
-        let stored = message::get(&conn, id)?;
         let host = ch.is_host_channel();
         let shown = view::message(&conn, &stored, now.offset_min);
         drop(conn);
         self.emit(Event::MessageAdded(MessageAdded { message: shown }));
-        Ok(Posted {
-            channel,
-            message: id,
-            text: text.to_owned(),
-            image,
-            authorized: host,
-            reply_to,
-        })
-    }
-
-    /// The picture as the model's endpoint should get it (and as the log keeps it).
-    fn shrink(&self, image: Image, kind: LogKind) -> Image {
-        let max = self
-            .role_for(kind)
-            .ok()
-            .and_then(|(role, _)| role.model.max_image_bytes);
-        picture::prepare(image, &self.config.agent.picture, max)
+        Ok(Posted::new(
+            self,
+            stored,
+            text.to_owned(),
+            image.map(|(image, _)| image),
+            host,
+        ))
     }
 
     /// Run the replies to a posted message. Errors after the message was stored (the
     /// endpoint failed, the quota ran out) leave it stored.
     pub async fn respond(&self, posted: Posted) -> Result<()> {
+        if !Weak::ptr_eq(&posted.owner, &Arc::downgrade(&self.world)) {
+            return Err(Error::Invalid(
+                "the turn belongs to a different agent".into(),
+            ));
+        }
         let result = self.respond_inner(posted).await;
         // What the host asked to post goes out now that its channel is free.
         let posts = self.flush_posts().await;
@@ -306,17 +335,19 @@ impl Agent {
 
     async fn respond_inner(&self, posted: Posted) -> Result<()> {
         // Nobody answers a note in the favorites.
-        if channel::get(&self.db(), posted.channel)?.is_favorites() {
+        if channel::get(&self.db(), posted.original.channel)?.is_favorites() {
             return Ok(());
         }
         let mut said = None;
         let first = {
-            let _turn = self.lock_channel(posted.channel).await;
+            let _turn = self.lock_channel(posted.original.channel).await;
             // Taken back between the post and now: nothing to answer.
-            if message::get(&self.db(), posted.message).is_err() {
-                return Ok(());
+            match message::get(&self.db(), posted.message()) {
+                Ok(m) if m == posted.original => {}
+                Ok(_) | Err(world::Error::NotFound { .. }) => return Ok(()),
+                Err(error) => return Err(error.into()),
             }
-            let ch = channel::get(&self.db(), posted.channel)?;
+            let ch = channel::get(&self.db(), posted.original.channel)?;
             if let Decision::Exhausted { release_at } = self.decide(CallKind::UserInitiated)? {
                 self.exhausted_line(release_at)?;
                 return Err(Error::QuotaExhausted { release_at });
@@ -327,7 +358,7 @@ impl Agent {
                 self.group_turn(&posted).await
             } else {
                 let person = ch.person().cloned().ok_or_else(|| {
-                    Error::Invalid(format!("channel {} has no owner", posted.channel))
+                    Error::Invalid(format!("channel {} has no owner", posted.original.channel))
                 })?;
                 self.direct_turn(&posted, &person).await.map(|s| said = s)
             }
@@ -346,13 +377,33 @@ impl Agent {
     /// Take back the user's `message` and everything after it in `ch` ([`world::rewind`]),
     /// returning its text. Refused while a turn holds the channel.
     pub fn rewind(&self, ch: ChannelId, message: MessageId) -> Result<String> {
-        let _turn = self.try_lock_channel(ch).ok_or(Error::Busy)?;
-        // A context line is the harness's, not something the user wrote.
-        let stored = message::get(&self.db(), message)?;
+        self.prepare_rewind(ch, message)?()
+    }
+
+    /// Validate before the bridge cancels a running reply. The returned
+    /// operation checks the original row again under the channel and DB locks.
+    pub fn prepare_rewind(
+        &self,
+        ch: ChannelId,
+        message: MessageId,
+    ) -> Result<impl FnOnce() -> Result<String> + '_> {
+        let stored = world::rewind::target(&self.db(), ch, message)?;
         if projection::meta::MessageMeta::of(stored.attachment.as_ref()).service {
             return Err(Error::Invalid("not the user's own message".into()));
         }
-        let out = world::rewind::rewind(&self.db(), ch, message)?;
+        Ok(move || self.apply_rewind(stored))
+    }
+
+    fn apply_rewind(&self, stored: message::Message) -> Result<String> {
+        let ch = stored.channel;
+        let message = stored.id;
+        let _turn = self.try_lock_channel(ch).ok_or(Error::Busy)?;
+        let out = world::atomic(&self.db(), |conn| {
+            if message::get(conn, message)? != stored {
+                return Err(world::Error::Invalid("the message changed".into()));
+            }
+            world::rewind::rewind(conn, ch, message)
+        })?;
         self.emit(Event::Rewound(api::events::Rewound {
             channel: crate::view::channel_id(ch),
             from: crate::view::message_id(message),
@@ -377,7 +428,7 @@ impl Agent {
         image: Option<Image>,
     ) -> Result<MessageId> {
         let posted = self.post(channel, text, image)?;
-        let id = posted.message;
+        let id = posted.message();
         self.respond(posted).await?;
         Ok(id)
     }
@@ -443,7 +494,12 @@ impl Agent {
         lines: &[String],
         plugin_lines: &[String],
     ) -> Result<String> {
-        let before = message::history(&self.db(), posted.channel, Some(posted.message), 50)?;
+        let before = message::history(
+            &self.db(),
+            posted.original.channel,
+            Some(posted.message()),
+            50,
+        )?;
         let since = before
             .iter()
             .rev()
@@ -456,7 +512,7 @@ impl Agent {
         );
         let context = self.dated_context(seg, since, future)?;
         // The id a later reply may quote this message by.
-        let tag = assemble::message_tag(posted.message);
+        let tag = assemble::message_tag(posted.message());
         let words = match self.reply_line(seg, posted)? {
             Some(quote) => format!("{quote}\n{}", posted.text),
             None => posted.text.clone(),
@@ -470,7 +526,7 @@ impl Agent {
 
     /// The sentence that says which earlier message a user turn answers.
     fn reply_line(&self, seg: world::SegmentId, posted: &Posted) -> Result<Option<String>> {
-        let Some(target) = posted.reply_to else {
+        let Some(target) = posted.original.reply_to else {
             return Ok(None);
         };
         let Ok(mut quoted) = message::get(&self.db(), target) else {
@@ -499,13 +555,13 @@ impl Agent {
     }
 
     async fn host_turn(&self, posted: &Posted) -> Result<()> {
-        let mut turn = Turn::new(posted.channel, Actor::Host, Shape::Host);
+        let mut turn = Turn::new(posted.original.channel, Actor::Host, Shape::Host);
         turn.authorized = posted.authorized;
         if posted.authorized {
             turn.note_source = Some(posted.text.clone());
         }
         let seg = self
-            .ensure_segment(posted.channel, Some(posted.message))
+            .ensure_segment(posted.original.channel, Some(posted.message()))
             .await?;
         self.user_entry(&turn, seg, posted, &[]).await?;
         self.run(&mut turn, self.config.agent.turn_loop.max_steps)
@@ -519,7 +575,7 @@ impl Agent {
             self.available(&conn, person)?;
             session::open(
                 &conn,
-                posted.channel,
+                posted.original.channel,
                 person,
                 session::Budget::User,
                 session::Cause::Addressed,
@@ -527,10 +583,10 @@ impl Agent {
             )?;
         }
         let seg = self
-            .ensure_segment(posted.channel, Some(posted.message))
+            .ensure_segment(posted.original.channel, Some(posted.message()))
             .await?;
         let speaker = Actor::Person(person.clone());
-        let mut turn = Turn::new(posted.channel, speaker.clone(), Shape::Direct);
+        let mut turn = Turn::new(posted.original.channel, speaker.clone(), Shape::Direct);
         let mut lines = Vec::new();
         // A colleague spoke here since the owner last did: say who answers now, or the
         // log's last voice carries on.
@@ -551,7 +607,7 @@ impl Agent {
         )?);
         self.user_entry(&turn, seg, posted, &lines).await?;
         self.drive(&mut turn, Some(&posted.text)).await?;
-        self.replied(posted.channel, person)?;
+        self.replied(posted.original.channel, person)?;
         Ok(turn
             .say
             .take()
@@ -560,7 +616,12 @@ impl Agent {
 
     /// The person who wrote the last person message before `posted` in its channel.
     fn last_voice(&self, posted: &Posted) -> Result<Option<PersonId>> {
-        let before = message::history(&self.db(), posted.channel, Some(posted.message), 8)?;
+        let before = message::history(
+            &self.db(),
+            posted.original.channel,
+            Some(posted.message()),
+            8,
+        )?;
         Ok(before.into_iter().rev().find_map(|m| match m.author {
             Actor::Person(p) => Some(p),
             _ => None,
@@ -574,7 +635,7 @@ impl Agent {
         posted: &Posted,
         name: &str,
     ) -> Result<Vec<String>> {
-        if let Some(material) = self.conversation_material(seg, turn, posted.message)? {
+        if let Some(material) = self.conversation_material(seg, turn, posted.message())? {
             return Ok(material);
         }
         let query = self.posted_query(posted, name)?;
@@ -590,16 +651,16 @@ impl Agent {
     /// A quoted message is a more precise anchor than the most recent topic.
     fn posted_query(&self, posted: &Posted, name: &str) -> Result<String> {
         let text = crate::focus::addressed(&posted.text, name);
-        if let Some(id) = posted.reply_to
+        if let Some(id) = posted.original.reply_to
             && crate::focus::intent(&self.corpus.wording, text) == crate::focus::Intent::Followup
             && let Ok(quoted) = message::get(&self.db(), id)
-            && quoted.channel == posted.channel
-            && quoted.id.0 < posted.message.0
+            && quoted.channel == posted.original.channel
+            && quoted.id.0 < posted.message().0
             && !quoted.text.trim().is_empty()
         {
             return Ok(quoted.text.chars().take(EARLIER_QUERY_CHARS).collect());
         }
-        self.retrieval_query(posted.channel, text, Some(posted.message))
+        self.retrieval_query(posted.original.channel, text, Some(posted.message()))
     }
 
     /// Only a follow-up with no subject borrows a topic. Keep walking through
@@ -1020,7 +1081,7 @@ impl Agent {
     async fn group_turn(&self, posted: &Posted) -> Result<()> {
         let (members, has_host) = {
             let conn = self.db();
-            let ch = channel::get(&conn, posted.channel)?;
+            let ch = channel::get(&conn, posted.original.channel)?;
             let people = bond::filter_disabled(&conn, ch.persons())?;
             (self.corpus.personas.filter(people), ch.has(&Actor::Host))
         };
@@ -1042,12 +1103,12 @@ impl Agent {
                         return Ok(());
                     }
                 }
-                self.host_group_turn(posted.channel, before.is_empty().then_some(posted))
+                self.host_group_turn(posted.original.channel, before.is_empty().then_some(posted))
                     .await?;
                 if !after.is_empty() {
                     let mut spoken = before.to_vec();
                     self.round(
-                        posted.channel,
+                        posted.original.channel,
                         &mut spoken,
                         after.iter().cloned().collect(),
                         &[],
@@ -1057,13 +1118,15 @@ impl Agent {
                 return Ok(());
             }
             if named.is_empty() && !self.is_collective(&posted.text) {
-                return self.host_group_turn(posted.channel, Some(posted)).await;
+                return self
+                    .host_group_turn(posted.original.channel, Some(posted))
+                    .await;
             }
         }
         self.group_people_turn(posted, &members, &named, fixed)
             .await?;
         if host.is_some() {
-            self.host_group_turn(posted.channel, None).await?;
+            self.host_group_turn(posted.original.channel, None).await?;
         }
         Ok(())
     }
@@ -1081,7 +1144,7 @@ impl Agent {
     /// own model, tools and manner. `posted` is the user's message it answers (the entry
     /// that carries it); without one it speaks after the people have.
     async fn host_group_turn(&self, ch: ChannelId, posted: Option<&Posted>) -> Result<()> {
-        let seg = self.ensure_segment(ch, posted.map(|p| p.message)).await?;
+        let seg = self.ensure_segment(ch, posted.map(Posted::message)).await?;
         let names = self.segment_names(seg)?;
         let host_name = self.corpus.host_name.clone();
         if !self.log_has_persona(seg, &names, &host_name)? {
@@ -1097,7 +1160,7 @@ impl Agent {
         let mut turn = Turn::new(ch, Actor::Host, Shape::Host);
         turn.private_instructions = Some(self.host_group_instructions(ch, &names));
         if let Some(p) = posted {
-            turn.authorized = original_user(&message::get(&self.db(), p.message)?);
+            turn.authorized = original_user(&p.original);
         }
         match posted {
             Some(p) => self.user_entry(&turn, seg, p, &lines).await?,
@@ -1143,7 +1206,8 @@ impl Agent {
         let addressed = match turns.first() {
             Some(first) => first.clone(),
             None => {
-                let Some(a) = channel::address(&self.db(), posted.channel, named.as_ref(), &hits)?
+                let Some(a) =
+                    channel::address(&self.db(), posted.original.channel, named.as_ref(), &hits)?
                 else {
                     return Ok(());
                 };
@@ -1152,21 +1216,26 @@ impl Agent {
         };
         session::open(
             &self.db(),
-            posted.channel,
+            posted.original.channel,
             &addressed,
             session::Budget::User,
             session::Cause::Addressed,
             now.ms,
         )?;
         let seg = self
-            .ensure_segment(posted.channel, Some(posted.message))
+            .ensure_segment(posted.original.channel, Some(posted.message()))
             .await?;
         let seg = self
-            .admit(posted.channel, seg, &addressed, Some(posted.message))
+            .admit(
+                posted.original.channel,
+                seg,
+                &addressed,
+                Some(posted.message()),
+            )
             .await?;
         let names = self.segment_names(seg)?;
         let speaker = Actor::Person(addressed.clone());
-        let mut turn = Turn::new(posted.channel, speaker, Shape::Group);
+        let mut turn = Turn::new(posted.original.channel, speaker, Shape::Group);
         let name = self.display(addressed.as_str())?;
         let mut lines =
             vec![
@@ -1177,7 +1246,7 @@ impl Agent {
         lines.extend(self.posted_material(seg, &mut turn, posted, &name)?);
         self.user_entry(&turn, seg, posted, &lines).await?;
         self.drive(&mut turn, Some(&posted.text)).await?;
-        self.replied(posted.channel, &addressed)?;
+        self.replied(posted.original.channel, &addressed)?;
 
         // The round: the first speakers the address call chose, then whoever each reply
         // hands the turn to. It ends on an empty queue or the cap, and the user's next
@@ -1185,7 +1254,7 @@ impl Agent {
         let handed = std::mem::take(&mut turn.hand_off);
         let mut spoken = vec![addressed.clone()];
         let queue = turns.iter().skip(1).cloned().collect();
-        self.round(posted.channel, &mut spoken, queue, &handed)
+        self.round(posted.original.channel, &mut spoken, queue, &handed)
             .await?;
         if spoken.len() > 1 || turn.speech_only() {
             return Ok(());
@@ -1210,7 +1279,7 @@ impl Agent {
         let status = self.quota_status()?;
         let pick = channel::interjector(
             &self.db(),
-            posted.channel,
+            posted.original.channel,
             &addressed,
             &scored,
             min,
@@ -1219,7 +1288,7 @@ impl Agent {
         if let Some(p) = pick.filter(|p| self.has_persona(p.as_str())) {
             // The ordinary interjection is the end of the turn: a hand-off line on it is
             // stripped like any other but starts nothing.
-            self.interject(posted.channel, &p, "harness.interject")
+            self.interject(posted.original.channel, &p, "harness.interject")
                 .await?;
         }
         Ok(())
@@ -1321,8 +1390,13 @@ impl Agent {
         } else if collective && (many_named == 0 || !group.classify) {
             Some(Audience::Everyone)
         } else if group.classify {
-            self.audience(posted.channel, posted.message, &posted.text, &candidates)
-                .await?
+            self.audience(
+                posted.original.channel,
+                posted.message(),
+                &posted.text,
+                &candidates,
+            )
+            .await?
         } else {
             None
         };
@@ -1336,7 +1410,7 @@ impl Agent {
             .or_else(|| hits.iter().find(|h| set.contains(h)));
         Ok(channel::round(
             &self.db(),
-            posted.channel,
+            posted.original.channel,
             first,
             &set,
             group.collective_max,

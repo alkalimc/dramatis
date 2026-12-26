@@ -4,7 +4,6 @@ use std::collections::VecDeque;
 use std::io::Write;
 use std::sync::{Arc, Mutex};
 
-use agent::endpoint::StaticKeys;
 use api::Api;
 use application::Engine;
 use application::home::Home;
@@ -288,16 +287,16 @@ async fn rig_at(
     let term = Arc::new(Term::new(Box::new(out.clone()), Style::PLAIN));
     let show = Arc::new(Show::new(term.clone()));
     let script = Arc::new(Scripted::default());
+    let services = runtime::Services::isolated(script.clone());
+    if endpoints {
+        services.keys.set("p", "sk-test").unwrap();
+    }
     let runtime = Runtime::open(
         Home::new(&home.0),
         Some(folio.path().to_owned()),
         show.clone(),
         Options {
-            transport: Some(script.clone()),
-            keys: Some(Arc::new(StaticKeys(vec![(
-                "p".into(),
-                llm::Secret::new("sk-test"),
-            )]))),
+            services: Some(services),
             quiet: true,
             frontend: runtime::Frontend::Terminal,
             password: None,
@@ -874,7 +873,7 @@ async fn the_first_run_questions_are_optional_and_asked_once_per_home() {
     engine.new_save("main".into()).await.unwrap();
     engine.switch_save("main".into()).await.unwrap();
     let names = Names::load(&engine).await.unwrap();
-    assert!(super::setup::needs_first_run(&engine, &h).await);
+    assert!(super::setup::needs_first_run(&engine).await);
 
     // The picture step takes a path to an image file and stores it with the app's command.
     let picture = home.0.join("me.png");
@@ -892,7 +891,7 @@ async fn the_first_run_questions_are_optional_and_asked_once_per_home() {
         h.interface_language(),
         Some(api::views::InterfaceLanguage::English)
     );
-    assert!(!super::setup::needs_first_run(&engine, &h).await);
+    assert!(!super::setup::needs_first_run(&engine).await);
 
     // Skipping everything still records the language, so the questions do not return.
     let other = TempHome::new();
@@ -916,20 +915,20 @@ async fn the_first_run_questions_are_optional_and_asked_once_per_home() {
         oh.interface_language(),
         Some(api::views::InterfaceLanguage::Corpus)
     );
-    assert!(!super::setup::needs_first_run(&e2, &oh).await);
+    assert!(!super::setup::needs_first_run(&e2).await);
 
     // A language chosen elsewhere (the app shares it) does not skip the questions on a new
     // save: only the save's own flag does, and then the language is not asked again.
     e2.new_save("second".into()).await.unwrap();
     e2.switch_save("second".into()).await.unwrap();
-    assert!(super::setup::needs_first_run(&e2, &oh).await);
+    assert!(super::setup::needs_first_run(&e2).await);
     let mut again = Script::new(&["Ash", "", ""], &[]);
     super::setup::first_run(&e2, &n2, &mut again).await;
     assert_eq!(
         e2.settings().await.unwrap().user_name.as_deref(),
         Some("Ash")
     );
-    assert!(!super::setup::needs_first_run(&e2, &oh).await);
+    assert!(!super::setup::needs_first_run(&e2).await);
 }
 
 /// Two memories in the world, written the way a wrap-up would.
@@ -1757,7 +1756,7 @@ async fn the_endpoints_wizard_writes_a_valid_file_and_the_key_goes_to_the_fake_k
     // The library's default ports keep keys in memory: the real keychain is not touched.
     let engine = Engine::open(h.clone(), None, application::Ports::default()).unwrap();
     assert_eq!(
-        super::setup::gap(&engine).await,
+        super::setup::gap(&engine).await.unwrap(),
         super::setup::Gap::Endpoint
     );
 
@@ -1796,7 +1795,10 @@ async fn the_endpoints_wizard_writes_a_valid_file_and_the_key_goes_to_the_fake_k
         ("model-a", "model-h")
     );
     assert!(engine.endpoints().await.unwrap().profiles[0].has_key);
-    assert_eq!(super::setup::gap(&engine).await, super::setup::Gap::None);
+    assert_eq!(
+        super::setup::gap(&engine).await.unwrap(),
+        super::setup::Gap::None
+    );
 
     // Declining changes nothing.
     let fresh = TempHome::new();
@@ -2204,6 +2206,18 @@ async fn library_mode_can_be_chosen_and_left_when_a_model_is_set_up() {
 
     // `/talk` from the library goes back to conversations: the person can answer.
     r.run("/library").await;
+    let requests = r.script.1.lock().unwrap().len();
+    assert!(!r.session.set_user("Startup name").await);
+    for command in ["/regen", "/bio New bio", "/name New name"] {
+        let message = r.run(command).await;
+        assert!(
+            message.contains("library mode is on"),
+            "{command}: {message}"
+        );
+    }
+    assert!(r.run("/bio").await.contains("no bio"));
+    assert!(r.run("/history").await.contains("Hello again."));
+    assert_eq!(r.script.1.lock().unwrap().len(), requests);
     let out = r.run("/talk ann").await;
     assert!(out.contains("back to conversations"), "{out}");
     assert!(!r.session.prompt().contains("library"));
@@ -2707,5 +2721,41 @@ async fn roster_and_lazy_agent_use_the_same_personas_even_after_a_save_switch() 
         if person == "ann" {
             assert!(request.contains("Speak concisely") && !request.contains("You are a person."));
         }
+    }
+}
+
+#[tokio::test]
+async fn readiness_distinguishes_local_missing_key_and_changed_settings() {
+    use super::setup::{Gap, gap};
+    for (host, local) in [
+        ("localhost", true),
+        ("api.localhost.", true),
+        ("127.0.0.2", true),
+        ("[::1]", true),
+        ("[::ffff:127.0.0.1]", true),
+        ("localhost.example.invalid", false),
+        ("example.invalid", false),
+    ] {
+        let home = TempHome::new();
+        let h = Home::new(&home.0);
+        let config = format!(
+            "[[profile]]\nname='p'\nbase_url='http://{host}/v1'\nwire_api='chat'\n[roles]\nchat={{profile='p',model='m'}}\n"
+        );
+        std::fs::write(h.endpoints(), &config).unwrap();
+        let engine = Engine::open(h.clone(), None, application::Ports::default()).unwrap();
+        assert_eq!(
+            gap(&engine).await.unwrap(),
+            if local {
+                Gap::None
+            } else {
+                Gap::Key("p".into())
+            },
+            "{host}"
+        );
+        std::fs::write(h.endpoints(), config.replace("model='m'", "model='other'")).unwrap();
+        assert!(
+            matches!(gap(&engine).await, Err(api::ApiError::Busy)),
+            "{host}"
+        );
     }
 }

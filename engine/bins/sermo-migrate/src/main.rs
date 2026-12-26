@@ -17,7 +17,9 @@ mod convert;
 mod extensions;
 mod ladder;
 mod memory;
+mod pictures;
 mod rules;
+mod snapshot;
 #[cfg(test)]
 mod tests;
 
@@ -45,6 +47,10 @@ struct Args {
     /// version in the save.
     #[arg(long)]
     folio: Option<PathBuf>,
+    /// Import old message images from this trusted directory by file name only.
+    /// Omit to keep unresolved references without reading external files.
+    #[arg(long)]
+    pictures_from: Option<PathBuf>,
 }
 
 /// How many times the password is asked for.
@@ -73,7 +79,7 @@ fn main() -> Result<()> {
         .context("reading the corpus pack")?;
     let out = match (&args.out, args.in_place) {
         (Some(out), _) => out.clone(),
-        (None, true) => convert::in_place_part(&args.save),
+        (None, true) => args.save.clone(),
         (None, false) => default_out(&args.save),
     };
 
@@ -87,12 +93,14 @@ fn main() -> Result<()> {
                 bail!("the save is encrypted and no password was given");
             }
         }
-        match convert::convert(
+        match convert::migrate(
             &args.save,
             &out,
             key.as_deref(),
             pack.as_ref(),
             args.dry_run,
+            args.in_place,
+            args.pictures_from.as_deref(),
         ) {
             Ok(report) => break report,
             Err(convert::Failure::Locked) => {
@@ -112,13 +120,8 @@ fn main() -> Result<()> {
         println!("nothing was written");
         return Ok(());
     }
-    let final_path = if args.in_place {
-        convert::swap_in(&args.save, &out)?
-    } else {
-        out
-    };
     println!("{report}");
-    println!("written: {}", final_path.display());
+    println!("written: {}", out.display());
     if args.in_place {
         println!(
             "the original is kept as {}",

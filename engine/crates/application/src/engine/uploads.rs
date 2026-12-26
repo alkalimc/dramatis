@@ -74,11 +74,7 @@ impl Engine {
         let invalid = || ApiError::Invalid {
             field: "image".into(),
         };
-        let bytes = media::base64_decode(&image.data_base64).ok_or_else(invalid)?;
-        if bytes.is_empty() || bytes.len() > media::UPLOAD_MAX {
-            return Err(invalid());
-        }
-        let ext = media::image_ext(&bytes).ok_or_else(invalid)?;
+        let (ext, bytes) = media::picture::upload(image).map_err(|_| invalid())?;
         let stem: String = Sha256::digest(&bytes)[..12]
             .iter()
             .map(|b| format!("{b:02x}"))
@@ -97,10 +93,20 @@ impl Engine {
 
     /// The file for a stored upload name, if it is still there.
     pub(crate) fn upload_file(&self, name: Option<&str>) -> Option<MediaFile> {
-        let path = self.home.uploads().join(name?);
-        path.is_file().then(|| MediaFile {
-            path: path.to_string_lossy().into_owned(),
-        })
+        let name = name?;
+        let (stem, ext) = name.split_once('.')?;
+        if stem.len() != 24
+            || !stem.bytes().all(|b| b.is_ascii_hexdigit())
+            || !matches!(ext, "png" | "jpg" | "gif" | "webp")
+        {
+            return None;
+        }
+        let path = self.home.uploads().join(name);
+        path.symlink_metadata()
+            .is_ok_and(|m| m.is_file() && m.len() <= media::UPLOAD_MAX as u64)
+            .then(|| MediaFile {
+                path: path.to_string_lossy().into_owned(),
+            })
     }
 
     /// What a notification can draw for a message in `channel`, from pictures already on
@@ -181,12 +187,7 @@ impl ActiveSave<'_> {
         };
         let stored = match &image {
             Some(image) => {
-                let bytes = media::base64_decode(&image.data_base64).ok_or_else(invalid)?;
-                if bytes.is_empty() || bytes.len() > media::UPLOAD_MAX {
-                    return Err(invalid());
-                }
-                // The type is what the bytes say, not what the caller claims.
-                let ext = media::image_ext(&bytes).ok_or_else(invalid)?;
+                let (ext, bytes) = media::picture::upload(image).map_err(|_| invalid())?;
                 Some((media::image_mime(ext), bytes))
             }
             None => None,

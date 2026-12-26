@@ -35,11 +35,15 @@ impl Engine {
                 if !call.principal.allows(&format!("extension:{ns}")) {
                     return Err("permission");
                 }
+                let selected = args
+                    .get("person")
+                    .map(|_| field(args, "person", 128))
+                    .transpose()?;
                 let data = c
                     .with_folio(|f| f.extensions())
                     .map_err(|_| "unavailable")?;
                 let e = data.get(ns).ok_or("missing")?;
-                let person = args["person"].as_str().and_then(|id| e.persons.get(id));
+                let person = selected.and_then(|id| e.persons.get(id));
                 Ok(json!({"version":e.version.get(),"defaults":e.defaults,"person":person}))
             }
             "corpus.search" => {

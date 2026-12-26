@@ -1,5 +1,3 @@
-use crate::types::Protocol;
-
 pub(crate) const MAX_ERROR_BYTES: usize = 64 * 1024;
 
 pub(crate) fn preview(text: &str) -> String {
@@ -35,9 +33,6 @@ pub enum Error {
     /// tool in its text and keeps `Auto`.
     #[error("a forced tool choice is not allowed on this endpoint")]
     ForcedToolNotAllowed,
-    /// A provider-native block sent to a protocol that did not produce it.
-    #[error("a native block of type `{kind}` does not belong to {protocol:?}")]
-    ForeignNative { kind: String, protocol: Protocol },
     #[error("invalid request: {0}")]
     Invalid(String),
     #[error("keychain: {0}")]

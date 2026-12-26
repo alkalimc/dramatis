@@ -11,7 +11,7 @@ use api::error::ApiResult;
 use api::port;
 use application::Engine;
 use application::home::Home;
-use runtime::{AgentBridge, Options, Runtime};
+use runtime::{Options, Runtime};
 #[cfg(target_os = "macos")]
 use tauri::menu::{AboutMetadataBuilder, MenuItemKind, PredefinedMenuItem};
 use tauri::menu::{CheckMenuItem, Menu, MenuItem};
@@ -68,7 +68,7 @@ pub fn app_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
 /// Everything the engine and the agent push goes to the window. A message from the host
 /// or a person (an opening, a reply, a due item, a group line) also becomes one system
 /// notification while the window is hidden or not in front.
-pub struct AppSink {
+struct AppSink {
     app: AppHandle,
     engine: Mutex<Weak<Engine>>,
 }
@@ -76,7 +76,7 @@ pub struct AppSink {
 /// State that outlives a reopened corpus: the ids already notified, and how many arrivals
 /// nobody has looked at yet (the tray's number).
 #[derive(Default)]
-pub struct Arrivals {
+struct Arrivals {
     recent: Mutex<presence::Recent>,
     unseen: AtomicU32,
 }
@@ -91,7 +91,7 @@ impl AppSink {
         if let port::Event::AwayChanged(changed) = &event {
             show_away(&self.app, changed.away);
         }
-        sermo::emit(&self.app, event);
+        crate::events::emit(&self.app, event);
     }
 
     fn notify(&self, m: &api::views::Message) {
@@ -281,16 +281,10 @@ fn show_away(app: &AppHandle, away: bool) {
 
 /// The tray item was clicked: flip the engine's state (its event moves the check mark).
 fn toggle_away(app: &AppHandle) {
-    let engine = app
-        .state::<Current>()
-        .0
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .as_ref()
-        .map(|(engine, _)| engine.clone());
-    let Some(engine) = engine else {
+    let Some(runtime) = app.state::<Current>().get() else {
         return show_away(app, false);
     };
+    let engine = runtime.engine.clone();
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         let on = engine.away().await.unwrap_or(false);
@@ -373,25 +367,85 @@ impl port::Sink for AppSink {
 
 // ---- opening ----
 
-/// The engine and agent bridge currently serving the window.
-#[derive(Default)]
-pub struct Current(Mutex<Option<(Arc<Engine>, Arc<AgentBridge>)>>);
+/// Window commands, the tray and the background task must agree on the
+/// runtime, including when it has no corpus and therefore no bridge.
+struct Current {
+    home: Home,
+    active: Mutex<Option<Arc<Runtime>>>,
+    opening: Mutex<()>,
+}
 
-/// Open the home and the corpus (if any) and make it what the window talks to.
-pub fn open(app: &AppHandle, home: Home, folio: Option<PathBuf>) -> ApiResult<()> {
+impl Current {
+    fn new(home: Home) -> Self {
+        Self {
+            home,
+            active: Mutex::default(),
+            opening: Mutex::default(),
+        }
+    }
+
+    fn get(&self) -> Option<Arc<Runtime>> {
+        self.active
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    // An unsuccessful start can be retried by the next app_status call. A
+    // failed reopen keeps the old runtime alive, including all of its tasks.
+    fn load(
+        &self,
+        reopen: bool,
+        build: impl FnOnce(Option<&Runtime>, Option<PathBuf>) -> ApiResult<Runtime>,
+    ) -> ApiResult<Arc<Runtime>> {
+        if !reopen && let Some(active) = self.get() {
+            return Ok(active);
+        }
+        let _opening = self.opening.lock().unwrap_or_else(|e| e.into_inner());
+        let previous = self.get();
+        if !reopen && let Some(active) = previous {
+            return Ok(active);
+        }
+        // SERMO_FOLIO sets the startup choice. Once running, an explicit
+        // selection in either the window or the tray takes effect at once.
+        let folio = if reopen {
+            Some(self.home.chosen_corpus().ok_or(api::ApiError::NotFound)?)
+        } else {
+            self.home.resolve_folio()
+        };
+        let runtime = Arc::new(build(previous.as_deref(), folio)?);
+        if let Some(bridge) = previous.as_ref().and_then(|r| r.bridge.as_ref()) {
+            bridge.cancel();
+        }
+        *self.active.lock().unwrap_or_else(|e| e.into_inner()) = Some(runtime.clone());
+        Ok(runtime)
+    }
+}
+
+pub(super) fn current(app: &AppHandle) -> ApiResult<Arc<Runtime>> {
+    open(app, false)
+}
+
+fn open(app: &AppHandle, reopen: bool) -> ApiResult<Arc<Runtime>> {
+    let state = app.state::<Current>();
+    state.load(reopen, |previous, folio| {
+        build(app, state.home.clone(), previous, folio)
+    })
+}
+
+fn build(
+    app: &AppHandle,
+    home: Home,
+    previous: Option<&Runtime>,
+    folio: Option<PathBuf>,
+) -> ApiResult<Runtime> {
     let sink = Arc::new(AppSink {
         app: app.clone(),
         engine: Mutex::new(Weak::new()),
     });
     // A reopen on the same home (a new corpus) keeps the save unlocked: the password the
     // user entered travels in memory from the old engine to the new one.
-    let password = app
-        .state::<Current>()
-        .0
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .as_ref()
-        .and_then(|(engine, _)| engine.open_password());
+    let password = previous.and_then(|runtime| runtime.engine.open_password());
     // Choosing a corpus in the window reopens the home on it, after the command returns.
     let again = {
         let (app, home) = (app.clone(), home.clone());
@@ -403,10 +457,9 @@ pub fn open(app: &AppHandle, home: Home, folio: Option<PathBuf>) -> ApiResult<()
                 if Home::from_env().root() != home.root() {
                     app.restart();
                 }
-                let folio = home.resolve_folio();
-                match open(&app, home, folio) {
-                    Ok(()) => reload(&app),
-                    Err(e) => eprintln!("sermo: could not open the corpus: {e}"),
+                match open(&app, true) {
+                    Ok(_) => reload(&app),
+                    Err(e) => show_error(&app, e),
                 }
             });
         })
@@ -444,19 +497,6 @@ pub fn open(app: &AppHandle, home: Home, folio: Option<PathBuf>) -> ApiResult<()
     };
     let Runtime { engine, bridge } = Runtime::open(home, folio, sink.clone(), options)?;
     *sink.engine.lock().unwrap_or_else(|e| e.into_inner()) = Arc::downgrade(&engine);
-    // Stop the previous bridge before the swap: its in-flight turns would otherwise keep
-    // emitting into the new window and writing the same world.
-    let previous = app
-        .state::<Current>()
-        .0
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .take();
-    if let Some((_, old)) = previous {
-        old.cancel();
-    }
-    app.state::<sermo::Handle>().replace(engine.clone());
-
     // Off the first screen's path: the retrieval index, and the network answer the form needs.
     let warm = engine.clone();
     tauri::async_runtime::spawn(async move {
@@ -474,34 +514,37 @@ pub fn open(app: &AppHandle, home: Home, folio: Option<PathBuf>) -> ApiResult<()
     tauri::async_runtime::spawn(async move {
         show_away(&handle, away.away().await.unwrap_or(false));
     });
-    *app.state::<Current>()
-        .0
-        .lock()
-        .unwrap_or_else(|e| e.into_inner()) = bridge.map(|bridge| (engine, bridge));
+    Ok(Runtime { engine, bridge })
+}
+
+fn show_error(app: &AppHandle, error: api::ApiError) {
+    app.dialog()
+        .message(error.to_string())
+        .kind(tauri_plugin_dialog::MessageDialogKind::Error)
+        .show(|_| {});
+}
+
+/// Let the engine validate and remember the file before it asks for a reopen.
+/// Cancelling the picker leaves both the current and the remembered file alone.
+async fn choose_corpus(engine: &dyn Api) -> ApiResult<()> {
+    if let Some(path) = engine.choose_corpus().await? {
+        engine.set_corpus(path).await?;
+    }
     Ok(())
 }
 
-/// Ask for a `.folio` and open it. The choice is remembered in the home directory, which
-/// is where the next start looks.
-pub fn pick_corpus(app: &AppHandle, home: Home) {
+fn pick_corpus(app: &AppHandle) {
     let app = app.clone();
-    app.clone()
-        .dialog()
-        .file()
-        .set_title(app.state::<Tray>().labels().open)
-        .add_filter(app.state::<Tray>().labels().corpus, &["folio"])
-        .pick_file(move |picked| {
-            let Some(path) = picked.and_then(|p| p.into_path().ok()) else {
-                return;
-            };
-            if let Err(e) = home.set_chosen_corpus(&path) {
-                eprintln!("sermo: could not remember the corpus: {e}");
-            }
-            match open(&app, home, Some(path)) {
-                Ok(()) => reload(&app),
-                Err(e) => eprintln!("sermo: could not open the corpus: {e}"),
-            }
-        });
+    tauri::async_runtime::spawn(async move {
+        let result = async {
+            let runtime = current(&app)?;
+            choose_corpus(runtime.engine.as_ref()).await
+        }
+        .await;
+        if let Err(e) = result {
+            show_error(&app, e);
+        }
+    });
 }
 
 fn reload(app: &AppHandle) {
@@ -521,7 +564,7 @@ pub fn show(app: &AppHandle) {
     seen(app);
 }
 
-fn install_tray(app: &tauri::App, home: Home) -> tauri::Result<()> {
+fn install_tray(app: &tauri::App) -> tauri::Result<()> {
     let labels = Language::default().labels();
     let show_item = MenuItem::with_id(app, "show", labels.show, true, None::<&str>)?;
     let away_item = CheckMenuItem::with_id(app, "away", labels.away, true, false, None::<&str>)?;
@@ -535,7 +578,7 @@ fn install_tray(app: &tauri::App, home: Home) -> tauri::Result<()> {
         .on_menu_event(move |app, event| match event.id.as_ref() {
             "show" => show(app),
             "away" => toggle_away(app),
-            "open" => pick_corpus(app, home.clone()),
+            "open" => pick_corpus(app),
             "quit" => app.exit(0),
             _ => {}
         })
@@ -589,10 +632,10 @@ fn install_tray(app: &tauri::App, home: Home) -> tauri::Result<()> {
 /// Window, tray and background steps. Called once from `setup`.
 pub fn start(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let handle = app.handle().clone();
-    app.manage(Current::default());
     app.manage(Arrivals::default());
     let home = Home::from_env();
-    install_tray(app, home.clone())?;
+    app.manage(Current::new(home.clone()));
+    install_tray(app)?;
     // The webview may read the cached media and the pictures the user chose, and nothing
     // else; the home can be moved (`SERMO_HOME`, or the folder chosen in the app), so
     // the scope is not static.
@@ -603,11 +646,10 @@ pub fn start(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         let _ = scope.allow_directory(dir, true);
     }
     // With no corpus the window asks for one itself (a file dialog or a typed path).
-    let folio = home.resolve_folio();
     #[cfg(all(debug_assertions, target_os = "macos"))]
     banner::preview(&handle, &home.avatars());
-    if let Err(e) = open(&handle, home.clone(), folio) {
-        // Leave the placeholder engine in place (library form, nothing opened).
+    if let Err(e) = current(&handle) {
+        // The webview will retry and receive the actual error via app_status.
         eprintln!("sermo: could not start the engine: {e}");
     }
 
@@ -619,13 +661,10 @@ pub fn start(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     tauri::async_runtime::spawn(async move {
         loop {
             tokio::time::sleep(TICK).await;
-            let current = handle
-                .state::<Current>()
-                .0
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .clone();
-            if let Some((engine, bridge)) = current {
+            if let Some(runtime) = handle.state::<Current>().get()
+                && let Some(bridge) = runtime.bridge.as_ref()
+            {
+                let engine = &runtime.engine;
                 engine.probe_network().await;
                 if engine.chat_configured() {
                     let shown = handle
@@ -658,5 +697,90 @@ fn open_in_browser(url: &str) {
     let mut command = std::process::Command::new("xdg-open");
     if let Err(e) = command.arg(url).spawn() {
         eprintln!("sermo: could not open the browser: {e}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use api::ApiError;
+    use application::Ports;
+
+    #[test]
+    fn startup_retries_and_a_bridgeless_runtime_survives_a_failed_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = Current::new(Home::new(dir.path()));
+        assert!(matches!(
+            state.load(false, |_, _| Err(ApiError::Busy)),
+            Err(ApiError::Busy)
+        ));
+        assert!(state.get().is_none());
+        let runtime = state
+            .load(false, |previous, _| {
+                assert!(previous.is_none());
+                let engine = Engine::open(state.home.clone(), None, Ports::default())?;
+                Ok(Runtime {
+                    engine: Arc::new(engine),
+                    bridge: None,
+                })
+            })
+            .unwrap();
+        let repeated = state
+            .load(false, |_, _| panic!("a live runtime was reopened"))
+            .unwrap();
+        assert!(Arc::ptr_eq(&runtime, &repeated));
+
+        let path = dir.path().join("picked.folio");
+        std::fs::write(&path, []).unwrap();
+        state.home.set_chosen_corpus(&path).unwrap();
+        let reopened = state.load(true, |previous, chosen| {
+            assert!(Arc::ptr_eq(&previous.unwrap().engine, &runtime.engine));
+            assert_eq!(chosen.as_deref(), Some(path.as_path()));
+            Err(ApiError::Busy)
+        });
+        assert!(matches!(reopened, Err(ApiError::Busy)));
+        assert!(Arc::ptr_eq(&runtime, &state.get().unwrap()));
+    }
+
+    #[test]
+    fn tray_cancellation_and_invalid_corpora_leave_the_choice_untouched() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::new(dir.path());
+        let old = dir.path().join("original.folio");
+        let invalid = dir.path().join("invalid.folio");
+        std::fs::write(&old, []).unwrap();
+        std::fs::write(&invalid, b"unreadable").unwrap();
+        home.set_chosen_corpus(&old).unwrap();
+        for (selection, expected) in [
+            (None, Ok(())),
+            (
+                Some(dir.path().join("missing.folio")),
+                Err(ApiError::NotFound),
+            ),
+            (
+                Some(invalid),
+                Err(ApiError::Invalid {
+                    field: "corpus".into(),
+                }),
+            ),
+        ] {
+            let engine = Engine::open(
+                home.clone(),
+                None,
+                Ports {
+                    choose_file: Some(Arc::new(move || {
+                        selection.as_ref().map(|p| p.display().to_string())
+                    })),
+                    restart: Arc::new(|| panic!("unexpected restart")),
+                    ..Ports::default()
+                },
+            )
+            .unwrap();
+            assert_eq!(
+                tauri::async_runtime::block_on(choose_corpus(&engine)),
+                expected
+            );
+            assert_eq!(home.chosen_corpus().as_ref(), Some(&old));
+        }
     }
 }

@@ -107,14 +107,13 @@ impl Engine {
     }
 
     pub(super) fn clear_plugin_data(&self, id: &str) -> ApiResult<()> {
-        let key = format!("plugin_state.{id}");
         if !world::plugin_state::valid(id) {
             return Err(ApiError::NotFound);
         }
         let w = self.w();
         data::without_wait(&w, || {
             world::atomic(&w, |conn| {
-                world::settings::unset(conn, &key)?;
+                world::plugin_state::clear(conn, id)?;
                 self.local_data(id, None, true)
                     .map_err(|_| world::Error::Invalid("local preferences unavailable".into()))?;
                 Ok(())

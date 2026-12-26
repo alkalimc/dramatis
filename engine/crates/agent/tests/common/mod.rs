@@ -5,7 +5,6 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use agent::endpoint::StaticKeys;
 use agent::{Agent, Clock, Config, Event, Parts, Sink};
 use api::endpoints::{Endpoints, WireApi};
 use async_trait::async_trait;
@@ -13,6 +12,7 @@ use folio::fixture::{Builder, TempFolio, UnitSpec};
 use futures::StreamExt;
 use llm::transport::{HttpRequest, HttpResponse, StreamResponse};
 use llm::{Llm, Retry, Transport};
+use model::StaticKeys;
 use serde_json::{Value, json};
 use world::clock::Now;
 use world::{ChannelId, World};

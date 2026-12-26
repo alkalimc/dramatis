@@ -87,6 +87,12 @@ pub fn read(conn: &Connection) -> Result<Stamp> {
 
 fn read_snapshot(conn: &Connection) -> Result<Stamp> {
     let schema: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    if schema < 0 {
+        return Err(crate::Error::Invalid("negative schema version".into()));
+    }
+    if schema == crate::SCHEMA_VERSION {
+        crate::shape::check(conn)?;
+    }
     if !table_exists(conn)? {
         return Ok(Stamp {
             schema,
@@ -166,15 +172,9 @@ pub fn write_opened(conn: &Connection, app: &str, pack: Option<PackStamp<'_>>) -
     })
 }
 
-/// The first reads after opening: every core table answers. A save that migrated but
-/// cannot be read is not stamped as opened.
+/// Check the current layout before accepting the save.
 pub fn probe(conn: &Connection) -> Result<()> {
-    for table in crate::CORE_TABLES {
-        conn.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| {
-            r.get::<_, i64>(0)
-        })?;
-    }
-    Ok(())
+    crate::snapshot(conn, crate::shape::check)
 }
 
 /// A short stable fingerprint of `parts` (FNV-1a, 64 bit, hex). Not a security hash: it

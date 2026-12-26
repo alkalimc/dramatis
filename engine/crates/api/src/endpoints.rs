@@ -203,6 +203,8 @@ pub enum Error {
     InvalidAddress,
     #[error("a model is defined twice in one profile")]
     DuplicateModel,
+    #[error("invalid model price or price ratio")]
+    InvalidPrice,
     #[error("profile `{0}` is defined twice")]
     DuplicateProfile(String),
     #[error("role `{role}` names profile `{profile}`, which is not defined")]
@@ -245,7 +247,24 @@ pub fn same_origin(first: &str, second: &str) -> bool {
         .is_some_and(|(a, b)| a.origin() == b.origin())
 }
 
+/// URL parsing canonicalizes IPv4 spellings and IPv6 literals first.
+pub fn loopback_host(host: &str) -> bool {
+    let host = host
+        .trim_end_matches('.')
+        .trim_start_matches('[')
+        .trim_end_matches(']');
+    host == "localhost"
+        || host.ends_with(".localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.to_canonical().is_loopback())
+}
+
 impl Profile {
+    pub fn is_local(&self) -> bool {
+        address(&self.base_url).is_some_and(|url| url.host_str().is_some_and(loopback_host))
+    }
+
     pub fn validate(&self) -> Result<(), Error> {
         self.checked_address().map(drop)
     }
@@ -263,6 +282,22 @@ impl Profile {
         let mut ids = BTreeSet::new();
         if !self.models.iter().all(|m| ids.insert(&m.id)) {
             return Err(Error::DuplicateModel);
+        }
+        for model in &self.models {
+            let input = model.price_in.unwrap_or(1.0);
+            if !input.is_finite()
+                || input <= 0.0
+                || [
+                    model.price_in_cached,
+                    model.price_in_cache_write,
+                    model.price_out,
+                ]
+                .into_iter()
+                .flatten()
+                .any(|v| v < 0.0 || !(v / input).is_finite())
+            {
+                return Err(Error::InvalidPrice);
+            }
         }
         Ok(url)
     }
@@ -345,6 +380,25 @@ mod tests {
 
     /// Same keys, tables and value kinds as the maintainer's file; neutral names.
     const MAINTAINER_SHAPE: &str = include_str!("../tests/endpoints.toml");
+
+    #[test]
+    fn price_ratios_must_be_finite_and_nonnegative() {
+        for (line, valid) in [
+            ("price_in = nan", false),
+            ("price_in = 0.0", false),
+            ("price_in_cached = -1.0", false),
+            ("price_out = inf", false),
+            ("price_in_cache_write = -inf", false),
+            ("price_in = 1e-300\nprice_out = 1e300", false),
+            ("price_in = 1.0\nprice_in_cached = 0.0", true),
+        ] {
+            assert_eq!(
+                Endpoints::from_toml(&MAINTAINER_SHAPE.replace("vision = true", line)).is_ok(),
+                valid,
+                "{line}"
+            );
+        }
+    }
 
     #[test]
     fn parses_the_maintainer_shape() {

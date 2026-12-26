@@ -276,7 +276,11 @@ async fn a_background_binding_reserves_the_selected_account_until_the_key_is_bou
     let r = rig();
     let e = &r.engine;
     e.add_profile(profile("mine")).await.unwrap();
-    let selected = super::super::endpoints::selection(&e.home.endpoints(), &e.current_endpoints());
+    let selected = super::super::endpoints::selection(
+        &e.home.endpoints(),
+        &e.current_endpoints(),
+        &e.ports.keys,
+    );
     let guard = selected.reserve().unwrap().unwrap();
     let writer = Engine::open(e.home.clone(), None, e.ports.clone()).unwrap();
     assert_eq!(writer.setup_endpoint(setup("m")).await, Err(ApiError::Busy));

@@ -5,8 +5,18 @@ use std::path::{Path, PathBuf};
 use rusqlite::Connection;
 use world::World;
 
-use crate::convert::{Failure, Pack, backup_of, convert, in_place_part, swap_in};
+use crate::convert::{Failure, Pack, Report, backup_of, migrate};
 use crate::ladder::{self, Family, REQUEST_FAMILY, STEPS};
+
+fn convert(
+    src: &Path,
+    dest: &Path,
+    key: Option<&str>,
+    pack: Option<&Pack>,
+    dry_run: bool,
+) -> Result<Report, Failure> {
+    migrate(src, dest, key, pack, dry_run, false, None)
+}
 
 struct Dir(PathBuf);
 
@@ -514,21 +524,15 @@ fn in_place_keeps_the_original_as_a_backup() {
     let src = d.path("default.sqlite");
     ladder_save(&src, 7, None);
     let original = std::fs::read(&src).unwrap();
-    let part = in_place_part(&src);
-    convert(&src, &part, None, Some(&pack()), false).unwrap();
-    let placed = swap_in(&src, &part).unwrap();
-    assert_eq!(placed, src);
+    migrate(&src, &src, None, Some(&pack()), false, true, None).unwrap();
     assert_eq!(std::fs::read(backup_of(&src)).unwrap(), original);
     assert_eq!(
         world::meta::peek(&src, None).unwrap().schema,
         world::SCHEMA_VERSION
     );
-    assert!(!part.exists());
-    // A second run cannot overwrite the backup.
-    let again = in_place_part(&src);
-    convert(&src, &again, None, None, false).unwrap();
-    assert!(swap_in(&src, &again).is_err());
-    assert!(again.exists());
+    let current = std::fs::read(&src).unwrap();
+    assert!(migrate(&src, &src, None, None, false, true, None).is_err());
+    assert_eq!(std::fs::read(&src).unwrap(), current);
     assert_eq!(std::fs::read(backup_of(&src)).unwrap(), original);
 }
 
@@ -933,4 +937,68 @@ fn old_withdrawals_retire_only_context_that_could_restate_them() {
             .len(),
         1
     );
+}
+
+#[test]
+fn existing_sidecars_and_legacy_staging_names_are_never_recycled() {
+    let d = Dir::new("occupied");
+    let src = d.path("old.sqlite");
+    let out = d.path("new.sqlite");
+    let part = crate::snapshot::side(&out, &format!(".part-{}", std::process::id()));
+    std::fs::write(&part, b"existing staging file").unwrap();
+    ladder_save(&src, 7, None);
+    for suffix in ["-wal", "-shm", "-journal"] {
+        let path = crate::snapshot::side(&out, suffix);
+        std::fs::write(&path, b"existing").unwrap();
+        convert(&src, &out, None, None, true).unwrap();
+        assert!(convert(&src, &out, None, None, false).is_err());
+        assert!(!out.exists());
+        assert_eq!(std::fs::read(&path).unwrap(), b"existing");
+        std::fs::remove_file(path).unwrap();
+    }
+    convert(&src, &out, None, None, false).unwrap();
+    assert_eq!(std::fs::read(&part).unwrap(), b"existing staging file");
+}
+
+#[test]
+fn clients_prevent_replacement_and_changed_snapshots_are_detected() {
+    let d = Dir::new("reserved");
+    let src = d.path("old.sqlite");
+    ladder_save(&src, 7, None);
+    let before = std::fs::read(&src).unwrap();
+    let lock = save_store::lock::SaveLock::shared(&src).unwrap();
+    assert!(migrate(&src, &src, None, None, false, true, None).is_err());
+    assert!(!backup_of(&src).exists());
+    assert_eq!(std::fs::read(&src).unwrap(), before);
+    drop(lock);
+    let snap = crate::snapshot::Snapshot::copy(&src, &d.path("snap")).unwrap();
+    std::fs::write(crate::snapshot::side(&src, "-journal"), b"changed").unwrap();
+    assert!(snap.verify(&src).is_err());
+}
+
+#[test]
+fn committed_wal_rows_are_copied_for_plain_and_encrypted_saves() {
+    for key in [None, Some("temporary")] {
+        let d = Dir::new("wal");
+        let src = d.path("old.sqlite");
+        let out = d.path("new.sqlite");
+        ladder_save(&src, 7, key);
+        let db = world::cipher::connect_existing(&src, key).unwrap();
+        db.execute_batch(
+            "PRAGMA journal_mode=WAL; INSERT INTO settings VALUES ('future.wal','true');",
+        )
+        .unwrap();
+        let before = std::fs::read(&src).unwrap();
+        let wal = crate::snapshot::side(&src, "-wal");
+        let original = std::fs::read(&wal).unwrap();
+        assert!(!original.is_empty());
+        convert(&src, &out, key, None, false).unwrap();
+        assert_eq!(std::fs::read(&src).unwrap(), before);
+        assert_eq!(std::fs::read(&wal).unwrap(), original);
+        let opened = World::open_existing(&out, key).unwrap();
+        assert_eq!(
+            world::settings::get::<bool>(&opened, "future.wal").unwrap(),
+            Some(true)
+        );
+    }
 }

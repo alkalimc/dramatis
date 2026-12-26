@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
-use crate::endpoints::{Profile, Roles};
+use crate::endpoints::{Profile, Role, Roles};
 use crate::types::{
     Author, ChannelId, Citation, Confidence, FactId, MediaFile, MessageId, Mode, PersonId,
     PersonRef, Target, Tier, Timestamp,
@@ -299,8 +299,8 @@ pub struct EndpointTest {
     pub detail: String,
 }
 
-/// Runtime phrasing from the corpus manifest, keyed like the UI's i18n keys; a missing
-/// key falls back to the UI's neutral default.
+/// Interface wording from the corpus. Model instructions and tool descriptions
+/// stay in the engine. Missing keys fall back to the UI's neutral defaults.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct Wording {
     pub entries: BTreeMap<String, String>,
@@ -1023,9 +1023,29 @@ pub struct StorageUsage {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, Type)]
 pub struct EndpointsView {
     pub profiles: Vec<ProfileView>,
-    pub roles: Option<Roles>,
+    pub roles: Option<RolesView>,
     /// Model operations for setup and editing.
     pub presets: Vec<crate::endpoints::EndpointPreset>,
+}
+
+/// Only the roles clients can edit. Other assignments stay in the endpoint file.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+pub struct RolesView {
+    pub chat: Role,
+    #[serde(default)]
+    pub host: Option<Role>,
+    #[serde(default)]
+    pub tts: Option<Role>,
+}
+
+impl From<Roles> for RolesView {
+    fn from(roles: Roles) -> Self {
+        Self {
+            chat: roles.chat,
+            host: roles.host,
+            tts: roles.tts,
+        }
+    }
 }
 
 /// The first-run form: one endpoint, the model the people talk with, optionally another for
@@ -1049,9 +1069,11 @@ pub struct ProfileView {
     pub profile: Profile,
     /// A key is in the keychain. The key itself never crosses this seam.
     pub has_key: bool,
+    /// No role refers to this profile. Removal checks again at write time.
+    pub can_remove: bool,
 }
 
-/// The roles the endpoints drawer can set. The persona role is maintainer-only.
+/// The roles the endpoints drawer can set.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "snake_case")]
 pub enum RoleKind {

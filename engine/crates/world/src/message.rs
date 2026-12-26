@@ -1,5 +1,11 @@
 //! What was said, as the user sees it. The model-facing bytes live in the session log.
 
+mod draft;
+mod withdrawn;
+
+pub use draft::Draft;
+pub use withdrawn::WithdrawnReply;
+
 use rusqlite::{Connection, OptionalExtension, Row};
 use serde_json::Value;
 
@@ -133,28 +139,32 @@ pub fn append_saved(
 
 /// Mark a stored message as the answer to `reply_to`, which must be in the same channel.
 pub fn set_reply_to(conn: &Connection, id: MessageId, reply_to: MessageId) -> Result<()> {
-    let (own, theirs): (ChannelId, ChannelId) =
-        (get(conn, id)?.channel, get(conn, reply_to)?.channel);
-    if own != theirs {
-        return Err(Error::Invalid(
-            "the quoted message is in another channel".into(),
-        ));
-    }
-    conn.execute(
-        "UPDATE message SET reply_to = ?2 WHERE id = ?1",
-        (id, reply_to),
-    )?;
-    Ok(())
+    crate::atomic(conn, |conn| {
+        let own = get(conn, id)?.channel;
+        if own != get(conn, reply_to)?.channel {
+            return Err(Error::Invalid(
+                "the quoted message is in another channel".into(),
+            ));
+        }
+        changed_one(
+            conn.execute(
+                "UPDATE message SET reply_to = ?2 WHERE id = ?1",
+                (id, reply_to),
+            )?,
+            id,
+        )
+    })
 }
 
 /// Remove one message from the favorites channel; anywhere else it is refused.
 pub fn delete_saved(conn: &Connection, id: MessageId) -> Result<()> {
-    let m = get(conn, id)?;
-    if channel::get(conn, m.channel)?.kind != ChannelKind::Favorites {
-        return Err(Error::Invalid("only a saved message can be removed".into()));
-    }
-    conn.execute("DELETE FROM message WHERE id = ?1", [id])?;
-    Ok(())
+    crate::atomic(conn, |conn| {
+        let m = get(conn, id)?;
+        if channel::get(conn, m.channel)?.kind != ChannelKind::Favorites {
+            return Err(Error::Invalid("only a saved message can be removed".into()));
+        }
+        remove_row(conn, &m)
+    })
 }
 
 /// Delete one message wherever it is, with the opening its words were to start. An opening
@@ -178,193 +188,65 @@ fn remove_row(conn: &Connection, m: &Message) -> Result<()> {
         "DELETE FROM seed WHERE kind = 'words' AND ref = ?1",
         [id.0.to_string()],
     )?;
-    conn.execute("DELETE FROM message WHERE id = ?1", [id])?;
-    conn.execute(
-        "UPDATE channel SET read_up_to = (SELECT max(id) FROM message WHERE channel = ?1)
-         WHERE id = ?1 AND read_up_to >= ?2",
-        (m.channel, id),
-    )?;
+    changed_one(conn.execute("DELETE FROM message WHERE id = ?1", [id])?, id)?;
+    repair_read_position(conn, m.channel, id)?;
     crate::picture::drop_orphans(conn)?;
     Ok(())
 }
 
-/// A reply removed for replacement. Only a previously stored row can be restored
-/// without applying the rules for sending a new message.
-#[must_use]
-pub struct WithdrawnReply {
-    original: Message,
-    scenes: Vec<(String, String)>,
-    extra: Vec<(String, rusqlite::types::Value)>,
-    was_read: bool,
-    context_epoch: i64,
-}
-
-impl WithdrawnReply {
-    pub fn take(conn: &Connection, id: MessageId) -> Result<Self> {
-        crate::atomic(conn, |conn| {
-            let original = get(conn, id)?;
-            if original.author == Actor::User {
-                return Err(Error::Invalid("cannot regenerate a user message".into()));
-            }
-            let (was_read, context_epoch) = conn.query_row(
-                "SELECT coalesce(read_up_to >= ?2, 0), context_epoch FROM channel WHERE id = ?1",
-                (original.channel, id),
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )?;
-            // A cancelled replacement must restore additive columns too.
-            // Exclude generated columns. Bind values with their SQLite types.
-            let columns = conn
-                .prepare_cached("SELECT name FROM pragma_table_xinfo('message') WHERE hidden=0")?
-                .query_map([], |r| r.get::<_, String>(0))?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            let names: Vec<_> = columns
-                .into_iter()
-                .filter(|c| !COLUMNS.split(", ").any(|known| known == c))
-                .map(|c| format!("\"{}\"", c.replace('"', "\"\"")))
-                .collect();
-            let extra = if names.is_empty() {
-                Vec::new()
-            } else {
-                conn.query_row(
-                    &format!("SELECT {} FROM message WHERE id=?1", names.join(",")),
-                    [id],
-                    |r| {
-                        names
-                            .into_iter()
-                            .enumerate()
-                            .map(|(i, name)| Ok((name, r.get(i)?)))
-                            .collect::<rusqlite::Result<Vec<_>>>()
-                    },
-                )?
-            };
-            let scenes = crate::scene::take(conn, &original)?;
-            remove_row(conn, &original)?;
-            Ok(Self {
-                original,
-                was_read,
-                context_epoch,
-                scenes,
-                extra,
-            })
-        })
-    }
-
-    pub fn original(&self) -> &Message {
-        &self.original
-    }
-
-    /// Restore history even if the speaker was disabled or the group changed
-    /// during the request. Preserve a newer archive choice and never overwrite
-    /// a row another connection has inserted using the same id.
-    pub fn restore(self, conn: &Connection) -> Result<Message> {
-        let m = self.original;
-        crate::atomic(conn, |conn| {
-            let tools = m.tool_calls.as_ref().map(Value::to_string);
-            let attachment = m.attachment.as_ref().map(Value::to_string);
-            let mut values: Vec<&dyn rusqlite::ToSql> = vec![
-                &m.id,
-                &m.channel,
-                &m.author,
-                &m.text,
-                &tools,
-                &attachment,
-                &m.at,
-                &m.reply_to,
-            ];
-            let mut names = COLUMNS.to_owned();
-            let mut slots = String::new();
-            for (name, value) in &self.extra {
-                names.push_str(", ");
-                names.push_str(name);
-                slots.push_str(", ?");
-                values.push(value);
-            }
-            conn.execute(
-                &format!("INSERT INTO message({names})
-                 VALUES (CASE WHEN EXISTS(SELECT 1 FROM message WHERE id = ?1) THEN NULL ELSE ?1 END,
-                         ?2, ?3, ?4, ?5, ?6, ?7,
-                         (SELECT id FROM message WHERE id = ?8 AND channel = ?2){slots})"),
-                values.as_slice(),
-            )?;
-            let id = MessageId(conn.last_insert_rowid());
-            // A withdrawal during regeneration could not mark this absent row.
-            conn.execute(
-                "UPDATE message SET context_hidden=1 WHERE id=?1 AND
-                 (SELECT context_epoch FROM channel WHERE id=?2) <> ?3",
-                (id, m.channel, self.context_epoch),
-            )?;
-            for (mut key, mut value) in self.scenes {
-                if id != m.id {
-                    key = key.replacen(&format!(".{:020}.", m.id.0), &format!(".{:020}.", id.0), 1);
-                    // Preserve future fields and unknown visibility policies.
-                    if let Ok(Value::Object(mut data)) = serde_json::from_str(&value) {
-                        data.insert("anchor".into(), id.0.into());
-                        value = serde_json::to_string(&data)?;
-                    }
-                }
-                conn.execute(
-                    "INSERT OR IGNORE INTO settings(key,value) VALUES (?1,?2)",
-                    (key, value),
-                )?;
-            }
-            // A new rowid must not mark intervening messages as read.
-            if self.was_read {
-                conn.execute(
-                    "UPDATE channel SET read_up_to = max(coalesce(read_up_to, ?2), ?2)
-                     WHERE id = ?1 AND NOT EXISTS (
-                         SELECT 1 FROM message WHERE channel = ?1 AND id >= ?3 AND id < ?2
-                     )",
-                    (m.channel, id, m.id),
-                )?;
-            }
-            get(conn, id)
-        })
-    }
-}
-
-/// Fill in a message written empty: a streamed reply needs its id before its text is
-/// known, so the row exists from the first delta and is completed when the reply is.
-pub fn complete(
+/// Never advance read receipts past messages that were still unread.
+pub(crate) fn repair_read_position(
     conn: &Connection,
-    id: MessageId,
-    text: &str,
-    tool_calls: Option<&Value>,
-    attachment: Option<&Value>,
+    channel: ChannelId,
+    removed: MessageId,
 ) -> Result<()> {
     conn.execute(
-        "UPDATE message SET text = ?2, tool_calls = ?3, attachment = ?4 WHERE id = ?1",
-        (
-            id,
-            text,
-            tool_calls.map(Value::to_string),
-            attachment.map(Value::to_string),
-        ),
+        "UPDATE channel AS c SET read_up_to = (
+             SELECT max(id) FROM message WHERE channel = ?1 AND id <= c.read_up_to)
+         WHERE id = ?1 AND read_up_to >= ?2",
+        (channel, removed),
     )?;
     Ok(())
+}
+
+fn changed_one(count: usize, id: MessageId) -> Result<()> {
+    if count == 1 {
+        Ok(())
+    } else {
+        Err(not_found("message", id))
+    }
 }
 
 /// Replace the tool calls a stored message carries.
 pub fn set_tool_calls(conn: &Connection, id: MessageId, tool_calls: &Value) -> Result<()> {
-    conn.execute(
-        "UPDATE message SET tool_calls = ?2 WHERE id = ?1",
-        (id, tool_calls.to_string()),
-    )?;
-    Ok(())
+    crate::atomic(conn, |conn| {
+        changed_one(
+            conn.execute(
+                "UPDATE message SET tool_calls = ?2 WHERE id = ?1",
+                (id, tool_calls.to_string()),
+            )?,
+            id,
+        )?;
+        // v11's history_edit trigger does not cover changes to tool_calls.
+        // A consumed group invitation must invalidate other windows' views.
+        conn.execute(
+            "UPDATE channel SET history_revision = history_revision + 1
+             WHERE id = (SELECT channel FROM message WHERE id = ?1)",
+            [id],
+        )?;
+        Ok(())
+    })
 }
 
 /// Replace what a stored message's attachment holds.
 pub fn set_attachment(conn: &Connection, id: MessageId, attachment: &Value) -> Result<()> {
-    conn.execute(
-        "UPDATE message SET attachment = ?2 WHERE id = ?1",
-        (id, attachment.to_string()),
-    )?;
-    Ok(())
-}
-
-/// Remove a message that never got any text (its stream failed before the first delta).
-pub fn discard(conn: &Connection, id: MessageId) -> Result<()> {
-    conn.execute("DELETE FROM message WHERE id = ?1", [id])?;
-    Ok(())
+    changed_one(
+        conn.execute(
+            "UPDATE message SET attachment = ?2 WHERE id = ?1",
+            (id, attachment.to_string()),
+        )?,
+        id,
+    )
 }
 
 pub fn get(conn: &Connection, id: MessageId) -> Result<Message> {
@@ -737,8 +619,83 @@ mod tests {
         assert_eq!(get(&w, second).unwrap().reply_to, Some(first));
         assert!(set_reply_to(&w, second, elsewhere).is_err());
         // The quoted message going away leaves the reply standing, with nothing quoted.
-        discard(&w, first).unwrap();
+        remove(&w, first).unwrap();
         assert_eq!(get(&w, second).unwrap().reply_to, None);
+    }
+
+    #[test]
+    fn stale_streams_cannot_claim_an_identical_sibling_or_write_a_partial_quote() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("stream.sqlite");
+        let w = crate::World::open(&path).unwrap();
+        let other = crate::World::open(&path).unwrap();
+        let c = channel::direct(&w, &p("a")).unwrap();
+        let b = channel::direct(&w, &p("b")).unwrap();
+        let quote = append(&w, b, &Actor::User, "elsewhere", None, None, 1).unwrap();
+        let author = Actor::Person(p("a"));
+        let draft = Draft::start(&w, c, &author, 5).unwrap();
+        remove(&other, draft.id()).unwrap();
+        let next = Draft::start(&other, c, &author, 5).unwrap();
+        assert_eq!(next.id(), draft.id());
+        assert!(draft.complete(&w, "stale", None, None, None).is_err());
+        assert!(!draft.discard(&w).unwrap());
+        assert!(
+            next.complete(&other, "partial", None, None, Some(quote))
+                .is_err()
+        );
+        let row = next.complete(&other, "real", None, None, None).unwrap();
+        assert_eq!(row.text, "real");
+        assert!(row.attachment.is_none());
+        assert!(!next.discard(&other).unwrap());
+        assert_eq!(get(&w, row.id).unwrap(), row);
+        let abandoned = Draft::start(&w, c, &author, 5).unwrap();
+        channel::mark_read(&w, c, abandoned.id()).unwrap();
+        assert!(abandoned.discard(&w).unwrap());
+        assert_eq!(channel::get(&w, c).unwrap().read_up_to, Some(row.id));
+        let reserved = Draft::start(&w, c, &author, 5).unwrap();
+        let mut meta = get(&w, reserved.id()).unwrap().attachment.unwrap();
+        meta["future"] = serde_json::json!({"retain": true});
+        set_attachment(&other, reserved.id(), &meta).unwrap();
+        assert!(reserved.complete(&w, "x", None, None, None).is_err());
+        assert!(!reserved.discard(&w).unwrap());
+        assert_eq!(get(&w, reserved.id()).unwrap().attachment, Some(meta));
+    }
+
+    #[test]
+    fn shared_pictures_follow_favorites_groups_and_regeneration_rollback() {
+        let w = world();
+        let f = channel::favorites(&w).unwrap();
+        let g = channel::create_group(&w, &[p("a")], None, Origin::User).unwrap();
+        w.execute_batch("ALTER TABLE picture ADD COLUMN future BLOB;
+            ALTER TABLE picture ADD COLUMN derived INTEGER GENERATED ALWAYS AS (length(data)) VIRTUAL;").unwrap();
+        let hash = crate::picture::put(&w, "image/png", b"image").unwrap();
+        w.execute(
+            "UPDATE picture SET future = x'0041' WHERE hash = ?1",
+            [&hash],
+        )
+        .unwrap();
+        let meta = serde_json::json!({"picture": hash});
+        let sender = Actor::Person(p("a"));
+        let m = append(&w, g, &sender, "group", None, Some(&meta), 1).unwrap();
+        let saved = append_saved(&w, f, &sender, "copy", Some(&meta), 2).unwrap();
+        channel::mark_read(&w, f, saved).unwrap();
+        delete_saved(&w, saved).unwrap();
+        assert!(channel::get(&w, f).unwrap().read_up_to.is_none());
+        assert!(crate::picture::get(&w, &hash).unwrap().is_some());
+        let removed = WithdrawnReply::take(&w, m).unwrap();
+        assert!(crate::picture::get(&w, &hash).unwrap().is_none());
+        removed.restore(&w).unwrap();
+        let extra = w
+            .query_row(
+                "SELECT future, derived FROM picture WHERE hash=?1",
+                [&hash],
+                |row| Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, usize>(1)?)),
+            )
+            .unwrap();
+        assert_eq!(extra, (vec![0, 65], 5));
+        assert_eq!(crate::picture::get(&w, &hash).unwrap().unwrap().1, b"image");
+        channel::delete_group(&w, g, 4).unwrap();
+        assert!(crate::picture::get(&w, &hash).unwrap().is_none());
     }
 
     #[test]
@@ -758,10 +715,12 @@ mod tests {
         assert!(append_saved(&w, c, &Actor::User, "x", None, 1).is_err());
         assert!(delete_saved(&w, said).is_err());
         // A note is not the user writing to someone.
+        channel::mark_read(&w, fav, kept).unwrap();
         append(&w, fav, &Actor::User, "note", None, None, 99).unwrap();
         assert_eq!(last_user_message_at(&w).unwrap(), None);
         delete_saved(&w, kept).unwrap();
         assert!(get(&w, kept).is_err());
+        assert!(channel::get(&w, fav).unwrap().read_up_to.is_none());
         assert!(channel::set_archived(&w, fav, true).is_err());
     }
 }

@@ -105,21 +105,23 @@ pub enum Gap {
     Key(String),
 }
 
-pub async fn gap(engine: &Engine) -> Gap {
-    let Ok(view) = engine.endpoints().await else {
-        return Gap::None;
-    };
+pub async fn gap(engine: &Engine) -> api::ApiResult<Gap> {
+    let view = engine.endpoints().await?;
     let Some(roles) = &view.roles else {
-        return Gap::Endpoint;
+        return Ok(Gap::Endpoint);
     };
-    match view
+    let Some(p) = view
         .profiles
         .iter()
         .find(|p| p.profile.name == roles.chat.profile)
-    {
-        Some(p) if !p.has_key => Gap::Key(p.profile.name.clone()),
-        _ => Gap::None,
-    }
+    else {
+        return Ok(Gap::Endpoint);
+    };
+    Ok(if p.has_key || p.profile.is_local() {
+        Gap::None
+    } else {
+        Gap::Key(p.profile.name.clone())
+    })
 }
 
 /// Anything but a no (or the end of input) is a yes.
@@ -313,7 +315,7 @@ async fn form(
 /// Whether this start should walk the player through the first-run questions: a save is
 /// open and has not seen them yet (the same flag the app reads, so answering or skipping
 /// in either front end is enough).
-pub async fn needs_first_run(engine: &Engine, _home: &Home) -> bool {
+pub async fn needs_first_run(engine: &Engine) -> bool {
     engine
         .app_status()
         .await
@@ -401,14 +403,15 @@ pub(super) async fn avatar_step(engine: &Engine, names: &Names, ask: &mut dyn As
     else {
         return;
     };
-    let Ok(bytes) = std::fs::read(&typed) else {
-        return ask.say(&names.text("cli.first.avatar.unreadable"));
-    };
-    let Some(ext) = media::image_ext(&bytes) else {
-        return ask.say(&names.text("cli.first.avatar.invalid"));
+    let (mime, bytes) = match media::picture::read(typed.as_ref()) {
+        Ok(value) => value,
+        Err(media::picture::ReadError::Read) => {
+            return ask.say(&names.text("cli.first.avatar.unreadable"));
+        }
+        Err(_) => return ask.say(&names.text("cli.first.avatar.invalid")),
     };
     let image = api::views::ImagePart {
-        mime: media::image_mime(ext).to_owned(),
+        mime: mime.to_owned(),
         data_base64: media::base64_encode(&bytes),
     };
     match engine.set_user_avatar(Some(image)).await {

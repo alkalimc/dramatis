@@ -27,7 +27,7 @@ from persona_support import (
 
 from sermo_forge.config import Paths
 from sermo_forge.persona import generator as generator_mod
-from sermo_forge.persona.client import CallError, Client, parse_output, usage_of
+from sermo_forge.persona.client import CallError, Client, parse_output
 from sermo_forge.persona.command import UsageError, execute
 from sermo_forge.persona.endpoints import (
     Endpoints,
@@ -155,7 +155,8 @@ def test_key_comes_from_the_keychain_account_only(monkeypatch):
     e = Endpoints.from_toml(ENDPOINTS.format(wire="responses"))
     lookup = key_lookup()
     target = persona_target(e, lookup)
-    assert target.key == KEY and lookup.seen == [("sermo", "profile.primary")]
+    assert target.endpoint == e.profiles[0].bind(target.role.model, KEY)
+    assert lookup.seen == [("sermo", "profile.primary")]
     assert KEY not in repr(target)
 
 
@@ -165,7 +166,8 @@ def test_key_comes_from_the_keychain_account_only(monkeypatch):
 def test_canonical_interfaces_and_legacy_key_fallback(label, protocol):
     e = Endpoints.from_toml(ENDPOINTS.format(wire=label))
     target = persona_target(e, lambda service, _account: KEY if service == "dramatis" else None)
-    assert target.key == KEY and target.profile.bind(target.role.model).protocol == protocol
+    assert e.profiles[0].wire_api == protocol
+    assert target.endpoint == e.profiles[0].bind(target.role.model, KEY)
 
 
 def test_missing_key_names_the_fix():
@@ -250,9 +252,12 @@ def test_client_errors_are_final():
 
 
 def test_usage_reads_both_shapes():
-    assert usage_of(recorded("chat_ok.json"), "chat").input == 900
-    assert usage_of({}, "responses").as_dict() == {"input": 0, "cached": 0, "output": 0,
-                                                   "reasoning": 0}
+    with client(FakeEndpoint(recorded("chat_ok.json")), "chat") as c:
+        assert c.call("s", "u", GEN.schema(False)).usage.input == 900
+    body = {**recorded("responses_ok.json"), "usage": {}}
+    with client(FakeEndpoint(body), "responses") as c:
+        usage = c.call("s", "u", GEN.schema(False)).usage
+    assert usage.as_dict() == {"input": 0, "cached": 0, "output": 0, "reasoning": 0}
 
 
 # --------------------------------------------------------------------------- #

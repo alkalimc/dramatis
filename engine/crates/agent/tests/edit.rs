@@ -265,7 +265,8 @@ async fn cancelling_after_a_tool_call_discards_the_draft_and_its_log_tail() {
             // A second window removed the draft and posted to a different channel.
             let draft = id_of(&e, ch, "");
             e.agent.with_world(|w| {
-                world::message::discard(w, draft).unwrap();
+                w.execute("DELETE FROM message WHERE id = ?1", [draft])
+                    .unwrap();
                 let next =
                     world::message::append(w, other, &world::Actor::User, "keep", None, None, T0)
                         .unwrap();
@@ -617,4 +618,39 @@ async fn the_original_speaker_and_date_stay_clear_on_regeneration_and_on_a_new_t
         .await
         .unwrap();
     assert!(last_request(&e).contains("Doc is speaking to ann."));
+}
+
+#[tokio::test]
+async fn cancelling_an_ordinary_turn_discards_only_its_own_draft() {
+    for replaced in [false, true] {
+        let e = env(WireApi::Chat);
+        let ch = direct(&e, "ann");
+        e.fake
+            .push([call("search", json!({"query":"harbor"})), Reply::Pending]);
+        let mut task = Box::pin(e.agent.send(ch, "hello", None));
+        assert!(futures::poll!(&mut task).is_pending());
+        let id = id_of(&e, ch, "");
+        if replaced {
+            e.agent.with_world(|w| {
+                world::message::remove(w, id).unwrap();
+                let current = world::message::append(
+                    w,
+                    ch,
+                    &world::Actor::Person(p("ann")),
+                    "keep",
+                    None,
+                    None,
+                    T0,
+                )
+                .unwrap();
+                assert_eq!(id, current);
+            });
+        }
+        drop(task);
+        if replaced {
+            assert_eq!(texts(&e, ch), ["hello", "keep"]);
+        } else {
+            assert_eq!(texts(&e, ch), ["hello"]);
+        }
+    }
 }

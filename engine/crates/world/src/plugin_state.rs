@@ -39,6 +39,14 @@ pub fn without_wait<T>(db: &Connection, f: impl FnOnce() -> Result<T>) -> Result
     f()
 }
 
+/// Remove this plugin's portable state even if its old payload is unreadable.
+pub fn clear(db: &Connection, id: &str) -> Result<()> {
+    if !valid(id) {
+        return Err(invalid());
+    }
+    settings::unset(db, &format!("{PREFIX}{id}"))
+}
+
 /// Never allocate an oversized or corrupt imported payload.
 pub fn read(db: &Connection, id: &str) -> Result<Value> {
     if !valid(id) {

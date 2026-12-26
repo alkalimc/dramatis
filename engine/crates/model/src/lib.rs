@@ -1,5 +1,10 @@
 //! Profile-based access to the model protocols. A caller binds a model once per
 //! operation and works with the same request, response and events on every endpoint.
+//!
+//! Protocol adapters and credential-bearing endpoints stay inside this crate.
+//! ```compile_fail,E0603
+//! use model::{endpoint, protocol};
+//! ```
 
 use std::sync::Arc;
 
@@ -175,7 +180,7 @@ impl Keys for StaticKeys {
     }
 }
 
-pub fn protocol(wire: WireApi) -> Protocol {
+fn protocol(wire: WireApi) -> Protocol {
     match wire {
         WireApi::Chat => Protocol::OpenAiChat,
         WireApi::Responses => Protocol::OpenAiResponses,
@@ -184,7 +189,7 @@ pub fn protocol(wire: WireApi) -> Protocol {
 }
 
 /// The endpoint of a profile and model. `key` is the profile's, if it has one.
-pub fn endpoint(profile: &Profile, model: &Model, key: Option<Secret>) -> Endpoint {
+fn endpoint(profile: &Profile, model: &Model, key: Option<Secret>) -> Endpoint {
     Endpoint {
         protocol: protocol(profile.wire_api),
         base_url: profile.base_url.clone(),

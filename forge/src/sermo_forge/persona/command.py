@@ -7,7 +7,6 @@ network. The CLI passes neither and gets the real ones.
 
 from __future__ import annotations
 
-import json
 import sqlite3
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -16,6 +15,7 @@ from pathlib import Path
 import httpx
 
 from ..config import Paths
+from ..folio import Folio
 from ..pack import Pack, pack_dir
 from ..report.tokens import load_counter
 from . import generator as generator_mod
@@ -96,29 +96,37 @@ def execute(
         # A request-billed proxy pays per call, not per token: overlap a few calls.
         jobs = REQUEST_JOBS if per_request else 1
     gen = generator or generator_mod.load(pack)
-    placeholder = user_placeholder(paths.folio)
-    version = gen.version(model=role.model, reasoning=role.reasoning, params=params,
-                          placeholder=placeholder)
-    if counter is not None:
-        count, counter_name = counter, "injected"
-    else:
-        count, counter_name = counter_for(pack)
-
-    def connect() -> Client:
-        # The keychain is read only when a call is actually needed: a run that resumes
-        # every subject needs no key.
+    # Use one existing file for identity, material, placeholder and prompt writes.
+    # No write transaction is held while selecting a model or waiting for a reply.
+    preview = stale and not regenerate
+    with Folio(paths.folio, existing=True, readonly=preview) as folio:
+        db = folio.db
         try:
-            target = persona_target(endpoints, lookup)
-        except EndpointsError as exc:
-            raise UsageError(str(exc), exc.hint) from exc
-        return Client(target, retries=params.retries, transport=transport,
-                      rate_limit_wait_s=params.rate_limit_wait_s, on_limit=progress)
+            folio.require_pack(pack.name, pack.version)
+            raw = folio.get_meta("user_placeholder")
+        except (ValueError, sqlite3.Error) as exc:
+            raise UsageError(str(exc), "run forge build") from exc
+        placeholder = raw if isinstance(raw, str) else ""
+        version = gen.version(model=role.model, reasoning=role.reasoning, params=params,
+                              placeholder=placeholder)
+        if counter is not None:
+            count, counter_name = counter, "injected"
+        else:
+            count, counter_name = counter_for(pack)
 
-    profile = endpoints.profile(role.profile)
-    assert profile is not None  # checked when parsing
-    root = paths.pack_dir / "persona"
-    db = sqlite3.connect(paths.folio)
-    try:
+        def connect() -> Client:
+            # The keychain is read only when a call is actually needed: a run that resumes
+            # every subject needs no key.
+            try:
+                target = persona_target(endpoints, lookup)
+            except EndpointsError as exc:
+                raise UsageError(str(exc), exc.hint) from exc
+            return Client(target, retries=params.retries, transport=transport,
+                          rate_limit_wait_s=params.rate_limit_wait_s, on_limit=progress)
+
+        profile = endpoints.profile(role.profile)
+        assert profile is not None  # checked when parsing
+        root = paths.pack_dir / "persona"
         subjects = _subjects(db, gen, params, probe=probe, only=only)
         found: stale_mod.Result | None = None
         listed: list[Path] = []
@@ -151,8 +159,6 @@ def execute(
                     o, root / "probe", db=db,
                     render=lambda system, user, schema=schema: request(
                         endpoint, role, system, user, schema))
-    finally:
-        db.close()
     return Result(report=rep, written=written, stale=found)
 
 
@@ -169,17 +175,6 @@ def _adopt(db: sqlite3.Connection, cache: RawCache, subjects: list[str], old: st
         cached = cache.restamp(subject, old, new)
         moved += bool(stored or cached)
     return moved
-
-
-def user_placeholder(folio: Path) -> str:
-    """The corpus's user-name placeholder from the folio manifest; empty when it has none."""
-    db = sqlite3.connect(f"file:{folio}?mode=ro", uri=True)
-    try:
-        row = db.execute("SELECT value FROM manifest WHERE key='user_placeholder'").fetchone()
-    finally:
-        db.close()
-    value = json.loads(row[0]) if row else ""
-    return value if isinstance(value, str) else ""
 
 
 def _subjects(db: sqlite3.Connection, gen: generator_mod.Generator, params: Persona, *,

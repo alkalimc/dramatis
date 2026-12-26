@@ -5,6 +5,7 @@
 //! The model service adapts the stored history for each call.
 
 use std::collections::HashSet;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use api::events::{
@@ -44,6 +45,23 @@ pub(crate) enum LogKind {
     Host,
 }
 
+/// A cancelled future can drop its turn without reaching finish_message.
+/// Normal completion and regeneration rollback disarm this guard under
+/// the existing connection lock.
+struct OpenDraft {
+    row: message::Draft,
+    owner: Option<Arc<Mutex<world::World>>>,
+}
+
+impl Drop for OpenDraft {
+    fn drop(&mut self) {
+        if let Some(owner) = &self.owner {
+            let conn = owner.lock().unwrap_or_else(|e| e.into_inner());
+            let _ = self.row.discard(&conn);
+        }
+    }
+}
+
 /// One flow's model-facing state on one channel.
 pub(crate) struct Turn {
     pub tag: TurnTag,
@@ -57,6 +75,8 @@ pub(crate) struct Turn {
     pub note_source: Option<String>,
     /// The harness's wrap-up turn: the only place `wrapup` may be called.
     pub wrapup: bool,
+    draft: Option<OpenDraft>,
+    /// Only a committed reply may be attached to a seed.
     pub message: Option<MessageId>,
     pub text: String,
     pub actions: Vec<ToolAction>,
@@ -98,6 +118,20 @@ pub(crate) struct Turn {
 }
 
 impl Turn {
+    pub(crate) fn discard_draft(
+        &mut self,
+        conn: &world::Connection,
+    ) -> world::Result<Option<MessageId>> {
+        let Some(draft) = &mut self.draft else {
+            return Ok(None);
+        };
+        let deleted = draft.row.discard(conn)?;
+        draft.owner = None;
+        let id = draft.row.id();
+        self.draft = None;
+        Ok(deleted.then_some(id))
+    }
+
     pub fn new(channel: ChannelId, speaker: Actor, shape: Shape) -> Self {
         Self {
             tag: TurnTag::new(),
@@ -107,6 +141,7 @@ impl Turn {
             authorized: false,
             note_source: None,
             wrapup: false,
+            draft: None,
             message: None,
             text: String::new(),
             actions: Vec::new(),
@@ -1270,11 +1305,8 @@ impl Agent {
                 (None, Some(r)) => r,
                 (failure, _) => {
                     // Nothing reached the log; a message row with no text yet goes too.
-                    if let Some(id) = turn.message
-                        && turn.text.is_empty()
-                    {
-                        world::message::discard(&self.db(), id)?;
-                        turn.message = None;
+                    if turn.text.is_empty() {
+                        turn.discard_draft(&self.db())?;
                     }
                     return Err(failure.unwrap_or_else(|| Error::Endpoint {
                         detail: "the reply ended before it was complete".into(),
@@ -1608,20 +1640,16 @@ impl Agent {
     }
 
     /// The turn's message, created (empty) the first time something is shown under it.
-    pub(crate) fn message_for(&self, turn: &mut Turn) -> Result<MessageId> {
-        if let Some(id) = turn.message {
-            return Ok(id);
+    fn message_for(&self, turn: &mut Turn) -> Result<MessageId> {
+        if let Some(draft) = &turn.draft {
+            return Ok(draft.row.id());
         }
-        let id = message::append(
-            &self.db(),
-            turn.channel,
-            &turn.speaker,
-            "",
-            None,
-            None,
-            self.now().ms,
-        )?;
-        turn.message = Some(id);
+        let row = message::Draft::start(&self.db(), turn.channel, &turn.speaker, self.now().ms)?;
+        let id = row.id();
+        turn.draft = Some(OpenDraft {
+            row,
+            owner: Some(self.world.clone()),
+        });
         Ok(id)
     }
 
@@ -1783,20 +1811,32 @@ impl Agent {
     }
 
     /// Store a turn's message with its text, actions and meta, and announce it.
-    fn complete(&self, turn: &mut Turn, id: MessageId, meta: &MessageMeta) -> Result<()> {
+    fn complete(
+        &self,
+        turn: &mut Turn,
+        reply: Option<MessageId>,
+        meta: &MessageMeta,
+    ) -> Result<()> {
+        let id = self.message_for(turn)?;
         let actions = (!turn.actions.is_empty())
             .then(|| serde_json::to_value(&turn.actions))
             .transpose()?;
-        let conn = self.db();
         let meta = (!meta.is_empty())
             .then(|| serde_json::to_value(meta))
             .transpose()?;
-        world::message::complete(&conn, id, &turn.text, actions.as_ref(), meta.as_ref())?;
-        let stored = world::message::get(&conn, id)?;
+        let conn = self.db();
+        let draft = turn.draft.as_mut().expect("reserved above");
+        let stored = world::atomic(&conn, |conn| {
+            let target = Self::quote(conn, turn.channel, id, reply)?;
+            draft
+                .row
+                .complete(conn, &turn.text, actions.as_ref(), meta.as_ref(), target)
+        })?;
+        draft.owner = None;
+        turn.draft = None;
+        turn.message = Some(id);
         let shown = crate::view::message(&conn, &stored, self.now().offset_min);
         drop(conn);
-        turn.message = None;
-        turn.text.clear();
         turn.actions.clear();
         self.emit_scoped(
             Event::MessageAdded(MessageAdded { message: shown }),
@@ -1842,33 +1882,39 @@ impl Agent {
     /// Mark the reply `id` as answering `target`, which a person named on a closing line.
     /// Quoting what is not in this channel, comes later, or is the message right before
     /// this one changes nothing: the line was a slip.
-    fn quote(&self, ch: ChannelId, id: MessageId, target: MessageId) -> Result<()> {
-        let conn = self.db();
-        let Ok(quoted) = message::get(&conn, target) else {
-            return Ok(());
+    fn quote(
+        conn: &world::Connection,
+        ch: ChannelId,
+        id: MessageId,
+        target: Option<MessageId>,
+    ) -> world::Result<Option<MessageId>> {
+        let Some(target) = target.filter(|target| *target < id) else {
+            return Ok(None);
         };
-        if quoted.channel != ch || target.0 >= id.0 {
-            return Ok(());
+        let quoted = match message::get(conn, target) {
+            Ok(m) => m,
+            Err(world::Error::NotFound { .. }) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        if quoted.channel != ch
+            || message::history(conn, ch, Some(id), 1)?
+                .first()
+                .is_some_and(|m| m.id == target)
+        {
+            return Ok(None);
         }
-        let latest = message::history(&conn, ch, Some(id), 1)?;
-        if latest.first().is_some_and(|m| m.id == target) {
-            return Ok(());
-        }
-        message::set_reply_to(&conn, id, target)?;
-        Ok(())
+        Ok(Some(target))
     }
 
     /// Store the turn's reply text with its actions and citations, and announce it.
     fn finish_message(&self, turn: &mut Turn) -> Result<()> {
-        if turn.wrapup || (turn.message.is_none() && turn.text.is_empty()) {
+        if turn.wrapup || (turn.draft.is_none() && turn.text.is_empty()) {
             return Ok(());
         }
         // A hand-over with nothing said first: the colleague's answer is the reply, so
         // no empty bubble stays behind.
         if turn.joined.is_some() && turn.text.trim().is_empty() {
-            if let Some(id) = turn.message.take() {
-                world::message::discard(&self.db(), id)?;
-            }
+            turn.discard_draft(&self.db())?;
             turn.text.clear();
             turn.actions.clear();
             return Ok(());
@@ -1895,7 +1941,12 @@ impl Agent {
         if turn.in_group() {
             // A model that starts by repeating the message before it word for word: the
             // copy is not this person's line.
-            let before = message::history(&self.db(), turn.channel, turn.message, 1)?;
+            let before = message::history(
+                &self.db(),
+                turn.channel,
+                turn.draft.as_ref().map(|d| d.row.id()),
+                1,
+            )?;
             if let Some(prev) = before.first().filter(|m| m.author != turn.speaker) {
                 let echo = prev.text.trim();
                 if echo.chars().count() >= 8
@@ -1926,29 +1977,18 @@ impl Agent {
                 let names = self.segment_names(self.current_segment(turn.channel)?)?;
                 turn.text = self.corpus.wording.fill("harness.offer_only", &names, &[]);
             } else {
-                if let Some(id) = turn.message.take() {
-                    world::message::discard(&self.db(), id)?;
-                }
+                turn.discard_draft(&self.db())?;
                 turn.text.clear();
                 turn.actions.clear();
                 return Ok(());
             }
-        }
-        let id = self.message_for(turn)?;
-        if let Some(target) = reply {
-            self.quote(turn.channel, id, target)?;
         }
         let meta = MessageMeta {
             cites,
             confidence: turn.level,
             ..MessageMeta::default()
         };
-        // The turn's text is complete; a later forced close reads it from here.
-        let text = turn.text.clone();
-        self.complete(turn, id, &meta)?;
-        turn.text = text;
-        turn.message = Some(id);
-        Ok(())
+        self.complete(turn, reply, &meta)
     }
 }
 

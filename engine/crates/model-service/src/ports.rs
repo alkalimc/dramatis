@@ -12,7 +12,7 @@ use async_trait::async_trait;
 use llm::Transport;
 use llm::transport::{HttpRequest, Method};
 
-use crate::http::{Http, Network, Proxy, host_port, is_loopback};
+use crate::http::{Http, Network, Proxy, host_port};
 use crate::keychain::{Cached, Store, System};
 
 /// How long a reachability probe waits for the endpoint's host.
@@ -50,6 +50,10 @@ fn failed(e: llm::Error) -> ApiError {
 }
 
 impl<S: Store + 'static> KeyStore for Keys<S> {
+    fn observe_revision(&self, revision: u64) {
+        self.0.observe_revision(revision);
+    }
+
     fn set(&self, profile: &str, key: &str) -> ApiResult<()> {
         self.0.set(profile, key).map_err(failed)
     }
@@ -158,7 +162,7 @@ impl LlmPort for Models {
             Ok(target) => target.once(),
             Err(e) => return Ok(failure(TestFailure::Key, e.to_string())),
         };
-        if !target.has_key() && !is_loopback(&profile.base_url) {
+        if !target.has_key() && !profile.is_local() {
             return Ok(failure(TestFailure::Key, "no key is stored".into()));
         }
         let request = llm::Request {
@@ -302,6 +306,11 @@ impl NetPort for Net {
     }
 
     async fn reachable(&self, base_url: &str) -> bool {
+        // A custom transport need not be backed by TCP. Never open a side
+        // connection outside it, including from an offline test runtime.
+        if matches!(self, Self::External(_)) {
+            return false;
+        }
         let Some((host, port)) = host_port(base_url) else {
             return false;
         };
@@ -361,6 +370,41 @@ mod tests {
         assert_eq!(net.get("http://x/c.png").await, Err("HTTP 503".into()));
         assert_eq!(t.sent()[0].url, "http://x/a.png");
         assert_eq!(t.sent()[0].method, Method::Get);
+    }
+
+    #[tokio::test]
+    async fn isolated_credentials_are_shared_with_the_model_client_but_not_other_runtimes() {
+        let t = Arc::new(MemoryTransport::new(
+            (0..4).map(|_| Ok(Canned::ok(br#"{"data":[{"id":"m"}]}"#))),
+        ));
+        let a = crate::Services::isolated(t.clone());
+        let b = crate::Services::isolated(t.clone());
+        let profile = local(api::endpoints::WireApi::Messages);
+        a.keys.set(&profile.name, "first").unwrap();
+        assert_eq!(a.llm.models(&profile).await.unwrap(), ["m"]);
+        a.keys.set(&profile.name, "second").unwrap();
+        assert_eq!(a.client.models(&profile).await.unwrap(), ["m"]);
+        assert!(!b.keys.exists(&profile.name).unwrap());
+        b.client.models(&profile).await.unwrap();
+        a.keys.delete(&profile.name).unwrap();
+        a.llm.models(&profile).await.unwrap();
+        for (request, expected) in t
+            .sent()
+            .iter()
+            .zip([Some("first"), Some("second"), None, None])
+        {
+            assert_eq!(
+                request
+                    .headers
+                    .iter()
+                    .find(|h| h.0 == "x-api-key")
+                    .map(|h| h.1.as_str()),
+                expected
+            );
+        }
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", server.local_addr().unwrap());
+        assert!(!a.net.reachable(&url).await);
     }
 
     #[tokio::test]

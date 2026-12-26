@@ -33,7 +33,7 @@ pub(crate) fn endpoint_error(v: &Value) -> Error {
 
 /// Chat: OpenAI-style `prompt_tokens_details.cached_tokens`, or the hit/miss pair some
 /// providers report instead. Completion tokens include reasoning.
-pub fn chat_usage(u: &Value) -> Usage {
+fn chat_usage(u: &Value) -> Usage {
     let (uncached, cached) = match (
         u.get("prompt_cache_hit_tokens"),
         u.get("prompt_cache_miss_tokens"),
@@ -56,7 +56,7 @@ pub fn chat_usage(u: &Value) -> Usage {
 }
 
 /// Responses: `input_tokens` counts cached ones too; `output_tokens` includes reasoning.
-pub fn responses_usage(u: &Value) -> Usage {
+fn responses_usage(u: &Value) -> Usage {
     let cached = n(u, "/input_tokens_details/cached_tokens");
     Usage {
         uncached_in: n(u, "/input_tokens").saturating_sub(cached),
@@ -70,7 +70,7 @@ pub fn responses_usage(u: &Value) -> Usage {
 /// Messages: `input_tokens` is only the uncached part; `output_tokens` includes thinking.
 /// Fields absent in `u` keep their value in `base`, which is how the usage of
 /// `message_start` and that of `message_delta` combine.
-pub fn messages_usage(base: Usage, u: &Value) -> Usage {
+fn messages_usage(base: Usage, u: &Value) -> Usage {
     let pick = |key: &str, old: u64| u.get(key).and_then(Value::as_u64).unwrap_or(old);
     Usage {
         uncached_in: pick("input_tokens", base.uncached_in),
@@ -111,7 +111,7 @@ pub(crate) fn decode_body(protocol: Protocol, body: &[u8]) -> Result<Response> {
     decode_response(protocol, &v)
 }
 
-pub fn decode_response(protocol: Protocol, v: &Value) -> Result<Response> {
+pub(crate) fn decode_response(protocol: Protocol, v: &Value) -> Result<Response> {
     match protocol {
         Protocol::OpenAiChat => chat_response(v),
         Protocol::OpenAiResponses => responses_response(v),
@@ -284,10 +284,8 @@ fn messages_response(v: &Value) -> Result<Response> {
 
 // ---- streams -------------------------------------------------------------------------
 
-pub use crate::stream::Sse;
-
 /// One decoder per streamed reply.
-pub struct Decoder(Inner);
+pub(crate) struct Decoder(Inner);
 
 enum Inner {
     Chat(ChatStream),

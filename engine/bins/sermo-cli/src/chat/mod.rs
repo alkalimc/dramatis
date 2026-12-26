@@ -147,14 +147,17 @@ pub fn run(folio: Option<PathBuf>, args: Args) -> Result<()> {
         if interactive
             && !args.fresh
             && args.user.is_none()
-            && setup::needs_first_run(&engine, &home).await
+            && !args.library
+            && setup::needs_first_run(&engine).await
         {
             setup::first_run(&engine, &names, &mut setup::Terminal).await;
         }
         if interactive && !args.fresh {
             setup::update_check(&engine, &names, &mut setup::Terminal).await;
-            let gap = setup::gap(&engine).await;
-            if !args.library && setup::endpoints(&engine, &names, gap, &mut setup::Terminal).await {
+            if !args.library
+                && let Ok(gap) = setup::gap(&engine).await
+                && setup::endpoints(&engine, &names, gap, &mut setup::Terminal).await
+            {
                 println!(
                     "{}",
                     header(&engine, &names, &folio, &home, args.fresh).await
@@ -162,7 +165,13 @@ pub fn run(folio: Option<PathBuf>, args: Args) -> Result<()> {
             }
         }
         let intro = intro_lines(&names);
-        let missing = setup::gap(&engine).await != setup::Gap::None;
+        let missing = match setup::gap(&engine).await {
+            Ok(gap) => gap != setup::Gap::None,
+            Err(e) => {
+                eprintln!("{}", names.api_error(&e));
+                true
+            }
+        };
         let mut session = Session::new(
             engine,
             bridge,

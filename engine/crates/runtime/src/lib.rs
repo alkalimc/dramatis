@@ -12,7 +12,7 @@ use application::{
     params::Params,
     tracking::{Seen, Tracking},
 };
-use llm::Transport;
+pub use model_service::Services;
 
 pub use agent_bridge::{AgentBridge, Call, Frontend, diag};
 
@@ -27,17 +27,16 @@ pub struct Runtime {
 /// where background failures go.
 #[derive(Default)]
 pub struct Options {
-    /// `None`: HTTP.
-    pub transport: Option<Arc<dyn Transport>>,
-    /// Override the agent credential reader; `None`: the keychain only.
-    pub keys: Option<Arc<dyn model::Keys>>,
+    /// Supply a complete alternate backend. Settings and sessions must use
+    /// the same account store and transport. None selects the system services.
+    pub services: Option<Services>,
     /// Collect background failures instead of printing them.
     pub quiet: bool,
     /// Which front end this is; the host explains only that one's operations.
     pub frontend: Frontend,
     /// The password of the current save, when it is encrypted and the front end has it
     /// (e.g. reopening the desktop runtime after a corpus switch).
-    pub password: Option<String>,
+    pub password: Option<application::engine::ReopenPassword>,
     /// What to do when the engine asks to be opened again (a corpus was chosen); `None`:
     /// nothing, the front end asks the user to restart.
     pub restart: Option<Arc<dyn Fn() + Send + Sync>>,
@@ -57,7 +56,10 @@ impl Runtime {
         options: Options,
     ) -> ApiResult<Self> {
         let (params, agent_params) = configuration(&home, folio.is_some())?;
-        let services = model_service::connect(options.transport, &home.network())?;
+        let services = match options.services {
+            Some(services) => services,
+            None => model_service::connect(None, &home.network())?,
+        };
         let plugins = Arc::new(plugin::Host::for_client(
             home.plugins(),
             Some(home.logs()),
@@ -71,7 +73,7 @@ impl Runtime {
         });
         let mut ports = Ports {
             llm: services.llm,
-            keys: services.keys.clone(),
+            keys: services.keys,
             net: services.net,
             sink: sink.clone(),
             seen,
@@ -100,10 +102,7 @@ impl Runtime {
                     agent: agent_params,
                     logs: home.logs(),
                 },
-                models: match options.keys {
-                    Some(keys) => services.client.with_keys(keys),
-                    None => services.client,
-                },
+                models: services.client,
                 sink,
                 clock: ports.clock.clone(),
                 quiet: options.quiet,

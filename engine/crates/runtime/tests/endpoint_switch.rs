@@ -1,7 +1,7 @@
 //! Two clients share one home and credential store. Exercise the real background
 //! reply path without opening a socket or consulting the system keychain.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use agent_bridge::{AgentBridge, BridgeParts};
@@ -25,9 +25,14 @@ data: [DONE]
 struct Keys {
     key: Mutex<Option<Secret>>,
     reads: AtomicUsize,
+    revision: AtomicU64,
 }
 
 impl KeyStore for Keys {
+    fn observe_revision(&self, revision: u64) {
+        self.revision.store(revision, Ordering::Relaxed);
+    }
+
     fn set(&self, profile: &str, key: &str) -> ApiResult<()> {
         assert_eq!(profile, PROFILE);
         *self.key.lock().unwrap() = Some(Secret::new(key));
@@ -174,4 +179,23 @@ async fn an_unchanged_server_can_use_the_new_key_for_a_background_reply() {
     assert!(sent[0].headers.iter().any(|(name, value)| {
         name.eq_ignore_ascii_case("authorization") && value == "Bearer synthetic"
     }));
+}
+
+#[tokio::test]
+async fn every_key_rotation_is_visible_without_a_configuration_change() {
+    let clients = Clients::open().await;
+    let path = clients.reader.home().endpoints();
+    let config = std::fs::read(&path).unwrap();
+    for key in ["first", "second"] {
+        let before = clients.keys.revision.load(Ordering::Relaxed);
+        clients
+            .writer
+            .set_key(PROFILE.into(), key.into())
+            .await
+            .unwrap();
+        clients.keys.revision.store(before, Ordering::Relaxed);
+        assert!(clients.reader.endpoints().await.unwrap().profiles[0].has_key);
+        assert!(clients.keys.revision.load(Ordering::Relaxed) > before);
+        assert_eq!(std::fs::read(&path).unwrap(), config);
+    }
 }

@@ -102,10 +102,6 @@ class Reply:
     wasted: Usage = field(default_factory=Usage)
 
 
-def usage_of(raw: Any, wire: str) -> Usage:
-    return _usage(llm.usage_of(wire, raw))
-
-
 def parse_output(text: str) -> dict[str, Any]:
     return llm.parse_json(text)
 
@@ -130,7 +126,7 @@ class Client:
                  clock: Callable[[], float] | None = None,
                  sleep: Callable[[float], None] | None = None,
                  on_limit: Callable[[str], None] | None = None) -> None:
-        self.target = target
+        self._target = target
         #: Told about each rate-limit pause, so a long wait is visible in the run log.
         self.on_limit = on_limit
         self.retries = max(1, retries)
@@ -139,7 +135,6 @@ class Client:
         self.clock, self.sleep = self.gate.clock, self.gate.sleep
         self.wait = wait
         self.transport = transport
-        self.endpoint = target.profile.bind(target.role.model, target.key)
 
     def close(self) -> None:
         """Nothing is held open between calls; kept so callers can `with` a client."""
@@ -150,11 +145,8 @@ class Client:
     def __exit__(self, *exc: object) -> None:
         self.close()
 
-    def body(self, system: str, user: str, schema: dict, name: str) -> tuple[str, dict]:
-        return request(self.endpoint, self.target.role, system, user, schema, name)
-
     def call(self, system: str, user: str, schema: dict, name: str = "persona") -> Reply:
-        req = llm_request(system, user, schema, name, self.target.role)
+        req = llm_request(system, user, schema, name, self._target.role)
         wasted = Usage()
         attempts = 0
         last: Exception | None = None
@@ -167,7 +159,7 @@ class Client:
             self.gate.wait()
             try:
                 # One attempt at a time: attempts and rate-limit waits are counted here.
-                resp = llm.complete(self.endpoint, req, transport=self.transport, retries=1)
+                resp = llm.complete(self._target.endpoint, req, transport=self.transport, retries=1)
             except llm.LlmError as exc:
                 if exc.status == 429:
                     now = self.clock()

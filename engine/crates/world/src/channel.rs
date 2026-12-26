@@ -629,12 +629,13 @@ pub fn delete_group(conn: &Connection, channel: ChannelId, now: i64) -> Result<(
             return Err(Error::Invalid(format!("channel {channel} is not a group")));
         }
         conn.execute(
-            "UPDATE channel SET deleted_at = ?2 WHERE id = ?1",
+            "UPDATE channel SET deleted_at = ?2, read_up_to = NULL WHERE id = ?1",
             (channel, now),
         )?;
         crate::log::forget(conn, channel)?;
         crate::scene::prune(conn, channel, MessageId(0))?;
         conn.execute("DELETE FROM message WHERE channel = ?1", [channel])?;
+        crate::picture::drop_orphans(conn)?;
         conn.execute(
             "UPDATE session SET closed_at = ?2 WHERE channel = ?1 AND closed_at IS NULL",
             (channel, now),

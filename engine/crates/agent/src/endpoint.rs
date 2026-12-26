@@ -1,7 +1,6 @@
 //! Resolve the selected role and its pricing for the session.
 
 use api::endpoints::{Endpoints, Model, Profile};
-pub use model::{Keys, StaticKeys};
 use world::quota::Prices;
 
 use crate::error::{Error, Result};

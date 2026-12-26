@@ -2,7 +2,6 @@
 //! the app). SQLite's `data_version` changes on this connection only when a different
 //! connection committed, so one pragma every few seconds says whether to look further.
 
-use std::collections::HashSet;
 use std::sync::Mutex;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -77,7 +76,7 @@ impl Engine {
         if self.check_open_file() {
             return Ok(0);
         }
-        let (delivery, page) = {
+        let (delivery, messages, facts, mut channels) = {
             let open = self.save.lock().unwrap_or_else(|e| e.into_inner());
             if open.is_empty()
                 || self.locked.load(Ordering::Relaxed)
@@ -96,8 +95,9 @@ impl Engine {
                 self.ports.seen.take_rewound();
                 return Ok(0);
             };
-            if let Some(floor) = self.ports.seen.take_rewound() {
-                watch.cursor.message = watch.cursor.message.min(floor);
+            if self.ports.seen.take_rewound() {
+                // A local deletion also needs reconciliation when SQLite's
+                // connection-local version has not advanced.
                 watch.dirty = true;
             }
             if (previous == version && !watch.dirty) || !self.ports.agent.idle() {
@@ -105,8 +105,8 @@ impl Engine {
             }
             // A failed read must leave the cursor and version available for retry.
             let page = watch.cursor.read(&self.w(), BATCH).map_err(world_err)?;
-            if page.next.message < watch.cursor.message {
-                self.ports.seen.forget_above(page.next.message);
+            if page.next.last_message() < watch.cursor.last_message() {
+                self.ports.seen.forget_above(page.next.last_message());
             }
             watch.version = Some(version);
             watch.cursor = page.next;
@@ -117,16 +117,16 @@ impl Engine {
                     watch: &self.watch,
                     generation: watch.generation,
                 },
-                page,
+                page.messages,
+                page.facts,
+                page.refresh,
             )
         };
 
         let offset = self.now().offset_min;
         let mut announced = 0;
-        let mut channels = HashSet::new();
-        let mut changes = Vec::new();
-        for m in page.messages {
-            if self.ports.seen.announced(m.id, m.channel) {
+        for m in messages {
+            if self.ports.seen.announced(&m) {
                 continue;
             }
             // A view may resolve a quote, migrate a legacy picture, or load a
@@ -138,18 +138,20 @@ impl Engine {
                 }
                 convert::message(&self.w(), &m, offset)
             };
-            if channels.insert(m.channel) {
-                changes.push(WorldChange::Channel {
-                    id: view.channel.clone(),
-                });
-            }
+            channels.insert(m.channel);
             self.emit(Event::MessageAdded(MessageAdded { message: view }));
             announced += 1;
         }
-        if announced > 0 {
+        let mut changes: Vec<_> = channels
+            .into_iter()
+            .map(|channel| WorldChange::Channel {
+                id: convert::channel_id(channel),
+            })
+            .collect();
+        if !changes.is_empty() {
             changes.push(WorldChange::Digest);
         }
-        changes.extend(page.facts.into_iter().map(|id| WorldChange::Fact {
+        changes.extend(facts.into_iter().map(|id| WorldChange::Fact {
             id: convert::fact_id(id),
         }));
         if delivery.current() {
@@ -213,8 +215,9 @@ impl Engine {
 
     pub(super) async fn watch_every(engine: std::sync::Weak<Self>, period: Duration) {
         let mut failing = false;
+        // Establish the documented first-look baseline immediately. Sleep
+        // between polls without retaining a strong reference to the engine.
         loop {
-            tokio::time::sleep(period).await;
             let Some(engine) = engine.upgrade() else {
                 return;
             };
@@ -237,6 +240,7 @@ impl Engine {
                 }
                 failing = failure.is_some();
             }
+            tokio::time::sleep(period).await;
         }
     }
 }

@@ -8,6 +8,8 @@ use api::endpoints::WireApi;
 use api::port::Recorder;
 
 mod endpoint_edits;
+mod external_history;
+mod interface;
 
 static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
@@ -50,7 +52,8 @@ fn fixture() -> TempFolio {
             "wording",
             r#"{"user.you":"Doc","host.name":"Host","menu.app":"Dramatis",
                 "cli.about.title":"Dramatis {version}","cli.banner":"dramatis {version} by {author}",
-                "location.source.fixed":"Use DRAMATIS_HOME","custom":"Dramatis"}"#,
+                "location.source.fixed":"Use DRAMATIS_HOME","custom":"Dramatis",
+                "harness.rules":"agent instruction","tool.search":"tool description"}"#,
         )
         .manifest("template_shapes", r#"{"card":"profile","talk":"dialogue"}"#)
         .manifest("clock.year_offset", "1000")
@@ -435,7 +438,7 @@ async fn interface_language_is_the_homes_and_applies_at_once() {
 }
 
 #[test]
-fn english_keeps_names_and_model_facing_wording() {
+fn english_keeps_names_and_gender_labels() {
     let all: BTreeMap<String, String> = [
         ("host.name", "H"),
         ("org.name", "O"),
@@ -451,16 +454,16 @@ fn english_keeps_names_and_model_facing_wording() {
     .into_iter()
     .map(|(k, v)| (k.to_owned(), v.to_owned()))
     .collect();
-    let kept: Vec<_> = english_entries(&all).into_keys().collect();
+    let kept: Vec<_> = interface_entries(&all, InterfaceLanguage::English)
+        .into_keys()
+        .collect();
     assert_eq!(
         kept,
         [
             "gender.facet",
-            "harness.x",
             "host.name",
             "lang.corpus",
             "org.name",
-            "tool.search",
             "user.title"
         ]
     );
@@ -619,7 +622,13 @@ async fn endpoints_round_trip_through_the_file_and_the_keychain() {
     assert!(!serde_json::to_string(&view).unwrap().contains("sk-secret"));
     let file = std::fs::read_to_string(e.home.endpoints()).unwrap();
     assert!(!file.contains("sk-secret"));
-    assert_eq!(Endpoints::from_toml(&file).unwrap().roles, view.roles);
+    assert_eq!(
+        Endpoints::from_toml(&file)
+            .unwrap()
+            .roles
+            .map(RolesView::from),
+        view.roles
+    );
 
     // A profile in use cannot be removed; renaming moves roles and key along.
     assert_eq!(
@@ -2409,7 +2418,7 @@ async fn a_save_switch_forgets_both_announced_ids_and_pending_rewinds() {
     e.new_save("second".into()).await.unwrap();
     e.switch_save("second".into()).await.unwrap();
     assert!(!e.ports.seen.has(&first.id.0));
-    assert_eq!(e.ports.seen.take_rewound(), None);
+    assert!(!e.ports.seen.take_rewound());
     let ch = e.open_direct(id("amy")).await.unwrap();
     e.poll_external().unwrap();
     r.events.take();
@@ -2664,6 +2673,19 @@ async fn the_bio_is_trimmed_bounded_and_rolls_the_logs_over_when_it_changes() {
 
 /// A second engine on the same home, as a restarted process would be.
 fn reopen(r: &Rig, password: Option<&str>) -> Engine {
+    let password = password.map(|value| {
+        let Start::Open(save) = r.engine.home().start_save() else {
+            panic!("a password requires a selected save");
+        };
+        ReopenPassword {
+            path: r.engine.home().save_path(&save),
+            value: value.to_owned(),
+        }
+    });
+    reload(r, password)
+}
+
+fn reload(r: &Rig, password: Option<ReopenPassword>) -> Engine {
     let ports = Ports {
         agent: r.spy.clone(),
         clock: Arc::new(FixedClock(at("2026-03-05T12:00:00+00:00"))),
@@ -2673,9 +2695,61 @@ fn reopen(r: &Rig, password: Option<&str>) -> Engine {
         r.engine.home().clone(),
         Some(r._folio.path().to_path_buf()),
         ports,
-        password.map(str::to_owned),
+        password,
     )
     .unwrap()
+}
+
+#[tokio::test]
+async fn reload_password_belongs_to_one_home_and_save_even_if_the_password_matches() {
+    let r = rig();
+    let desktop = &r.engine;
+    desktop
+        .set_password(None, Some("shared".into()))
+        .await
+        .unwrap();
+    let terminal = reload(&r, desktop.open_password());
+    assert!(!terminal.app_status().await.unwrap().locked);
+    terminal.new_save("other".into()).await.unwrap();
+    terminal.switch_save("other".into()).await.unwrap();
+    let plain = reload(&r, desktop.open_password());
+    assert_eq!(plain.open_save(), "other");
+    assert!(plain.open_password().is_none());
+    assert!(!plain.app_status().await.unwrap().locked);
+    drop(plain);
+    terminal
+        .set_password(None, Some("shared".into()))
+        .await
+        .unwrap();
+    assert!(
+        reload(&r, desktop.open_password())
+            .app_status()
+            .await
+            .unwrap()
+            .locked
+    );
+    assert!(
+        !reload(&r, terminal.open_password())
+            .app_status()
+            .await
+            .unwrap()
+            .locked
+    );
+    let other = rig();
+    other
+        .engine
+        .set_password(None, Some("shared".into()))
+        .await
+        .unwrap();
+    assert!(
+        reload(&other, desktop.open_password())
+            .app_status()
+            .await
+            .unwrap()
+            .locked
+    );
+    desktop.log_out().await.unwrap();
+    assert!(desktop.open_password().is_none());
 }
 
 #[tokio::test]
@@ -3299,7 +3373,7 @@ async fn the_first_run_form_writes_a_valid_endpoints_file_and_the_key_to_the_key
 }
 
 #[tokio::test]
-async fn history_carries_the_picture_and_marks_a_lost_one() {
+async fn history_and_search_show_stored_pictures_without_importing_old_paths() {
     let r = rig();
     let e = &r.engine;
     let direct = e.open_direct(id("amy")).await.unwrap();
@@ -3308,12 +3382,19 @@ async fn history_carries_the_picture_and_marks_a_lost_one() {
     std::fs::create_dir_all(&dir).unwrap();
     let kept = dir.join("kept.png");
     std::fs::write(&kept, b"\x89PNG\r\n\x1a\nold").unwrap();
+    let outside = e.home.root().join("private.png");
+    std::fs::write(&outside, b"\x89PNG\r\n\x1a\nprivate").unwrap();
+    let old = serde_json::json!({
+        "file": kept,
+        "cites": [{"future": {"evidence": [1, 2]}}],
+        "future": {"tags": ["preserve"]}
+    });
     {
         let w = e.w();
         let hash = world::picture::put(&w, "image/png", b"\x89PNG\r\n\x1a\nnew").unwrap();
         let say = |text: &str, meta: serde_json::Value, at: i64| {
             world::message::append(&w, ch, &world::Actor::User, text, None, Some(&meta), at)
-                .unwrap();
+                .unwrap()
         };
         say("stored", serde_json::json!({ "picture": hash }), 1);
         // The blob is gone from the save.
@@ -3322,8 +3403,8 @@ async fn history_carries_the_picture_and_marks_a_lost_one() {
             serde_json::json!({ "picture": "0".repeat(64) }),
             2,
         );
-        // An older build left files: one still there, one not, one not a picture.
-        say("file kept", serde_json::json!({ "file": kept }), 3);
+        // The save can name a readable picture anywhere on this computer.
+        let original = say("file kept", old.clone(), 3);
         say(
             "file gone",
             serde_json::json!({ "file": dir.join("none.png") }),
@@ -3335,7 +3416,11 @@ async fn history_carries_the_picture_and_marks_a_lost_one() {
             serde_json::json!({ "file": dir.join("page.html") }),
             5,
         );
+        say("file outside", serde_json::json!({ "file": outside }), 6);
+        let reply = say("quoted", serde_json::json!({}), 7);
+        world::message::set_reply_to(&w, reply, original).unwrap();
     }
+    let before = e.w().total_changes();
     let shown = |m: &Message| m.attachment.as_ref().map(|a| a.path.clone());
     let msgs = e.history(direct.clone(), None, 10).await.unwrap();
     let by = |t: &str| msgs.iter().find(|m| m.text == t).unwrap();
@@ -3349,15 +3434,29 @@ async fn history_carries_the_picture_and_marks_a_lost_one() {
         (shown(by("blob lost")), by("blob lost").picture_lost),
         (None, true)
     );
-    assert!(shown(by("file kept")).is_some() && !by("file kept").picture_lost);
-    for t in ["file gone", "file junk"] {
+    assert!(by("quoted").reply.as_ref().unwrap().has_picture);
+    for t in ["file kept", "file gone", "file junk", "file outside"] {
         assert_eq!((shown(by(t)), by(t).picture_lost), (None, true), "{t}");
     }
 
-    // The file's bytes now live in the save: removing the file changes nothing.
-    std::fs::remove_file(&kept).unwrap();
-    let again = e.history(direct, None, 10).await.unwrap();
-    assert_eq!(shown(&again[2]), shown(by("file kept")));
+    // Even when a missing file appears, only an explicit import may read it.
+    std::fs::rename(&kept, dir.join("none.png")).unwrap();
+    let hits = e.search_messages("file".into()).await.unwrap();
+    assert_eq!(hits.len(), 4);
+    assert!(
+        hits.iter()
+            .all(|m| m.attachment.is_none() && m.picture_lost)
+    );
+    let w = e.w();
+    assert_eq!(w.total_changes(), before);
+    assert_eq!(world::picture::usage(&w).unwrap().0, 1);
+    let row =
+        |text| world::message::get(&w, convert::world_message(&by(text).id).unwrap()).unwrap();
+    assert_eq!(row("file kept").attachment, Some(old));
+    assert_eq!(
+        row("file gone").attachment,
+        Some(serde_json::json!({ "file": dir.join("none.png") }))
+    );
 }
 
 #[tokio::test]
@@ -4942,4 +5041,70 @@ actions=["conversation.interject"]
     assert!(e.permits(&call));
     world::channel::set_mode(&e.w(), group, world::Mode::Disabled).unwrap();
     assert!(!e.permits(&call));
+}
+
+#[tokio::test]
+async fn failed_settings_save_keeps_the_entire_previous_snapshot_and_does_not_rename() {
+    let r = rig();
+    let e = &r.engine;
+    let before = e.settings().await.unwrap();
+    e.w()
+        .execute_batch(
+            "CREATE TEMP TRIGGER block_last BEFORE INSERT ON settings
+        WHEN NEW.key = 'user.introduced' BEGIN SELECT RAISE(ABORT,'full'); END;",
+        )
+        .unwrap();
+    let mut after = before.clone();
+    after.user_name = Some("Ada".into());
+    after.bio = Some("Hello".into());
+    after.birthday = Some(MonthDay { month: 2, day: 29 });
+    after.notifications = !after.notifications;
+    after.quiet_hours = None;
+    assert!(e.update_settings(after).await.is_err());
+    assert_eq!(e.settings().await.unwrap(), before);
+    assert!(!r.spy.calls.lock().unwrap().iter().any(|c| c == "rename"));
+}
+
+#[tokio::test]
+async fn failed_offer_rolls_back_and_other_clients_preserve_sibling_offers() {
+    let r = rig();
+    let e = &r.engine;
+    let direct = e.open_direct(id("amy")).await.unwrap();
+    let offer = |purpose: &str| ToolAction::CreateGroup {
+        members: vec![person_ref("amy"), person_ref("kal")],
+        channel: None,
+        purpose: Some(purpose.into()),
+    };
+    let mid = offer_message(e, &direct, &[offer("a"), offer("b")]);
+    let other = reopen(&r, None);
+    e.w()
+        .execute_batch(
+            "CREATE TEMP TRIGGER block_link BEFORE UPDATE OF tool_calls ON message
+        BEGIN SELECT RAISE(ABORT,'full'); END;",
+        )
+        .unwrap();
+    let groups = || {
+        world::channel::list(&e.w())
+            .unwrap()
+            .into_iter()
+            .filter(|c| c.kind == world::ChannelKind::Group)
+            .count()
+    };
+    let before = groups();
+    assert!(e.open_offer(mid.clone(), 0).await.is_err());
+    assert_eq!(groups(), before);
+    e.w().execute_batch("DROP TRIGGER block_link").unwrap();
+    let a = other.open_offer(mid.clone(), 0).await.unwrap();
+    let b = e.open_offer(mid.clone(), 1).await.unwrap();
+    assert_ne!(a, b);
+    assert_eq!(groups(), before + 2);
+    let raw = world::message::get(&e.w(), convert::world_message(&mid).unwrap())
+        .unwrap()
+        .tool_calls
+        .unwrap();
+    assert_eq!(raw[0]["channel"], serde_json::json!(a));
+    assert_eq!(raw[1]["channel"], serde_json::json!(b));
+    assert_eq!(other.open_offer(mid.clone(), 1).await.unwrap(), b);
+    assert_eq!(e.open_offer(mid, 0).await.unwrap(), a);
+    assert_eq!(groups(), before + 2);
 }

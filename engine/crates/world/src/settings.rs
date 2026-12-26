@@ -19,6 +19,46 @@ pub const INTENSITY: &str = "intensity";
 pub const QUIET_HOURS: &str = "quiet_hours";
 pub const NOTIFICATIONS: &str = "notifications";
 
+/// The settings edited together in both clients. Missing quiet hours are
+/// distinct from the seed's default, so a user can switch them off explicitly.
+pub struct Preferences {
+    pub user_name: Option<String>,
+    pub birthday: Option<MonthDay>,
+    pub bio: Option<String>,
+    pub quiet_hours: Option<QuietHours>,
+    pub notifications: bool,
+}
+
+impl Preferences {
+    pub fn read(conn: &Connection, seed: &Seed) -> Result<Self> {
+        crate::snapshot(conn, |db| {
+            Ok(Self {
+                user_name: user_name(db)?,
+                birthday: user_birthday(db)?,
+                bio: user_bio(db)?,
+                quiet_hours: quiet_hours(db, seed)?,
+                notifications: notifications(db)?,
+            })
+        })
+    }
+
+    /// Return whether the prompt prefix changed, only after a successful commit.
+    pub fn save(&self, conn: &Connection) -> Result<bool> {
+        crate::atomic(conn, |db| {
+            let renamed = set_user_name(db, self.user_name.as_deref())?;
+            let rebio = set_user_bio(db, self.bio.as_deref())?;
+            match &self.birthday {
+                Some(d) => set(db, USER_BIRTHDAY, d)?,
+                None => unset(db, USER_BIRTHDAY)?,
+            }
+            set(db, QUIET_HOURS, &self.quiet_hours)?;
+            set(db, NOTIFICATIONS, &self.notifications)?;
+            set(db, USER_INTRODUCED, &true)?;
+            Ok(renamed || rebio)
+        })
+    }
+}
+
 /// Prefix of the per-person read-aloud voice keys.
 const VOICE_PREFIX: &str = "voice.";
 

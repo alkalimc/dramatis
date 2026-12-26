@@ -13,16 +13,16 @@ use serde_json::{Map, Value, json};
 use crate::error::{Error, Result};
 use crate::types::{Effort, Endpoint, Message, Part, Protocol, Request, Role, ToolChoice};
 
-pub const ANTHROPIC_VERSION: &str = "2023-06-01";
+const ANTHROPIC_VERSION: &str = "2023-06-01";
 /// Messages requires `max_tokens`; thinking counts against it.
-pub const DEFAULT_MAX_OUTPUT: u32 = 32_000;
+const DEFAULT_MAX_OUTPUT: u32 = 32_000;
 /// Explicit breakpoints on the messages protocol.
 const MESSAGES_BREAKPOINTS: u8 = 4;
 
 /// One request, ready for a transport. `headers` never carries the secret: the
 /// transport adds it with [`auth_headers`].
 #[derive(Clone, PartialEq, Eq)]
-pub struct Rendered {
+pub(crate) struct Rendered {
     pub url: String,
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
@@ -34,40 +34,6 @@ impl std::fmt::Debug for Rendered {
             .field("body_len", &self.body.len())
             .finish_non_exhaustive()
     }
-}
-
-/// Strict inspection of a request for one wire. The client also accepts
-/// histories from other wires and more cache hints than a provider allows.
-pub fn render(ep: &Endpoint, req: &Request) -> Result<Rendered> {
-    render_strict(ep, req, false)
-}
-
-/// The same request asking for a stream of events.
-pub fn render_stream(ep: &Endpoint, req: &Request) -> Result<Rendered> {
-    render_strict(ep, req, true)
-}
-
-fn render_strict(ep: &Endpoint, req: &Request, stream: bool) -> Result<Rendered> {
-    for part in req.messages.iter().flat_map(|m| &m.parts) {
-        if let Part::Native(v) = part
-            && !accepts_native(ep.protocol, v)
-        {
-            return Err(Error::ForeignNative {
-                kind: v["type"].as_str().unwrap_or_default().to_owned(),
-                protocol: ep.protocol,
-            });
-        }
-    }
-    if ep.protocol == Protocol::AnthropicMessages
-        && breakpoints(ep) > 0
-        && excess_marks(ep, req) > 0
-    {
-        return Err(Error::Invalid(format!(
-            "cache marks and the automatic breakpoint exceed the {} allowed",
-            breakpoints(ep)
-        )));
-    }
-    render_for_send(ep, req, stream)
 }
 
 pub(crate) fn render_for_send(ep: &Endpoint, req: &Request, stream: bool) -> Result<Rendered> {
@@ -95,7 +61,7 @@ pub(crate) fn protocol_headers(ep: &Endpoint) -> Vec<(String, String)> {
 }
 
 /// The authentication headers of an endpoint; empty for a keyless one.
-pub fn auth_headers(ep: &Endpoint) -> Vec<(String, String)> {
+pub(crate) fn auth_headers(ep: &Endpoint) -> Vec<(String, String)> {
     if ep.key.is_empty() {
         return Vec::new();
     }
@@ -109,7 +75,7 @@ pub fn auth_headers(ep: &Endpoint) -> Vec<(String, String)> {
 }
 
 /// Serialise with every object's keys sorted, whatever the `serde_json` features say.
-pub fn to_bytes(mut v: Value) -> Vec<u8> {
+pub(crate) fn to_bytes(mut v: Value) -> Vec<u8> {
     v.sort_all_objects();
     serde_json::to_vec(&v).expect("json values serialise")
 }

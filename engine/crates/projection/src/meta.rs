@@ -33,11 +33,8 @@ pub struct MessageMeta {
     pub service: bool,
     /// Hash of the picture the user attached, which lives in the save (`world::picture`).
     pub picture: Option<String>,
-    /// The picture is gone and cannot be shown.
+    /// The picture is unavailable in the save.
     pub picture_lost: bool,
-    /// A picture an older build kept as a file at this path; moved into the save on first
-    /// sight (or marked lost when the file is gone).
-    pub file: Option<String>,
 }
 
 impl MessageMeta {
@@ -65,38 +62,19 @@ impl MessageMeta {
             original_at: v["original_at"].as_i64(),
             service: v["service"].as_bool().unwrap_or_default(),
             picture: string("picture"),
-            picture_lost: v["picture_lost"].as_bool().unwrap_or_default(),
-            file: string("file"),
+            // Only an explicit migration can resolve an old file reference.
+            // It stays in the original row so a later import can retry it.
+            picture_lost: v["picture_lost"].as_bool().unwrap_or_default()
+                || (v["file"].is_string() && !v["picture"].is_string()),
         }
     }
 }
 
-/// A message's picture for the UI: a `data:` URL, and whether it was lost. A picture still
-/// named by file is moved into the save here, once.
+/// Only bytes already inside the save can become a picture in the UI.
 pub(crate) fn picture_of(
     conn: &world::Connection,
-    m: &world::message::Message,
-    meta: &mut MessageMeta,
+    meta: &MessageMeta,
 ) -> (Option<api::types::MediaFile>, bool) {
-    if let Some(path) = meta.file.take() {
-        let found = std::fs::metadata(&path)
-            .is_ok_and(|f| f.len() <= media::UPLOAD_MAX as u64)
-            .then(|| std::fs::read(&path).ok())
-            .flatten()
-            .and_then(|b| media::image_ext(&b).map(|e| (media::image_mime(e), b)));
-        match found.and_then(|(mime, b)| world::picture::put(conn, mime, &b).ok()) {
-            Some(hash) => meta.picture = Some(hash),
-            None => meta.picture_lost = true,
-        }
-        // Only replace the storage fields. Serializing the projection
-        // would strip unknown fields, including nested citation metadata.
-        if let Some(mut value) = m.attachment.clone().filter(|v| v.is_object()) {
-            value["file"] = serde_json::Value::Null;
-            value["picture"] = serde_json::json!(meta.picture);
-            value["picture_lost"] = meta.picture_lost.into();
-            let _ = world::message::set_attachment(conn, m.id, &value);
-        }
-    }
     if meta.picture_lost {
         return (None, true);
     }

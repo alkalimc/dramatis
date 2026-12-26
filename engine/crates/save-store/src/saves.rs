@@ -222,7 +222,7 @@ pub fn changes(saved: &VersionStamp, running: &VersionStamp) -> Vec<VersionChang
 
 pub use projection::compatibility::stamp_view;
 
-fn sidecar(path: &Path, suffix: &str) -> PathBuf {
+pub(crate) fn sidecar(path: &Path, suffix: &str) -> PathBuf {
     let mut file = path.as_os_str().to_owned();
     file.push(suffix);
     file.into()
@@ -382,7 +382,7 @@ impl<'a> LockedSave<'a> {
             }
             Some(next)
         };
-        move_files(&src, &dest)?;
+        move_group(&src, &dest, destination.is_none())?;
         if let Some(next) = destination {
             std::mem::replace(&mut self.lock, next).retire();
         } else {
@@ -401,21 +401,90 @@ impl<'a> LockedSave<'a> {
     }
 }
 
-fn move_files(src: &Path, dest: &Path) -> ApiResult<()> {
+// Move the database last so its new name is visible only with its journals.
+const SAVE_FILES: [&str; 4] = ["-wal", "-shm", "-journal", ""];
+
+pub(crate) fn vacant(path: &Path) -> ApiResult<()> {
+    for suffix in SAVE_FILES {
+        match sidecar(path, suffix).symlink_metadata() {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+            Err(e) => return Err(io(e)),
+            Ok(_) => return Err(ApiError::Exists),
+        }
+    }
+    Ok(())
+}
+
+fn move_one(from: &Path, to: &Path, case_only: bool) -> ApiResult<()> {
+    if case_only {
+        if !same_file(from, to) {
+            return Err(ApiError::Exists);
+        }
+        return std::fs::rename(from, to).map_err(io);
+    }
+    // Use the same exclusive rename as staged publication. A failed move
+    // must NEVER let TempPath remove an existing save when it drops.
+    let mut original = tempfile::TempPath::try_from_path(from).map_err(io)?;
+    original.disable_cleanup(true);
+    original
+        .persist_noclobber(to)
+        .map_err(|e| match e.error.kind() {
+            std::io::ErrorKind::AlreadyExists => ApiError::Exists,
+            _ => io(e.error),
+        })?;
+    Ok(())
+}
+
+pub(crate) fn move_files(src: &Path, dest: &Path) -> ApiResult<()> {
+    move_group(src, dest, false)
+}
+
+fn move_group(src: &Path, dest: &Path, case_only: bool) -> ApiResult<()> {
+    if !case_only {
+        // Also reject orphaned journals absent from the source group.
+        vacant(dest)?;
+    }
     let mut moved = Vec::new();
-    for suffix in ["-wal", "-shm", "-journal", ""] {
+    let result = SAVE_FILES.into_iter().try_for_each(|suffix| {
         let from = sidecar(src, suffix);
-        if !suffix.is_empty() && !from.exists() {
-            continue;
-        }
         let to = sidecar(dest, suffix);
-        if let Err(error) = std::fs::rename(&from, &to) {
-            for (old, new) in moved.into_iter().rev() {
-                std::fs::rename(new, old).map_err(io)?;
+        match from.symlink_metadata() {
+            Err(e) if !suffix.is_empty() && e.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(());
             }
-            return Err(io(error));
+            Err(e) => return Err(io(e)),
+            Ok(m) if !m.is_file() => return Err(invalid("path")),
+            Ok(_) => (),
         }
+        move_one(&from, &to, case_only)?;
         moved.push((from, to));
+        Ok(())
+    });
+    if let Err(error) = result {
+        let mut failures = Vec::new();
+        for (old, new) in moved.into_iter().rev() {
+            if let Err(e) = move_one(&new, &old, case_only) {
+                failures.push(format!("{} -> {} ({e})", new.display(), old.display()));
+            }
+        }
+        if !failures.is_empty() {
+            return Err(io(format!(
+                "{error}. Could not restore {}",
+                failures.join(", ")
+            )));
+        }
+        return Err(error);
+    }
+    // A publisher may have claimed the old name, or a filesystem without
+    // exclusive rename may have linked the destination without unlinking the
+    // source. Keep the complete group together instead of returning a journal
+    // to a different database.
+    if !case_only && let Err(e) = vacant(src) {
+        return Err(io(format!(
+            "{} is not vacant after moving to {} ({e})",
+            src.display(),
+            dest.display()
+        )));
     }
     Ok(())
 }
@@ -631,6 +700,18 @@ mod tests {
         ] {
             assert!(!valid_name(bad), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn exclusive_moves_keep_both_files_on_conflict() {
+        let dir = tempfile::tempdir().unwrap();
+        let from = dir.path().join("original");
+        let to = dir.path().join("claimed");
+        std::fs::write(&from, "old").unwrap();
+        std::fs::write(&to, "other").unwrap();
+        assert_eq!(move_one(&from, &to, false), Err(ApiError::Exists));
+        assert_eq!(std::fs::read_to_string(&from).unwrap(), "old");
+        assert_eq!(std::fs::read_to_string(&to).unwrap(), "other");
     }
 
     #[test]

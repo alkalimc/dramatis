@@ -126,7 +126,7 @@ impl StreamState {
 /// Incremental Server-Sent Events parser. Each byte is scanned once, even if a
 /// large event spans many chunks. Only the current line and event are buffered.
 #[derive(Debug, Default)]
-pub struct Sse {
+pub(crate) struct Sse {
     line: Vec<u8>,
     data: Vec<u8>,
     started: bool,
@@ -134,32 +134,7 @@ pub struct Sse {
 }
 
 impl Sse {
-    pub fn push(&mut self, mut chunk: &[u8]) -> Vec<String> {
-        let mut out = Vec::new();
-        while let Some(payload) = self.next_payload(&mut chunk) {
-            out.extend(Self::text(payload));
-        }
-        out
-    }
-
-    /// What is left when the body ends without a closing blank line.
-    pub fn finish(&mut self) -> Vec<String> {
-        self.last_payload()
-            .and_then(Self::text)
-            .into_iter()
-            .collect()
-    }
-
-    // Keep the text-only public interface. The protocol client needs the actual
-    // sentinel and strict UTF-8, so it consumes one raw payload at a time.
-    fn text(payload: Vec<u8>) -> Option<String> {
-        (payload != b"[DONE]").then(|| {
-            String::from_utf8(payload)
-                .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
-        })
-    }
-
-    fn next_payload(&mut self, chunk: &mut &[u8]) -> Option<Vec<u8>> {
+    pub(crate) fn next_payload(&mut self, chunk: &mut &[u8]) -> Option<Vec<u8>> {
         while !chunk.is_empty() {
             if std::mem::take(&mut self.skip_lf) && chunk[0] == b'\n' {
                 *chunk = &chunk[1..];
@@ -182,7 +157,7 @@ impl Sse {
         None
     }
 
-    fn last_payload(&mut self) -> Option<Vec<u8>> {
+    pub(crate) fn last_payload(&mut self) -> Option<Vec<u8>> {
         self.end_line();
         self.started = false;
         self.skip_lf = false;

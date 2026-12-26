@@ -275,12 +275,10 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn switching_invalidates_builds_and_never_recreates_a_missing_save() {
-        let file = folio::fixture::Builder::new().finish();
-        let parts = BridgeParts {
+    fn parts(file: &std::path::Path) -> BridgeParts {
+        BridgeParts {
             open_corpus: {
-                let path = file.path().to_owned();
+                let path = file.to_owned();
                 Arc::new(move || {
                     let index = index::Index::open(&path, Default::default()).map_err(io)?;
                     let personas = Personas::load(index.folio()).map_err(io)?;
@@ -296,8 +294,51 @@ mod tests {
             clock: Arc::new(Clock),
             quiet: true,
             plugins: None,
-        };
-        let (bridge, port) = AgentBridge::connect(parts);
+        }
+    }
+
+    #[tokio::test]
+    async fn only_a_valid_rewind_cancels_a_pending_reply_even_for_noncanonical_ids() {
+        use projection::convert::{channel_id, message_id};
+        use world::{Actor, channel, message};
+
+        let file = folio::fixture::Builder::new().finish();
+        let (bridge, port) = AgentBridge::connect(parts(file.path()));
+        let save = file.path().with_extension("rewind-save");
+        let writer = world::World::open(&save).unwrap();
+        let person = world::PersonId::from("amy");
+        let ch = channel::direct(&writer, &person).unwrap();
+        let elsewhere = channel::direct(&writer, &"bob".into()).unwrap();
+        let send =
+            |ch, author| message::append(&writer, ch, &author, "hello", None, None, 1).unwrap();
+        let valid = send(ch, Actor::User);
+        let wrong_channel = send(elsewhere, Actor::User);
+        let wrong_author = send(ch, Actor::Person(person));
+        port.switch_world(&save, None);
+        bridge
+            .tasks
+            .spawn(Some(&channel_id(ch)), std::future::pending());
+        for invalid in [wrong_channel, wrong_author, world::MessageId(999)] {
+            assert!(
+                port.rewind(channel_id(ch), message_id(invalid))
+                    .await
+                    .is_err()
+            );
+            assert!(!bridge.tasks.empty());
+        }
+        let alias = ChannelId(format!("0{ch}"));
+        assert_eq!(
+            port.rewind(alias, message_id(valid)).await.unwrap(),
+            "hello"
+        );
+        assert!(bridge.tasks.empty());
+        assert!(message::get(&writer, wrong_channel).is_ok());
+    }
+
+    #[tokio::test]
+    async fn switching_invalidates_builds_and_never_recreates_a_missing_save() {
+        let file = folio::fixture::Builder::new().finish();
+        let (bridge, port) = AgentBridge::connect(parts(file.path()));
         let save = file.path().with_extension("bridge-save");
         drop(world::World::open(&save).unwrap());
         port.switch_world(&save, None);

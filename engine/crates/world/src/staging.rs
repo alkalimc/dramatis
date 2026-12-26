@@ -27,6 +27,11 @@ impl<'a> StagedDatabase<'a> {
         })
     }
 
+    /// The name this private copy is allowed to take.
+    pub fn destination(&self) -> &Path {
+        self.destination
+    }
+
     /// Initially absent, as required by SQLCipher export.
     pub fn path(&self) -> &Path {
         &self.path

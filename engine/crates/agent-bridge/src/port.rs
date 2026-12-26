@@ -42,9 +42,9 @@ impl AgentPort for Port {
         let ch = world_channel(&channel)?;
         let reply_to = reply_to.as_ref().map(world_message).transpose()?;
         let posted = agent.post_reply(ch, &text, image, reply_to)?;
-        let id = message_id(posted.message);
+        let id = message_id(posted.message());
         self.0
-            .spawn_in(Some(&channel), "reply", move |a| async move {
+            .spawn_in(Some(&channel_id(ch)), "reply", move |a| async move {
                 a.respond(posted).await
             })?;
         Ok(id)
@@ -74,8 +74,9 @@ impl AgentPort for Port {
         let id = world_message(&message)?;
         // Sending again while the reply is still being written: that reply is abandoned
         // first (its message and log entries go with the take-back).
-        self.0.cancel_channel(&channel).await;
-        Ok(agent.rewind(ch, id)?)
+        let rewind = agent.prepare_rewind(ch, id)?;
+        self.0.cancel_channel(&channel_id(ch)).await;
+        Ok(rewind()?)
     }
 
     async fn delete_message(&self, channel: ChannelId, message: MessageId) -> ApiResult<()> {
@@ -91,7 +92,7 @@ impl AgentPort for Port {
         let id = world_message(&message)?;
         let started = agent.begin_regenerate(ch, id)?;
         self.0
-            .spawn_in(Some(&channel), "regenerate", move |a| async move {
+            .spawn_in(Some(&channel_id(ch)), "regenerate", move |a| async move {
                 a.finish_regenerate(started).await
             })
     }

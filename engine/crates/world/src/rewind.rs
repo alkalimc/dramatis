@@ -38,7 +38,8 @@ pub fn rewind(conn: &Connection, channel: ChannelId, message: MessageId) -> Resu
     crate::atomic(conn, |conn| rewind_in(conn, channel, message))
 }
 
-fn rewind_in(conn: &Connection, ch: ChannelId, id: MessageId) -> Result<Rewound> {
+/// Read-only preflight for callers that must stop a pending reply before writing.
+pub fn target(conn: &Connection, ch: ChannelId, id: MessageId) -> Result<message::Message> {
     let c = channel::get(conn, ch)?;
     if c.deleted_at.is_some() {
         return Err(Error::ChannelClosed(ch));
@@ -54,6 +55,11 @@ fn rewind_in(conn: &Connection, ch: ChannelId, id: MessageId) -> Result<Rewound>
             "only your own messages can be sent again".into(),
         ));
     }
+    Ok(m)
+}
+
+fn rewind_in(conn: &Connection, ch: ChannelId, id: MessageId) -> Result<Rewound> {
+    let m = target(conn, ch, id)?;
     let t = m.at;
 
     // The log: segments opened since go whole; the one before keeps its earlier entries.
@@ -132,11 +138,7 @@ fn rewind_in(conn: &Connection, ch: ChannelId, id: MessageId) -> Result<Rewound>
         "DELETE FROM message WHERE channel = ?1 AND id >= ?2",
         (ch, id),
     )?;
-    conn.execute(
-        "UPDATE channel SET read_up_to = (SELECT max(id) FROM message WHERE channel = ?1)
-         WHERE id = ?1 AND read_up_to >= ?2",
-        (ch, id),
-    )?;
+    message::repair_read_position(conn, ch, id)?;
 
     // A picture only the removed messages named has no reason to stay.
     crate::picture::drop_orphans(conn)?;

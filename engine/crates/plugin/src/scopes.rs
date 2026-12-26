@@ -118,13 +118,20 @@ pub struct Permissions {
     pub background: Vec<String>,
 }
 
+type PermissionList<'a> = (
+    &'static str,
+    &'static str,
+    &'a mut Vec<String>,
+    &'static [&'static str],
+);
+
 impl Permissions {
-    fn lists(&mut self) -> [(&'static str, &mut Vec<String>, &'static [&'static str]); 4] {
+    fn lists(&mut self) -> [PermissionList<'_>; 4] {
         [
-            ("event", &mut self.events, EVENTS),
-            ("query", &mut self.queries, QUERIES),
-            ("action", &mut self.actions, ACTIONS),
-            ("view", &mut self.views, VIEWS),
+            ("event", "events", &mut self.events, EVENTS),
+            ("query", "queries", &mut self.queries, QUERIES),
+            ("action", "actions", &mut self.actions, ACTIONS),
+            ("view", "views", &mut self.views, VIEWS),
         ]
     }
     pub fn checked(mut self, caps: &Capabilities, actors: &[Guest]) -> Result<Self, String> {
@@ -141,11 +148,11 @@ impl Permissions {
         {
             return Err("invalid or duplicate guest actor".into());
         }
-        for (prefix, list, allowed) in self.lists() {
+        for (prefix, plural, list, allowed) in self.lists() {
             list.sort();
             list.dedup();
             for key in list.iter().filter(|s| !allowed.contains(&s.as_str())) {
-                let capability = format!("{prefix}s.{key}");
+                let capability = format!("{plural}.{key}");
                 if !caps.optional.contains(&capability) && !caps.required.contains(&capability) {
                     return Err(format!("unknown {prefix} {key}"));
                 }
@@ -178,7 +185,7 @@ impl Permissions {
         scopes
     }
     pub fn restrict(&mut self, grants: &BTreeSet<String>) {
-        for (kind, list, _) in self.lists() {
+        for (kind, _, list, _) in self.lists() {
             list.retain(|s| grants.contains(&format!("{kind}:{s}")));
         }
         self.background
@@ -194,6 +201,35 @@ impl Manifest {
             grants: self.requested(),
             guests: self.actors.clone(),
             state_version: self.state_version,
+        }
+    }
+}
+
+#[test]
+fn future_permissions_require_declared_capabilities_and_never_grant_access() {
+    for group in ["events", "queries", "actions", "views"] {
+        let future: Permissions =
+            serde_json::from_value(serde_json::json!({ (group): ["future"] })).unwrap();
+        assert!(
+            future
+                .clone()
+                .checked(&Capabilities::default(), &[])
+                .is_err()
+        );
+        let key = format!("{group}.future");
+        for required in [true, false] {
+            let mut caps = Capabilities::default();
+            if required {
+                caps.required.push(key.clone());
+            } else {
+                caps.optional.push(key.clone());
+            }
+            assert_eq!(caps.missing(), required.then(|| key.clone()));
+            assert!(caps.supported().is_empty());
+            assert_eq!(
+                future.clone().checked(&caps, &[]).unwrap(),
+                Permissions::default()
+            );
         }
     }
 }

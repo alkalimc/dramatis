@@ -2002,14 +2002,7 @@ async fn the_host_announces_each_waiting_item_once_even_across_a_restart() {
 fn flows_are_send() {
     fn send<T: Send>(_: &T) {}
     let e = env(WireApi::Chat);
-    let posted = agent::Posted {
-        channel: ChannelId(1),
-        message: world::MessageId(1),
-        text: String::new(),
-        image: None,
-        authorized: false,
-        reply_to: None,
-    };
+    let posted = e.agent.post(direct(&e, "ann"), "hello", None).unwrap();
     send(&e.agent.respond(posted));
     send(&e.agent.presence(true));
     send(&e.agent.wrapup(ChannelId(1)));
@@ -2490,7 +2483,7 @@ async fn a_forward_to_the_host_cannot_act_for_the_user() {
         .forward(raw_id(&said), &agent::Forward::Host)
         .unwrap();
     assert_eq!(host, e.agent.with_world(|w| channel::host(w).unwrap()));
-    assert!(!posted.unwrap().authorized);
+    assert!(!posted.unwrap().authorized());
 }
 
 #[tokio::test]
@@ -2552,7 +2545,7 @@ async fn a_reply_tells_the_model_what_it_answers_and_is_quoted() {
         .agent
         .post_reply(ann, "about the first one", None, Some(raw_id(&first)))
         .unwrap();
-    let tag = format!("[#msg{}]", posted.message.0);
+    let tag = format!("[#msg{}]", posted.message().0);
     e.agent.respond(posted).await.unwrap();
 
     let entry = list(&e.fake.json()[2]).last().unwrap().to_string();

@@ -53,7 +53,11 @@ impl Scene {
 }
 
 pub fn fingerprint(m: &message::Message) -> String {
-    meta::fingerprint([m.author.as_str(), &m.at.to_string(), &m.text])
+    fingerprint_parts(m.author.as_str(), m.at, &m.text)
+}
+
+pub(crate) fn fingerprint_parts(author: &str, at: i64, text: &str) -> String {
+    meta::fingerprint([author, &at.to_string(), text])
 }
 fn matches(db: &Connection, s: &Scene) -> bool {
     s.valid()

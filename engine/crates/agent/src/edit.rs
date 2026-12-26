@@ -41,7 +41,7 @@ impl<A: Deref<Target = Agent>> Drop for Pending<A> {
         // Tokio drops an aborted future without returning from drive(). Roll back
         // synchronously before releasing the channel to a queued turn or rewind.
         if let Some(taken) = self.taken.take()
-            && let Err(err) = self.agent.put_back(taken, &self.turn)
+            && let Err(err) = self.agent.put_back(taken, &mut self.turn)
         {
             self.agent
                 .diagnose(&self.turn, "restore_failed", &err.to_string());
@@ -228,7 +228,7 @@ impl<A: Deref<Target = Agent>> Pending<A> {
                 Ok(())
             }
             None => {
-                agent.put_back(taken, &self.turn)?;
+                agent.put_back(taken, &mut self.turn)?;
                 result?;
                 Err(Error::Invalid("the reply came out empty".into()))
             }
@@ -320,14 +320,13 @@ impl Agent {
         } else {
             None
         };
-        let posted = crate::flows::Posted {
-            channel: turn.channel,
-            message: asked.id,
-            text: self.history_text(&names, asked)?,
+        let posted = crate::flows::Posted::new(
+            self,
+            asked.clone(),
+            self.history_text(&names, asked)?,
             image,
-            authorized: turn.authorized,
-            reply_to: asked.reply_to,
-        };
+            turn.authorized,
+        );
         let mut lines = Vec::new();
         if channel::get(&self.db(), turn.channel)?.kind == ChannelKind::Group {
             lines.push(w.fill("harness.speaker", &names, &[("name", &name)]));
@@ -340,11 +339,11 @@ impl Agent {
 
     /// The old reply again, after the new one failed: its log entries at the end of the
     /// segment, the message as the channel's latest, announced like any new message.
-    fn put_back(&self, taken: Taken, turn: &Turn) -> Result<()> {
+    fn put_back(&self, taken: Taken, turn: &mut Turn) -> Result<()> {
         let conn = self.db();
         let (stored, discarded) = world::atomic(&conn, |conn| {
             let m = taken.reply.original();
-            let discarded = discard_draft(conn, turn)?;
+            let discarded = turn.discard_draft(conn)?;
             if log::current_id(conn, m.channel)? == Some(taken.segment) {
                 if let Some(from) = taken.from {
                     if message::last(conn, m.channel)?.is_none_or(|last| last.id.0 < m.id.0) {
@@ -372,27 +371,6 @@ impl Agent {
         self.emit(Event::MessageAdded(MessageAdded { message: shown }));
         Ok(())
     }
-}
-
-/// A second process can remove the draft and reuse its SQLite rowid. Check
-/// ownership inside the transaction that restores the original reply.
-fn discard_draft(conn: &world::Connection, turn: &Turn) -> world::Result<Option<MessageId>> {
-    let Some(id) = turn.message else {
-        return Ok(None);
-    };
-    let draft = match message::get(conn, id) {
-        Ok(row) => row,
-        Err(world::Error::NotFound { .. }) => return Ok(None),
-        Err(err) => return Err(err),
-    };
-    if draft.channel != turn.channel
-        || draft.author != turn.speaker
-        || (!draft.text.is_empty() && draft.text != turn.text)
-    {
-        return Ok(None);
-    }
-    message::discard(conn, id)?;
-    Ok(Some(id))
 }
 
 /// A different process can post or roll over while we prepare a replacement.

@@ -332,47 +332,85 @@ impl ActiveSave<'_> {
         };
         let mid = convert::world_message(msg)?;
         let stored = message::get(&self.w(), mid).map_err(world_err)?;
-        let mut raw = stored.tool_calls.ok_or_else(invalid)?;
-        let (offset, selected) = actions(Some(&raw))
+        let (
+            _,
+            ToolAction::CreateGroup {
+                members, purpose, ..
+            },
+        ) = actions(stored.tool_calls.as_ref())
             .nth(action as usize)
-            .ok_or_else(invalid)?;
-        let ToolAction::CreateGroup {
-            members,
-            channel: existing,
-            purpose,
-        } = selected
+            .ok_or_else(invalid)?
         else {
             return Err(invalid());
         };
-        let people: Vec<PersonId> = members.iter().map(|m| m.id.clone()).collect();
-        for p in &people {
-            self.require_available(p)?;
+        for person in &members {
+            self.require_available(&person.id)?;
         }
-        // One lock from the check to the record, so two clicks cannot both create.
-        let w = self.w();
-        if let Some(c) = existing
-            && channel::get(&w, convert::world_channel(&c)?).is_ok_and(|ch| ch.deleted_at.is_none())
-        {
-            return Ok((c, None));
-        }
-        let ids: Vec<world::PersonId> = people.iter().map(world_person).collect();
-        // The same people already have a group: that one, recorded on the line like a new one.
-        if let Some(same) =
-            channel::find_group_with(&w, &ids, purpose.as_deref()).map_err(world_err)?
-        {
-            let same = convert::channel_id(same.id);
-            raw[offset]["channel"] = serde_json::json!(same);
-            message::set_tool_calls(&w, mid, &raw).map_err(world_err)?;
-            return Ok((same, None));
-        }
-        let created =
-            channel::create_proposed_group(&w, &ids, purpose.as_deref(), world::Origin::User)
-                .map_err(world_err)?;
-        let created = convert::channel_id(created);
-        raw[offset]["channel"] = serde_json::json!(created);
-        message::set_tool_calls(&w, mid, &raw).map_err(world_err)?;
-        let opening = purpose.map(|p| (Self::proposer(&stored.author), p));
-        Ok((created, opening))
+        let ids: Vec<_> = members.iter().map(|m| world_person(&m.id)).collect();
+        // A second client can act between availability checks and acquiring
+        // the writer. Resolve the index again against the latest complete JSON.
+        world::atomic(&self.w(), |w| {
+            let current = message::get(w, mid)?;
+            let changed = || world::Error::Invalid("group offer changed".into());
+            let mut raw = current.tool_calls.ok_or_else(changed)?;
+            let (
+                offset,
+                ToolAction::CreateGroup {
+                    members: latest,
+                    purpose: topic,
+                    channel: existing,
+                },
+            ) = actions(Some(&raw))
+                .nth(action as usize)
+                .ok_or_else(changed)?
+            else {
+                return Err(changed());
+            };
+            if latest != members
+                || purpose != topic
+                || current.author != stored.author
+                || current.channel != stored.channel
+                || current.at != stored.at
+            {
+                return Err(changed());
+            }
+            if let Some(c) = existing {
+                let id = convert::world_channel(&c).map_err(|_| changed())?;
+                match channel::get(w, id) {
+                    Ok(group)
+                        if group.deleted_at.is_none()
+                            && group.kind == world::ChannelKind::Group =>
+                    {
+                        return Ok((c, None));
+                    }
+                    Ok(_) | Err(world::Error::NotFound { .. }) => (),
+                    Err(e) => return Err(e),
+                }
+            }
+            for person in &ids {
+                world::bond::ensure_available(w, person)?;
+            }
+            let (group, opening) =
+                if let Some(same) = channel::find_group_with(w, &ids, purpose.as_deref())? {
+                    (same.id, None)
+                } else {
+                    let created = channel::create_proposed_group(
+                        w,
+                        &ids,
+                        purpose.as_deref(),
+                        world::Origin::User,
+                    )?;
+                    (
+                        created,
+                        purpose.map(|p| (Self::proposer(&current.author), p)),
+                    )
+                };
+            let group = convert::channel_id(group);
+            raw[offset]["channel"] = serde_json::json!(group);
+            message::set_tool_calls(w, mid, &raw)?;
+            Ok((group, opening))
+        })
+        .map_err(world_err)
     }
 
     /// Take one of the people an invitation named: the same path as adding by hand.

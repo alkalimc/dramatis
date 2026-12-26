@@ -3,9 +3,14 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::render::{Rendered, auth_headers, render_for_send};
+use crate::*;
 use futures::StreamExt;
-use llm::*;
 use serde_json::{Value, json};
+
+fn render(ep: &Endpoint, req: &Request) -> Result<Rendered> {
+    render_for_send(ep, req, false)
+}
 
 fn fixture(name: &str) -> Vec<u8> {
     // Cargo sets the package working directory for each test invocation.
@@ -194,7 +199,10 @@ fn messages_cache_policy_and_effort() {
 
     let mut tight = endpoint(Protocol::AnthropicMessages);
     tight.caps.cache_breakpoints = Some(2);
-    assert!(matches!(render(&tight, &req), Err(Error::Invalid(_))));
+    let b = body(&render(&tight, &req).unwrap());
+    assert!(b.get("cache_control").is_some());
+    assert!(b["system"][0].get("cache_control").is_none());
+    assert!(b["system"][1].get("cache_control").is_some());
     tight.caps.cache_breakpoints = Some(0);
     let b = body(&render(&tight, &req).unwrap());
     assert!(b.get("cache_control").is_none());
@@ -220,13 +228,13 @@ fn openai_cache_effort_and_structured_output() {
     assert_eq!(b["reasoning_effort"], "high");
     assert_eq!(b["response_format"]["type"], "json_schema");
     assert_eq!(b["max_completion_tokens"], 4000);
-    let b = body(&render_stream(&endpoint(Protocol::OpenAiChat), &req).unwrap());
+    let b = body(&render_for_send(&endpoint(Protocol::OpenAiChat), &req, true).unwrap());
     assert_eq!(b["stream"], true);
     assert_eq!(b["stream_options"]["include_usage"], true);
 }
 
 #[test]
-fn forced_tool_and_foreign_native_are_typed_errors() {
+fn forced_tool_errors_and_foreign_history_filtering_match_live_calls() {
     let mut req = base_request();
     req.tool_choice = ToolChoice::Tool("search".into());
     let b = body(&render(&endpoint(Protocol::OpenAiResponses), &req).unwrap());
@@ -246,13 +254,20 @@ fn forced_tool_and_foreign_native_are_typed_errors() {
         Err(Error::ForcedToolNotAllowed)
     ));
 
-    let thinking = Part::Native(json!({"type": "thinking", "thinking": "x", "signature": "s"}));
+    let thinking = Part::Native(
+        json!({"type": "thinking", "thinking": "x", "signature": "private-signature"}),
+    );
     let mut req = base_request();
-    req.messages.push(Message::assistant(vec![thinking]));
-    assert!(render(&endpoint(Protocol::AnthropicMessages), &req).is_ok());
-    for p in [Protocol::OpenAiChat, Protocol::OpenAiResponses] {
-        assert!(
-            matches!(render(&endpoint(p), &req), Err(Error::ForeignNative { .. })),
+    req.messages.push(Message::assistant(vec![
+        thinking,
+        Part::Text("portable-answer".into()),
+    ]));
+    for p in ALL {
+        let rendered = body(&render(&endpoint(p), &req).unwrap()).to_string();
+        assert!(rendered.contains("portable-answer"), "{p:?}");
+        assert_eq!(
+            rendered.contains("private-signature"),
+            p == Protocol::AnthropicMessages,
             "{p:?}"
         );
     }
@@ -590,13 +605,15 @@ fn sse_handles_every_line_ending_across_utf8_and_chunk_boundaries() {
         "\u{feff}data: 青\r\ndata: 色\r\r: comment\n\ndata: ok\n\r\ndata: [DONE]\n\ndata: tail"
             .as_bytes();
     for size in 1..=bytes.len() {
-        let mut parser = decode::Sse::default();
+        let mut parser = stream::Sse::default();
         let mut output = Vec::new();
-        for chunk in bytes.chunks(size) {
-            output.extend(parser.push(chunk));
+        for mut chunk in bytes.chunks(size) {
+            while let Some(payload) = parser.next_payload(&mut chunk) {
+                output.push(String::from_utf8(payload).unwrap());
+            }
         }
-        output.extend(parser.finish());
-        assert_eq!(output, ["青\n色", "ok", "tail"]);
+        output.extend(parser.last_payload().map(|v| String::from_utf8(v).unwrap()));
+        assert_eq!(output, ["青\n色", "ok", "[DONE]", "tail"]);
     }
 }
 
@@ -807,7 +824,6 @@ fn direct_decoders_never_replay_a_terminal_event() {
             Protocol::OpenAiChat => None,
             Protocol::OpenAiResponses => Some(json!({"type":"response.completed","response":{}})),
             Protocol::AnthropicMessages => Some(json!({"type":"message_stop"})),
-            _ => unreachable!(),
         };
         if let Some(event) = marker {
             assert!(matches!(

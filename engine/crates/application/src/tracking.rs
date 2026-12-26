@@ -13,9 +13,9 @@ pub struct Seen(Mutex<History>);
 
 #[derive(Debug, Default)]
 struct History {
-    ids: BTreeMap<MessageId, ChannelId>,
-    /// The last id before the earliest cut since the previous poll.
-    rewound: Option<i64>,
+    ids: BTreeMap<MessageId, (ChannelId, String)>,
+    /// Reconcile changes made through the polling connection too.
+    rewound: bool,
 }
 
 impl Seen {
@@ -38,18 +38,19 @@ impl Seen {
             return;
         };
         let mut state = self.state();
-        if matches!(event, Event::MessageAdded(_)) {
-            state.ids.insert(id, channel);
+        if let Event::MessageAdded(e) = event {
+            state
+                .ids
+                .insert(id, (channel, e.message.anchor_fingerprint.clone()));
             if state.ids.len() > Self::KEEP {
                 state.ids.pop_first();
             }
             return;
         }
-        let floor = id.0.saturating_sub(1);
-        state.rewound = Some(state.rewound.map_or(floor, |old| old.min(floor)));
+        state.rewound = true;
         if matches!(event, Event::Rewound(_)) {
-            state.ids.retain(|key, ch| *ch != channel || *key < id);
-        } else if state.ids.get(&id) == Some(&channel) {
+            state.ids.retain(|key, (ch, _)| *ch != channel || *key < id);
+        } else if state.ids.get(&id).is_some_and(|(ch, _)| *ch == channel) {
             state.ids.remove(&id);
         }
     }
@@ -60,7 +61,7 @@ impl Seen {
     }
 
     /// Another process freed the ids above this one.
-    pub fn forget_above(&self, newest: i64) {
+    pub(crate) fn forget_above(&self, newest: i64) {
         let mut state = self.state();
         while state
             .ids
@@ -71,17 +72,23 @@ impl Seen {
         }
     }
 
-    pub fn take_rewound(&self) -> Option<i64> {
-        self.state().rewound.take()
+    pub(crate) fn take_rewound(&self) -> bool {
+        std::mem::take(&mut self.state().rewound)
     }
 
-    pub fn has(&self, id: &str) -> bool {
+    #[cfg(test)]
+    pub(crate) fn has(&self, id: &str) -> bool {
         id.parse()
             .is_ok_and(|id| self.state().ids.contains_key(&MessageId(id)))
     }
 
-    pub(crate) fn announced(&self, id: MessageId, channel: ChannelId) -> bool {
-        self.state().ids.get(&id) == Some(&channel)
+    pub(crate) fn announced(&self, row: &world::message::Message) -> bool {
+        self.state()
+            .ids
+            .get(&row.id)
+            .is_some_and(|(ch, fingerprint)| {
+                *ch == row.channel && *fingerprint == world::scene::fingerprint(row)
+            })
     }
 }
 
