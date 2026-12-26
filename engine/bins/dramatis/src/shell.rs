@@ -6,10 +6,11 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
+use api::Api;
 use api::error::ApiResult;
-use api::home::Home;
 use api::port;
-use api::{Api, Engine};
+use application::Engine;
+use application::home::Home;
 use runtime::{AgentBridge, Options, Runtime};
 #[cfg(target_os = "macos")]
 use tauri::menu::{AboutMetadataBuilder, MenuItemKind, PredefinedMenuItem};
@@ -376,7 +377,7 @@ pub fn open(app: &AppHandle, home: Home, folio: Option<PathBuf>) -> ApiResult<()
         probe.probe_network().await;
     });
     // The terminal client shares the world database; notice what it writes.
-    tauri::async_runtime::spawn(api::Engine::watch_external(Arc::downgrade(&engine)));
+    tauri::async_runtime::spawn(application::Engine::watch_external(Arc::downgrade(&engine)));
     let away = engine.clone();
     let handle = app.clone();
     tauri::async_runtime::spawn(async move {

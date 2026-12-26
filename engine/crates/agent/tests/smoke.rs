@@ -20,7 +20,8 @@ use std::sync::Arc;
 
 use agent::{Agent, Clock, Config, NoSink, Parts};
 use futures::StreamExt;
-use llm::transport::{Http, HttpRequest, HttpResponse, StreamResponse, Transport};
+use llm::transport::{HttpRequest, HttpResponse, StreamResponse, Transport};
+use model_service::{Http, Keys};
 
 struct UtcClock;
 
@@ -92,7 +93,7 @@ impl Transport for ShowUsage {
         Ok(StreamResponse {
             status: r.status,
             chunks,
-            retry_after: None,
+            retry_after: r.retry_after,
         })
     }
 }
@@ -116,7 +117,7 @@ async fn two_turns_and_a_wrapup_hit_the_cache() {
         index: index::Index::open(&folio, Default::default()).unwrap(),
         config: Config::default(),
         endpoints,
-        keys: None,
+        keys: Arc::new(Keys),
         llm: if std::env::var_os("DRAMATIS_SMOKE_USAGE").is_some()
             || std::env::var_os("DRAMATIS_SMOKE_DUMP").is_some()
         {
@@ -125,7 +126,7 @@ async fn two_turns_and_a_wrapup_hit_the_cache() {
                 Default::default(),
             )
         } else {
-            llm::Llm::http().unwrap()
+            llm::Llm::new(Arc::new(Http::new().unwrap()), Default::default())
         },
         sink: Arc::new(NoSink),
         clock: Arc::new(UtcClock),

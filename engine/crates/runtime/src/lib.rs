@@ -1,27 +1,20 @@
-//! The engine wired to the real world: the agent behind the seam's `AgentPort`, the system
-//! keychain, the shared LLM client and the network. The desktop app and the terminal
-//! client both build their engine here, so a command means the same thing in either.
-//!
-//! This is its own crate because `agent` depends on `api` for the seam types: `api`
-//! cannot name the agent, and whatever joins them has to sit above both.
-
-mod bridge;
-mod ports;
+//! Compose the application, background turns and system services for both clients.
+//! The application owns the selected save. All event sources share one tracked sink.
 
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use api::endpoints::Endpoints;
-use api::error::ApiResult;
-use api::home::Home;
-use api::params::Params;
-use api::port::{self, Sink};
-use api::{Engine, Ports};
-use llm::{Retry, Transport};
+use agent_bridge::{AgentParams, BridgeParts, Config, Port};
+use api::{ApiError, ApiResult, port::Sink};
+use application::{
+    Engine, Ports,
+    home::Home,
+    params::Params,
+    tracking::{Seen, Tracking},
+};
+use llm::Transport;
 
-pub use agent::Frontend;
-pub use agent::diag;
-pub use bridge::{AgentBridge, BridgeParts, Call};
+pub use agent_bridge::{AgentBridge, Call, Frontend, diag};
 
 /// Everything a front end holds: the engine it issues commands to, and, when a corpus is
 /// open, the bridge that runs the model-driven work behind it.
@@ -36,9 +29,9 @@ pub struct Runtime {
 pub struct Options {
     /// `None`: HTTP.
     pub transport: Option<Arc<dyn Transport>>,
-    /// Keys the agent reads before the system keychain; `None`: the keychain only.
-    pub keys: Option<Arc<dyn agent::endpoint::Keys>>,
-    /// See [`BridgeParts::quiet`].
+    /// Override the agent credential reader; `None`: the keychain only.
+    pub keys: Option<Arc<dyn model::Keys>>,
+    /// Collect background failures instead of printing them.
     pub quiet: bool,
     /// Which front end this is; the host explains only that one's operations.
     pub frontend: Frontend,
@@ -49,107 +42,128 @@ pub struct Options {
     /// nothing, the front end asks the user to restart.
     pub restart: Option<Arc<dyn Fn() + Send + Sync>>,
     /// The system's file dialog for a corpus, where the front end has one.
-    pub choose_file: Option<api::engine::ChooseFile>,
+    pub choose_file: Option<application::engine::ChooseFile>,
     /// The system's folder dialog, where the front end has one.
-    pub choose_folder: Option<api::engine::ChooseFile>,
+    pub choose_folder: Option<application::engine::ChooseFile>,
     /// Opens a web address in the system browser, where the front end can.
-    pub open_url: Option<api::engine::OpenUrl>,
-}
-
-/// Hands the agent's events to the engine's sink, as the seam's own event type.
-pub struct Forward(pub Arc<dyn Sink>);
-
-impl agent::Sink for Forward {
-    fn emit(&self, event: agent::Event) {
-        use agent::Event as A;
-        use port::Event as P;
-        self.0.emit(match event {
-            A::MessageDelta(e) => P::MessageDelta(e),
-            A::TurnActivity(e) => P::TurnActivity(e),
-            A::MessageAdded(e) => P::MessageAdded(e),
-            A::ToolCalled(e) => P::ToolCalled(e),
-            A::WorldChanged(e) => P::WorldChanged(e),
-            A::ModeChanged(e) => P::ModeChanged(e),
-            A::AwayChanged(e) => P::AwayChanged(e),
-            A::QuotaChanged(e) => P::QuotaChanged(e),
-            A::Rewound(e) => P::Rewound(e),
-            A::MessageRemoved(e) => P::MessageRemoved(e),
-            A::Notification(e) => P::Notification(e),
-        });
-    }
+    pub open_url: Option<application::engine::OpenUrl>,
 }
 
 impl Runtime {
-    /// Open the home and the corpus (if any). Every event, the engine's and the agent's,
-    /// goes to `sink`.
     pub fn open(
         home: Home,
         folio: Option<PathBuf>,
         sink: Arc<dyn Sink>,
         options: Options,
     ) -> ApiResult<Self> {
-        // One record of what the window has been told, shared by every event source, so
-        // the engine can tell another process's messages from its own agent's.
-        let seen = Arc::new(port::Seen::default());
-        let sink: Arc<dyn Sink> = Arc::new(port::Tracking {
-            inner: sink,
-            seen: seen.clone(),
-        });
-        let params = Params::load(&home.params()).map_err(|detail| api::ApiError::Io { detail })?;
-        let http: Arc<dyn Transport> = match options.transport {
-            Some(t) => t,
-            None => Arc::new(ports::http_for(&home.network())?),
-        };
-        let client = llm::Llm::new(http.clone(), Retry::default());
+        let (params, agent_params) = configuration(&home, folio.is_some())?;
+        let services = model_service::connect(options.transport, &home.network())?;
         let plugins = Arc::new(plugin::Host::new(
             home.plugins(),
             Some(home.logs()),
-            api::update::VERSION,
+            api::VERSION,
         ));
+        let seen = Arc::new(Seen::default());
+        let sink: Arc<dyn Sink> = Arc::new(Tracking {
+            inner: sink,
+            seen: seen.clone(),
+        });
         let mut ports = Ports {
-            llm: Arc::new(ports::Models {
-                client: client.clone(),
-                read_key: llm::keychain::get,
-            }),
-            keys: Arc::new(ports::Keys),
-            net: Arc::new(ports::Net(http)),
+            llm: services.llm,
+            keys: services.keys.clone(),
+            net: services.net,
             sink: sink.clone(),
             seen,
             restart: options.restart.unwrap_or_else(|| Arc::new(|| {})),
             choose_file: options.choose_file,
             choose_folder: options.choose_folder,
             open_url: options.open_url,
-            plugins: Some(plugins.clone()),
+            plugins: plugins.clone(),
             ..Ports::default()
         };
-        let bridge = folio
-            .as_ref()
-            .map(|path| {
-                AgentBridge::new(BridgeParts {
-                    home: home.clone(),
-                    corpus: path.clone(),
-                    params: params.clone(),
-                    endpoints: Endpoints::default(),
-                    llm: client,
-                    sink: Arc::new(Forward(sink)),
-                    clock: Arc::new(ports::Local),
-                    keys: options.keys,
-                    quiet: options.quiet,
+        let bridge = folio.as_ref().map(|path| {
+            AgentBridge::new(BridgeParts {
+                corpus: path.clone(),
+                retrieve: params.retrieve.clone(),
+                config: Config {
                     frontend: options.frontend,
-                    password: options.password.clone(),
-                    plugins: Some(plugins),
-                })
+                    world: params.world.clone(),
+                    find_people: params.find_people.clone(),
+                    agent: agent_params,
+                    logs: home.logs(),
+                },
+                llm: services.client,
+                sink,
+                clock: ports.clock.clone(),
+                keys: options.keys.unwrap_or(services.keys),
+                quiet: options.quiet,
+                plugins: Some(plugins),
             })
-            .transpose()?;
+        });
         if let Some(b) = &bridge {
-            ports.agent = Arc::new(bridge::Port(b.clone()));
+            ports.agent = Arc::new(Port(b.clone()));
         }
-        let engine = Arc::new(Engine::open_with_password(
+        let engine = Arc::new(Engine::open_configured(
             home,
             folio,
             ports,
             options.password,
+            params,
         )?);
         Ok(Self { engine, bridge })
+    }
+}
+
+fn configuration(home: &Home, with_agent: bool) -> ApiResult<(Params, AgentParams)> {
+    let path = home.params();
+    if with_agent {
+        Params::load_with(&path)
+    } else {
+        Params::load(&path).map(|p| (p, AgentParams::default()))
+    }
+    .map_err(|detail| ApiError::Io { detail })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn home_with(tag: &str, params: Option<&str>) -> Home {
+        let root =
+            std::env::temp_dir().join(format!("dramatis-bridge-{}-{tag}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let home = Home::new(root);
+        home.create().unwrap();
+        if let Some(text) = params {
+            std::fs::write(home.params(), text).unwrap();
+        }
+        home
+    }
+
+    #[test]
+    fn the_agents_parameters_follow_the_file_and_a_bad_one_is_an_error() {
+        let absent = home_with("absent", None);
+        assert_eq!(configuration(&absent, true).unwrap().1, Default::default());
+
+        // Keys of other crates' groups sit in the same file.
+        let mixed = home_with(
+            "mixed",
+            Some("[roll]\nk = 100.0\n[media]\ncache_gb = 0.5\n[cost]\nw = 3.0\nc = 0.75\n"),
+        );
+        let (app, agent) = configuration(&mixed, true).unwrap();
+        assert_eq!(app.media.cache_gb, 0.5);
+        assert_eq!(agent.roll.k, 100.0);
+        assert_eq!(agent.cost.w, 3.0);
+        assert_eq!(app.world.cost.c, 0.75);
+
+        let bad = home_with("bad", Some("[roll]\nk = \"many\"\n"));
+        assert!(matches!(
+            configuration(&bad, true),
+            Err(ApiError::Io { .. })
+        ));
+        assert!(configuration(&bad, false).is_ok());
+        for h in [absent, mixed, bad] {
+            std::fs::remove_dir_all(h.root()).unwrap();
+        }
     }
 }

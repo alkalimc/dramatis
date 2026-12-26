@@ -36,11 +36,33 @@ dependencies = [
  "image",
  "index",
  "llm",
+ "media",
+ "model",
+ "model-service",
  "plugin",
- "rusqlite",
+ "plugin-api",
+ "projection",
+ "prompt",
  "serde",
  "serde_json",
  "thiserror 2.0.24",
+ "tokio",
+ "world",
+]
+
+[[package]]
+name = "agent-bridge"
+version = "1.2.0"
+dependencies = [
+ "agent",
+ "api",
+ "async-trait",
+ "folio",
+ "index",
+ "llm",
+ "model",
+ "plugin-api",
+ "projection",
  "tokio",
  "world",
 ]
@@ -145,27 +167,15 @@ name = "api"
 version = "1.2.0"
 dependencies = [
  "async-trait",
- "chrono",
- "folio",
- "index",
- "libc",
- "md-5",
- "plugin",
- "rusqlite",
  "schemars 1.2.3",
  "serde",
  "serde_json",
- "serde_norway",
- "sha2",
  "specta",
  "specta-typescript",
  "tauri",
  "tauri-specta",
  "thiserror 2.0.24",
- "tokio",
  "toml",
- "windows-sys 0.101.0",
- "world",
 ]
 
 [[package]]
@@ -177,6 +187,31 @@ dependencies = [
  "keyring-core",
  "log",
  "security-framework",
+]
+
+[[package]]
+name = "application"
+version = "1.2.0"
+dependencies = [
+ "api",
+ "async-trait",
+ "chrono",
+ "folio",
+ "index",
+ "md-5",
+ "media",
+ "plugin",
+ "plugin-api",
+ "projection",
+ "rusqlite",
+ "save-store",
+ "serde",
+ "serde_json",
+ "serde_norway",
+ "sha2",
+ "tokio",
+ "toml",
+ "world",
 ]
 
 [[package]]
@@ -1060,9 +1095,12 @@ name = "dramatis"
 version = "1.2.0"
 dependencies = [
  "api",
+ "application",
  "image",
  "mac-notification-sys",
+ "media",
  "runtime",
+ "serde_json",
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",
@@ -1078,11 +1116,13 @@ dependencies = [
  "agent",
  "anyhow",
  "api",
+ "application",
  "async-trait",
  "clap",
  "folio",
  "futures",
  "llm",
+ "media",
  "retrieval-cli",
  "rpassword",
  "runtime",
@@ -1220,7 +1260,7 @@ checksum = "0b5343afd4a8365a643ac588dab4cf234a190c7f6c88c9f6dd6ffe00837661b7"
 
 [[package]]
 name = "eval"
-version = "1.2.0"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "index",
@@ -1316,7 +1356,7 @@ checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 
 [[package]]
 name = "folio"
-version = "1.2.0"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "folio",
@@ -2181,7 +2221,7 @@ dependencies = [
 
 [[package]]
 name = "index"
-version = "1.2.0"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "folio",
@@ -2528,9 +2568,6 @@ version = "1.2.0"
 dependencies = [
  "async-trait",
  "futures",
- "keyring",
- "reqwest",
- "security-framework",
  "serde",
  "serde_json",
  "thiserror 2.0.24",
@@ -2588,6 +2625,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "media"
+version = "1.2.0"
+dependencies = [
+ "api",
+ "base64 0.23.1",
+ "image",
+ "serde",
+ "sha2",
+]
+
+[[package]]
 name = "memchr"
 version = "2.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2637,6 +2685,29 @@ dependencies = [
  "libc",
  "wasi",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "model"
+version = "1.2.0"
+dependencies = [
+ "api",
+ "llm",
+]
+
+[[package]]
+name = "model-service"
+version = "1.2.0"
+dependencies = [
+ "api",
+ "async-trait",
+ "futures",
+ "keyring",
+ "llm",
+ "model",
+ "reqwest",
+ "security-framework",
+ "tokio",
 ]
 
 [[package]]
@@ -3309,9 +3380,19 @@ dependencies = [
 name = "plugin"
 version = "1.2.0"
 dependencies = [
+ "parking_lot",
+ "plugin-api",
  "serde",
  "serde_json",
  "toml",
+]
+
+[[package]]
+name = "plugin-api"
+version = "1.2.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -3400,6 +3481,31 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "985e7ec9bb745e6ce6535b544d84d6cd6f7ad8bd711c398938ae983b91a766d9"
 dependencies = [
  "unicode-ident",
+]
+
+[[package]]
+name = "projection"
+version = "1.2.0"
+dependencies = [
+ "api",
+ "chrono",
+ "folio",
+ "index",
+ "media",
+ "serde",
+ "serde_json",
+ "world",
+]
+
+[[package]]
+name = "prompt"
+version = "1.2.0"
+dependencies = [
+ "api",
+ "folio",
+ "index",
+ "serde_json",
+ "world",
 ]
 
 [[package]]
@@ -3606,7 +3712,7 @@ dependencies = [
 
 [[package]]
 name = "retrieval-cli"
-version = "1.2.0"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -3698,16 +3804,13 @@ dependencies = [
 name = "runtime"
 version = "1.2.0"
 dependencies = [
- "agent",
+ "agent-bridge",
  "api",
- "async-trait",
- "index",
+ "application",
  "llm",
+ "model",
+ "model-service",
  "plugin",
- "rusqlite",
- "tokio",
- "toml",
- "world",
 ]
 
 [[package]]
@@ -3823,6 +3926,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "93fc1dc3aaa9bfed95e02e6eadabb4baf7e3078b0bd1b4d7b6b0b68378900502"
 dependencies = [
  "winapi-util",
+]
+
+[[package]]
+name = "save-store"
+version = "1.2.0"
+dependencies = [
+ "api",
+ "libc",
+ "projection",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "toml",
+ "windows-sys 0.101.0",
+ "world",
 ]
 
 [[package]]

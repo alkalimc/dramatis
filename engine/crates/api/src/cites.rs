@@ -4,7 +4,7 @@
 //! several ids separated by commas (each optionally prefixed by `#`, blanks allowed around
 //! the commas), then `]`. An id is 1 to 128 characters without blanks, commas or
 //! brackets. A bracket with any malformed item is plain text. The UI keeps a TypeScript
-//! copy (`ui/src/lib/scene.ts`) that is tested with the same cases.
+//! copy (`frontend/ui/src/lib/scene.ts`) that is tested with the same cases.
 
 /// The longest id, in characters.
 const ID_MAX: usize = 128;

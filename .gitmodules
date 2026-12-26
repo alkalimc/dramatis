@@ -1,0 +1,9 @@
+[submodule "forge/compiler"]
+	path = forge/compiler
+	url = https://github.com/alkalimc/spkc-compiler.git
+[submodule "frontend"]
+	path = frontend
+	url = https://github.com/alkalimc/dramatis-ui.git
+[submodule "engine/core"]
+	path = engine/core
+	url = https://github.com/alkalimc/spkc-core.git

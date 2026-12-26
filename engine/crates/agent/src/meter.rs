@@ -3,16 +3,14 @@
 //! `inject.<shape>` is the mean quota points of one call of that shape, the unit the
 //! register's `cost.turn.*` estimates are in, so the two can be compared directly.
 
-use rusqlite::Connection;
+use world::Connection;
 use world::quota::{self, Prices};
 use world::{ChannelId, Shape};
 
 use crate::params::Cost;
 
-/// Record one call. The points are `world`'s formula plus a third term for tokens written
-/// to a cache, `w` times the plain input price each; `world` has no such term yet, so the
-/// meter row is inserted here. The written tokens are counted as uncached input, which
-/// they are as far as the cache-hit share goes.
+/// Count cache writes as uncached input for the cache-hit report and apply their
+/// own price only for token-billed calls.
 ///
 /// `write_ratio` is the model's configured cache-write price over its input price; absent,
 /// the `cost.w` parameter stands in. A per-request model records its tokens but no points:
@@ -37,29 +35,16 @@ pub fn record(
         output: usage.output,
     };
     let w = write_ratio.unwrap_or(agent_cost.w);
-    let points = if per_request {
-        0.0
+    let charge = if per_request {
+        quota::Charge::Request
     } else {
-        quota::points(base, prices, cost) + w * usage.cache_write_in as f64
+        quota::Charge::Points(quota::points(base, prices, cost) + w * usage.cache_write_in as f64)
     };
-    let n =
-        |v: u64| i64::try_from(v).map_err(|_| world::Error::Invalid("token count overflow".into()));
-    conn.execute(
-        "INSERT INTO meter(at, shape, channel, model, uncached, cached, output, points, requests)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-        rusqlite::params![
-            at,
-            shape,
-            channel,
-            model,
-            n(usage.uncached_in.saturating_add(usage.cache_write_in))?,
-            n(usage.cached_in)?,
-            n(usage.output)?,
-            points,
-            i64::from(per_request)
-        ],
-    )?;
-    Ok(points)
+    let total = quota::Usage {
+        uncached: base.uncached.saturating_add(usage.cache_write_in),
+        ..base
+    };
+    quota::record_call(conn, at, shape, channel, model, total, charge)
 }
 
 /// The report key of a call shape.

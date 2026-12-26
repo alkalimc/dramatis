@@ -1,46 +1,137 @@
 # Development
 
-Start each check at the repository root. Install the [required toolchains](../README.md#requirements), then run `(cd forge && make install)` and `(cd ui && pnpm install --frozen-lockfile)` for those components.
+[Source checkout](../README.md#source-checkout) · [Toolchains](../README.md#requirements) · [Corpus packs](corpus-packs.md) · [Plugin protocol](plugins.md)
 
-| Change | Primary checks |
-| --- | --- |
-| Parsing or storage | Forge tests and the toy corpus contract with Rust |
-| Runtime, saves or migrations | Rust workspace tests |
-| Commands and events | Rust binding tests, TypeScript and UI tests |
-| Extension behavior | [Plugin protocol](plugins.md) and [pack tests](corpus-packs.md) |
+Start each command block at the product root. The examples use a POSIX shell. You can work on the product-owned crates before you have access to all the source repositories.
+
+## Portable checks
+
+Use Git, Python 3.11 or later for the standard-library checks, and the Rust build prerequisites for the crate tests. A plain Git clone is sufficient.
+
+```sh
+python3 engine/check_architecture.py --manifests-only
+python3 -m unittest discover -s engine
+python3 engine/test_portable.py
+```
+
+The manifest check validates workspace membership, dependency declarations, local versions in `Cargo.lock`, submodule sources and release metadata. It permits uninitialized submodules. Any initialized source checkout must be clean and at the recorded commit.
+
+The last command runs the tests for `api`, `world`, `plugin-api`, `plugin`, `llm`, `model`, `model-service` and `media`. It builds a temporary workspace from the product sources, allows Cargo to prune unused lockfile entries and rejects newly resolved package versions or checksums. Cargo may still need to fetch third-party dependencies. The product lockfile stays unchanged.
+
+[Public CI](../.github/workflows/ci.yml) runs these checks on pushes and pull requests to `main`. It also checks whether all three source repositories are publicly readable. Once they are public, the same workflow automatically adds the full engine, Forge, UI, desktop, binding and corpus contract jobs. While any source is private, use an authorized local checkout for full verification.
 
 ## Module ownership
 
-This checkout includes the complete source needed to build the product. The compiler pipeline reads distribution settings from `forge/src/dramatis_forge/host.py`. Add application-specific commands in `product_commands.py`. Keep parsing and folio generation independent of the desktop client.
+The Rust workspace lives under `engine/`. Product libraries are in `crates/`, the three executables are in `bins/` and shared retrieval code is in `core/`. The production dependency list for each crate is in [workspace.metadata.boundaries](../engine/Cargo.toml).
 
-The [retrieval CLI library](../engine/crates/retrieval-cli/) implements inspection, search, evaluation, calibration and benchmarking on top of `folio`, `index` and `eval`. The terminal binary supplies its environment keys and handles chat and visibility checks. The [UI](../ui/README.md) can run independently using its browser fixtures.
+| Change | Owner and boundary |
+| --- | --- |
+| Client contract | `api` defines commands, events, views, errors, endpoint configuration, tool schemas and service traits. The optional `tauri` feature adds desktop bindings. |
+| Command execution | `application::Engine` implements `api::Api`, selects the active corpus and save, and dispatches through injected ports. Database queries belong in `world` or `folio`. |
+| Files and saves | `save-store` handles the home directory, save files, cross-process leases, relocation and update settings. `dramatis-migrate` owns historical conversion steps. |
+| World state | `world` owns the current save schema, visibility rules, time, messages, memories, conversation logs and usage queries. |
+| Client data | `projection` converts IDs, errors and domain values into API types. Its `messages` feature adds message metadata, retrieval and media dependencies. `media` handles image processing and the bounded local cache. |
+| Conversation | `agent` schedules turns per channel, chooses tools, manages budgets and records usage. `prompt` loads personas, assembles cached prefixes and turn text, and checks replies. |
+| Task lifetime | `agent-bridge` implements `AgentPort`, constructs the agent lazily and tracks background jobs. It discards an obsolete build after a save switch and waits for a cancelled reply to release its channel before rewinding. |
+| Models and network | `model` resolves a profile and exposes credential access. `llm` handles wire formats, streaming and retries over `Transport`. `model-service` supplies HTTP, proxy configuration and the system keychain. |
+| Extensions | `plugin-api` separates settings management from conversation hooks. `plugin` owns manifest discovery, child processes, time limits and protocol validation. |
+| Startup | `runtime::Runtime::open` assembles the engine, bridge, system services, plugin host and shared event sink. `dramatis` owns desktop integration. `dramatis-cli` owns terminal interaction and visibility checks. |
+| Corpus and retrieval | `folio` reads the compiled corpus. `index` searches it, `eval` scores results and `retrieval-cli` implements inspection, search, evaluation, calibration and benchmarks. |
 
-## Development and checks
+For example, the desktop and terminal clients both call `send_message`. The engine forwards the request through `AgentPort`. The bridge posts the message and schedules the reply. The agent builds the model request using `prompt`, executes tools and records the result. Both the engine and agent emit events through the same tracked `Sink`, so a later database refresh can skip messages already delivered to this client.
 
-- **Forge**: `cd forge && make test lint && make contract`
-- **Engine**: `cd engine && cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace`
-- **UI**: `cd ui && pnpm exec tsc --noEmit && pnpm exec vitest run`
-- **Generated contracts** (never edit by hand):
-  - `ui/src/api/gen.ts`: regenerate with `cd engine && cargo test -p dramatis --test bindings`
-  - `engine/crates/api/tests/tools.snapshot.json`: update with `cd engine && UPDATE_SNAPSHOTS=1 cargo test -p api --test tools`
-  - `forge/src/dramatis_forge/wording_keys.txt`: update with `cd forge && UPDATE_SNAPSHOTS=1 .venv/bin/python -m pytest -q tests/test_wording_keys.py`
+### Forge and UI
 
-## macOS code signing (avoid repeated keychain prompts)
+- The Python wrapper in `forge/` exposes `dramatis_forge`. The product owns the entry points, model clients, persona generator and wording keys under `forge/src/dramatis_forge/`. Use `host.py` for distribution settings and `product_commands.py` to register product-specific commands. Shared parsing, build, schema and reporting code lives in `forge/compiler/spkc_compiler/`. Editable installs search the pinned source tree. Wheels package these modules under `dramatis_forge`. Packs import the product namespace in both cases.
+- The React app lives in `frontend/ui/`. See `frontend/ui/README.md` for browser fixtures and `frontend/docs/chat-ui-handoff.md` for interaction contracts. `src/store/actions.ts` issues commands, `src/store/events.ts` owns subscriptions and `src/store/reducer.ts` updates state. For an isolated browser session use `pnpm dev` from the UI directory.
 
-Ad-hoc debug builds change code identity on every recompile, causing macOS Keychain to re-prompt for profile keys. Create a local self-signed **Code Signing** certificate once in **Keychain Access → Certificate Assistant → Create a Certificate** (for example named `dramatis`), verify it with `security find-identity -p codesigning`, and sign builds with a stable identifier:
+## Full checkout and version policy
+
+After [initializing the submodules](../README.md#source-checkout), verify the exact source revisions before building.
 
 ```sh
-# Terminal client
-cd engine && cargo build --release -p dramatis-cli
-codesign --force --sign dramatis --identifier dramatis.cli target/release/dramatis-cli
-
-# Desktop bundle
-cd ../ui && pnpm build
-cd ../engine/bins/dramatis && ../../../ui/node_modules/.bin/tauri build --bundles app
-cd ../.. && xattr -cr target/release/bundle/macos/dramatis.app
-codesign --force --deep --sign dramatis target/release/bundle/macos/dramatis.app
+git submodule status --recursive
+python3 engine/check_architecture.py
 ```
 
-To build with custom app icons, generate an icon set via `tauri icon <image> -o <dir>` and pass `--config '{"bundle":{"icon":[...]}}'` to `tauri build`.
+The full check requires a clean working tree inside each submodule and a matching `HEAD` for each Git link in the product index. A leading `-` in the status means a checkout is missing. A leading `+` indicates a different commit. Inspect local work with `git -C frontend status --short` or the equivalent for the other source paths before updating.
 
-See the [chat UI handoff](chat-ui-handoff.md) for responsive behavior, unread events and optional history APIs.
+| Dependency | Version authority |
+| --- | --- |
+| Product crates | `engine/Cargo.toml` sets release `1.2.0`. Product crates inherit it and local library references pair their path with `=1.2.0`. |
+| Shared retrieval crates | Each package in `engine/core/` declares `1.1.0`. Workspace references use `=1.1.0` and the corresponding local path. |
+| Forge | The project version and `dramatis_forge.__version__` match the product. The Hatch hook enforces `compiler-version = "1.0.0"` from `forge/pyproject.toml` and checks that compiler sources and their licence are present. |
+| UI | `frontend/ui/package.json` tracks the product release. It also selects the pnpm version. The UI repository owns `pnpm-lock.yaml`. |
+
+Declare every Cargo dependency once in `[workspace.dependencies]`. Consumers inherit it with `workspace = true` and select features locally. For a new production dependency, review the effect on the owning crate and update its exact list in `[workspace.metadata.boundaries]`. Optional, build and platform-specific dependencies count. Test-only dependencies inherit the same versions and stay outside that list. The checker rejects cycles, dependencies between the agent and command handlers, and indirect paths from domain logic to system adapters. Keep Tokio within the 1.53 patch series and update the Specta packages together.
+
+For a shared source change, work on a branch in the owning repository. Test and publish the source commit before recording its Git link in the product. Update affected version constraints and lockfiles in the same integration change. Review `git diff --cached --submodule=log` and verify a fresh recursive checkout. Keep build directories and compiled libraries local.
+
+## Full checks
+
+Install the relevant [toolchains](../README.md#requirements). Run the following for compiler or corpus format changes.
+
+```sh
+make -C forge install
+make -C forge lint test check-wheel
+make -C forge contract
+```
+
+`check-wheel` builds through the source distribution, installs the wheel outside the checkout and checks module contents and CLI registration. `contract` builds a toy `.folio` and requires the Rust `folio` and `index` contract tests to open and search it. This exercises both languages without a real wiki or a model endpoint.
+
+For Rust checks on a host without a desktop webview, omit only the desktop binary.
+
+```sh
+cargo fmt --manifest-path engine/Cargo.toml --all --check
+cargo clippy --locked --manifest-path engine/Cargo.toml --workspace --exclude dramatis --all-targets -- -D warnings
+cargo test --locked --manifest-path engine/Cargo.toml --workspace --exclude dramatis
+```
+
+For the full desktop checks, build the web resources first. Use the macOS developer tools or the Windows MSVC toolchain with WebView2 and a full Perl installation.
+
+```sh
+(
+  cd frontend/ui
+  pnpm install --frozen-lockfile
+  pnpm check
+  pnpm test
+  pnpm build
+)
+cargo clippy --locked --manifest-path engine/Cargo.toml --workspace --all-targets -- -D warnings
+cargo test --locked --manifest-path engine/Cargo.toml --workspace
+git -C frontend diff --exit-code -- ui/src/api/gen.ts
+```
+
+## Generated contracts
+
+Review local changes before running generators. The desktop binding test writes `frontend/ui/src/api/gen.ts` on each run. An unchanged interface produces an empty diff in the UI repository.
+
+```sh
+cargo test --locked --manifest-path engine/Cargo.toml -p dramatis --test bindings
+git -C frontend diff --exit-code -- ui/src/api/gen.ts
+```
+
+When changing an interface, update the UI mock and tests with the generated bindings. For intentional tool or wording changes regenerate the tool snapshot first, then the wording list, which also reads the snapshot.
+
+```sh
+UPDATE_SNAPSHOTS=1 cargo test --locked --manifest-path engine/Cargo.toml -p api --test tools
+(cd forge && UPDATE_SNAPSHOTS=1 .venv/bin/python -m pytest -q tests/test_wording_keys.py)
+git diff -- engine/crates/api/tests/tools.snapshot.json forge/src/dramatis_forge/wording_keys.txt
+```
+
+## macOS code signing
+
+A stable signing identity can reduce repeated Keychain prompts across local builds. In Keychain Access, use Certificate Assistant to create a local **Code Signing** certificate. The example assumes a certificate named `dramatis` and a completed frontend build. Verify the identity before signing.
+
+```sh
+security find-identity -p codesigning
+cargo build --locked --manifest-path engine/Cargo.toml --release -p dramatis-cli
+codesign --force --sign dramatis --identifier dramatis.cli engine/target/release/dramatis-cli
+(
+  cd engine/bins/dramatis
+  ../../../frontend/ui/node_modules/.bin/tauri build --bundles app
+)
+codesign --force --deep --sign dramatis engine/target/release/bundle/macos/dramatis.app
+```
+
+The desktop host loads `frontend/ui/dist` using `engine/bins/dramatis/tauri.conf.json`. Rebuild the UI after changing it. For custom icons, run `tauri icon` with your source image and pass the updated bundle configuration to `tauri build`.

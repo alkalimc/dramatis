@@ -1,0 +1,25 @@
+[package]
+name = "agent-bridge"
+description = "Lazy agent lifecycle, command adapter and supervised background work"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+agent.workspace = true
+api.workspace = true
+projection.workspace = true
+index.workspace = true
+world.workspace = true
+llm.workspace = true
+model.workspace = true
+plugin-api.workspace = true
+async-trait.workspace = true
+tokio = { workspace = true, features = ["rt", "sync", "time"] }
+
+[dev-dependencies]
+folio = { workspace = true, features = ["fixture"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }

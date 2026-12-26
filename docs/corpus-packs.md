@@ -2,18 +2,20 @@
 
 [Client setup](../README.md) · [Development](development.md) · [Plugins](plugins.md)
 
-A **corpus pack** teaches `dramatis` how to turn a MediaWiki site into a `.folio` database for the desktop app and terminal client. The split is strict:
+A **corpus pack** teaches `dramatis` how to turn a MediaWiki site into a `.folio` database for the desktop and terminal clients. Start with the [source checkout](../README.md#source-checkout) and the [toy pack](../forge/tests/toypack/packs/toy/__init__.py).
 
-- **The forge (`forge/`) owns mechanism**: polite MediaWiki harvesting, incremental sync watermarks, record storage, build guards, lexical indexing, `.folio` packing, structural benchmarks, reports, and persona synthesis.
-- **Your pack owns domain rules**: which pages to fetch, how to parse templates and scripts into typed records, how pages map to character identities, chunk headers, UI/in-world wording, and optional persona prompts.
+| Layer | Responsibility |
+| --- | --- |
+| `forge/compiler/spkc_compiler/` | MediaWiki harvesting, sync watermarks, record storage, build guards, indexing, `.folio` generation, benchmarks and reports |
+| `forge/src/dramatis_forge/` | Product configuration, CLI extensions, wording keys, model clients and persona synthesis |
+| Your pack | Page selection and parsing, character identities, chunk headers, wording and optional persona prompts |
+| `engine/core/folio` and `engine/core/index` | Read and search the compiled corpus. Neither client executes the Python pack. |
 
-The runtime (`engine/` and `ui/`) reads only the compiled `<pack>.folio` — never your Python pack.
-
-The runnable reference pack in this repository is `forge/tests/toypack/packs/toy/__init__.py` (~190 lines).
+Always import `dramatis_forge` in a product pack. The [Forge build](development.md#forge-and-ui) exposes the same namespace in an editable checkout and an installed wheel. The host takes its compiler from the pinned source tree.
 
 ## 1. Pack layout and discovery
 
-A pack is a Python package at `packs/<name>/` exporting `PACK = Pack(...)` (`forge/src/dramatis_forge/pack.py`):
+A pack is a Python package at `packs/<name>/` exporting `PACK = Pack(...)` (`forge/compiler/spkc_compiler/pack.py`):
 
 ```text
 my-packs/
@@ -24,7 +26,7 @@ my-packs/
       templates/*.md    # optional: NOTICE.md / ATTRIBUTION.md templates
 ```
 
-Point `DRAMATIS_PACKS` (or `PYTHONPATH`) at the parent directory containing `packs/`:
+From the product root, point `DRAMATIS_PACKS` at the parent directory containing `packs/`. Run subsequent `./forge` examples from `forge/`.
 
 ```sh
 cd forge
@@ -34,11 +36,13 @@ export DRAMATIS_PACK=mywiki               # or pass --pack mywiki per command
 ./forge --help
 ```
 
-`forge` looks up `packs.<name>`, `dramatis_packs.<name>`, or `<name>`. Build outputs go outside the repository to `dramatis-artifacts/<pack>/` next to the repo (override with `--home <dir>` or `DRAMATIS_FORGE_HOME`).
+The wrapper adds the pack parent to the Python path. Forge looks for `packs.<name>`, `dramatis_packs.<name>` and `<name>` in that order. It reuses an existing `dramatis-artifacts` directory in the workspace or creates one beside the product checkout. Use `--home` or `DRAMATIS_FORGE_HOME` to select a different output root.
+
+For an offline smoke test, run `make -C forge contract` from the product root. This builds the toy corpus and exercises both Rust readers. It requires `engine/core` in addition to the compiler checkout.
 
 ## 2. Minimal starter pack & workflow
 
-Start small — only nine fields on `Pack` are required to harvest and compile your first `.folio`:
+Save this starter in `packs/mywiki/__init__.py`. Replace the example site, contact and category before syncing. The parser explicitly keeps short sections for the [offline test](#testing-parsers-offline).
 
 ```python
 from collections.abc import Iterator
@@ -51,10 +55,9 @@ from dramatis_forge.records import Lore, Record
 
 def parse_article(ctx: PageContext) -> Iterator[Record]:
     warnings: list[str] = []
-    sections = ctx.clean.split_sections(ctx.wikitext, warnings)
+    sections = ctx.clean.split_sections(ctx.wikitext, warnings, min_chars=1)
     if not sections:
         ctx.empty("page has no prose sections")
-        return
     for sec in sections:
         yield Lore(page=ctx.title, path=sec["path"], text=sec["text"], revid=ctx.revid)
     for w in warnings:
@@ -98,14 +101,13 @@ PACK = Pack(
 ./forge persona                       # 8. generate & gate all personas
 ```
 
-Test the resulting `.folio` in the CLI or desktop app:
+Return to the product root in a separate shell and test the resulting `.folio` with the CLI.
 
 ```sh
 export DRAMATIS_FOLIO=/path/to/dramatis-artifacts/mywiki/mywiki.folio
-cd ../engine
-cargo run --release -p dramatis-cli -- inspect
-cargo run --release -p dramatis-cli -- search "query terms" --top-k 6
-cargo run --release -p dramatis-cli -- chat
+cargo run --locked --manifest-path engine/Cargo.toml --release -p dramatis-cli -- inspect
+cargo run --locked --manifest-path engine/Cargo.toml --release -p dramatis-cli -- search "query terms" --top-k 6
+cargo run --locked --manifest-path engine/Cargo.toml --release -p dramatis-cli -- chat
 ```
 
 ## 3. `Pack` fields overview
@@ -126,7 +128,7 @@ cargo run --release -p dramatis-cli -- chat
 | `scene_marker`, `year_offset`, `user_placeholder`, `stopwords` | runtime settings | Action-line delimiters (default `("*","*")`), `local_year - year_offset`, user name token (default `"{user}"`), query-side BM25 stopwords. | `("*","*")`, `100`, `"{user}"`, `("the","a")` |
 | `tables`, `alias_pages`, `coverage` | harvest & report | Cargo table specs (`table -> fields`), dictionary-only pages (`title -> alias_kind`), `COVERAGE.md` rows. | unset |
 | `figures`, `finding_notes`, `audit`, `tokenizer` | quality gates | `FIGURES.md` specs/targets, reviewed G1–G5 low-severity explanations, `figures --check` settings, token-count tokenizer. | 13 figures, 1 note |
-| `publication`, `text` | provenance & l10n | App `credits` + notice metadata (`Publication`); localized headings for generated reports (`dramatis_forge/text.py`). | 2 `text` keys |
+| `publication`, `text` | provenance & l10n | App `credits` and notice metadata (`Publication`), plus localized report headings (`forge/compiler/spkc_compiler/text.py`). | 2 `text` keys |
 
 ## 4. Harvesting: `WikiConfig`, `SeedSet`, `Followup`, and `tables`
 
@@ -195,7 +197,7 @@ Inside `def parse_xyz(ctx: PageContext)`:
 - `content`: `{ExactOrCaseName: ContentSpec(positional=(1,), named=("body",), prefix=(0,))}` for templates that carry body prose with an optional qualifier prefix.
 - `literal`: `{lowercase_name: "replacement" | callable(named_params_dict)}` for fixed expansions.
 - `macros`: `((compiled_regex, replacement), ...)` run after template expansion (e.g. turning `${player}` into `"{user}"`), paired with `macro_shape` regex to catch leftover unexpanded macros.
-- `letters`: character-class regex (e.g. `r"[一-鿿]"` or `r"[A-Za-z]"`) so Guard G3's `min_yield` measures prose letters in the target language rather than markup or filenames.
+- `letters`: character-class regex (e.g. `r"[\u4e00-\u9fff]"` or `r"[A-Za-z]"`) so Guard G3's `min_yield` measures prose letters in the target language rather than markup or filenames.
 
 ## 6. Identity, roster, and chunking
 
@@ -222,7 +224,7 @@ Each `ChunkTemplate(name, sources, max_chars=900, target=0, max_span=0, shape=""
 - `host.name`, `org.name`, `person.noun`, `person.noun_plural`
 - `user.title`, `user.you`, `pronoun.*`, `clock.in_world`
 
-All valid keys live in `forge/src/dramatis_forge/wording_keys.txt` (generated from `ui/src/i18n/en.ts`, `engine/crates/agent/src/text.rs`, `engine/bins/dramatis-cli/src/chat/text.rs`, and `engine/crates/api/src/tools.rs`). Search those four files to see each key's English default and `{placeholder}` variables:
+The [generated wording list](development.md#generated-contracts) lives in `forge/src/dramatis_forge/wording_keys.txt`. Its test reads `frontend/ui/src/i18n/en.ts`, `engine/crates/prompt/src/text.rs`, `engine/bins/dramatis-cli/src/chat/text.rs`, `engine/crates/api/src/tools.rs` and the tool schema snapshot. Use the source templates to check English defaults and placeholders.
 
 - Every UI template automatically resolves `{host}`, `{org}`, `{person}`, and `{people}`.
 - Every `harness.*` and `host.*` template resolves `{user}` and `{host}`.
@@ -237,10 +239,11 @@ Editing `wording`, `holidays`, `publication` (`credits`), or `wiki.host_avatar_u
 ./forge wording
 ```
 
-To preview pack wording in the browser dev server (`cd ui && pnpm dev`), export `ui/wording.local.json` (git-ignored):
+To preview pack wording in the browser, export it from `forge/` to the ignored UI file. Keep pack text out of commits.
 
 ```sh
-./forge report wording ../ui/wording.local.json
+./forge report wording ../frontend/ui/wording.local.json
+(cd ../frontend/ui && pnpm install --frozen-lockfile && pnpm dev)
 ```
 
 ## 8. Guards, reports, and unit testing
@@ -272,7 +275,8 @@ def test_parse_article():
         revid=42, seed="articles", clean=Cleaner(PACK.inline), tables={},
     )
     records = list(parse_article(ctx))
-    assert len(records) == 2
+    assert [r.text for r in records] == ["Lead text.", "Founded early."]
+    assert records[1].path == ("History",)
     assert ctx.drain_warnings() == []
 ```
 
@@ -280,7 +284,7 @@ def test_parse_article():
 
 A roster character becomes interactive once the `.folio` `prompts` table holds a `system` slot for them (plus optional `tone`, `capability`, and picked `lines` slots). Characters with fewer than `persona.min_own_units` (default `1`) voice/dialogue units are skipped so the generator never invents a voice from third-person prose alone.
 
-`./forge persona` calls the `persona` role in `$DRAMATIS_HOME/endpoints.toml` (never falling back to `chat`), checks each reply against three gates (**meta leak**, **schema/token budget & user placeholder**, and **prescriptive capability/ignorance claims**), and caches raw replies in `<home>/<pack>/persona/raw/`. After a `forge build` wipes the `.folio` prompt table, re-running `./forge persona` restores cached personas offline with zero model calls.
+`./forge persona` calls the `persona` role in `$DRAMATIS_HOME/endpoints.toml` (never falling back to `chat`), checks each reply against three gates (**meta leak**, **schema/token budget & user placeholder**, and **prescriptive capability/ignorance claims**), and caches raw replies in `<home>/<pack>/persona/raw/`. A full `forge build` recreates the prompt table. A subsequent `./forge persona` can restore matching cached entries and may make paid calls for missing or changed entries. Use `./forge persona --stale` to review changes offline.
 
 To customize prompts, section labels, gate lexicons (`meta_terms`, `meta_patterns`, `prescriptive_patterns`, `user_name_patterns`), unit filters (`title_kinds`, `line_drops`), or per-character `Correction` overrides, define `GENERATOR = Generator(...)` in `packs/<name>/persona.py` (`dramatis_forge.persona.Generator`; prompt placeholders: `{name}`, `{forms}`, `{material}`, `{prompt_tokens}`, `{prompt_chars}`, `{capability_chars}`, `{tone_min}`, `{tone_max}`, `{user_rule}`, `{user_placeholder}`).
 
@@ -288,7 +292,7 @@ For quick local experiments without rebuilding a `.folio`, the runtime also load
 
 ## 10. Reference: `.folio` format & optionality
 
-`forge build` writes a read-only SQLite `.folio` (`format_version = 2`; `Folio::open` in `engine/crates/folio`). All retrieval is lexical (FTS5 BM25 with pre-segmented `jieba` or `char-bigram/1` tokens matching `manifest.segmenter`). If you build a minimal pack — or generate a `.folio` with another tool — only four items are required; everything else degrades gracefully:
+The writer in `forge/compiler/spkc_compiler/folio.py` creates a SQLite `.folio` with `format_version = 2`. `Folio::open` in `engine/core/folio` opens the file read-only. `engine/core/index` uses FTS5 BM25 over pre-segmented text and chooses the tokenizer named in `manifest.segmenter`. For a minimal corpus, implement the required row below and add optional data as needed.
 
 | Requirement | Tables / keys | Without optional parts |
 | --- | --- | --- |
@@ -301,4 +305,4 @@ For quick local experiments without rebuilding a `.folio`, the runtime also load
 
 - **Framework vs corpus**: `dramatis` is Apache-2.0, which covers code only. Compiled `.folio` files inherit the copyright and licence obligations of their source material.
 - **When in doubt, ship rules only**: if a source's text may not be redistributed, publish your Python pack (`packs/<name>/`) without `.folio`, `.archive`, or `.rawcache` so users run `forge sync` themselves. Never distribute `*.rawcache`.
-- **Attribution & credits**: supply `packs/<name>/templates/{ATTRIBUTION,NOTICE}.md` (`dramatis_forge/report/attribution.py` lists `{SITE}`, `{PAGE_ROWS}`, `{BUILD_FINGERPRINT}`, etc.) and run `./forge report attribution`. Populate `Pack.publication` (`credit_by`, `credit_url`, `project_url`, `licence`) to display corpus credits on the app's About screen.
+- **Attribution and credits** come from your pack. Supply `packs/<name>/templates/{ATTRIBUTION,NOTICE}.md` and run `./forge report attribution`. Check `forge/compiler/spkc_compiler/report/attribution.py` for placeholders such as `{SITE}`, `{PAGE_ROWS}` and `{BUILD_FINGERPRINT}`. Populate `Pack.publication` (`credit_by`, `credit_url`, `project_url`, `licence`) to display corpus credits on the app's About screen.

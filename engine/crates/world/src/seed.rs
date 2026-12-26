@@ -433,7 +433,7 @@ pub fn delivered_count(
 }
 
 /// Unprompted openings of `person` in `[since, now]` that spend his own budget: every one
-/// except a visit to a group, which has a budget of its own (see [`group_count`]).
+/// except a visit to a group, which has a budget of its own (see `group_count`).
 pub fn own_count(conn: &Connection, person: &PersonId, since: i64, now: i64) -> Result<u32> {
     Ok(conn.query_row(
         "SELECT count(*) FROM seed WHERE person = ?3 AND delivered_at BETWEEN ?1 AND ?2
@@ -632,40 +632,64 @@ impl Spots {
 /// thing is brought up once. A due plan is marked raised and, for a frozen
 /// person, thaws him for one session in which he may answer the user's reply.
 pub fn delivered(conn: &Connection, opening: &Opening, message: MessageId, now: i64) -> Result<()> {
-    let (k, r) = opening.kind.encode();
-    conn.execute(
-        "INSERT INTO seed(person, kind, ref, created_at, delivered_at, channel, message, material)
-         VALUES (?1, ?2, ?3, ?4, ?4, ?5, ?6, ?7)
-         ON CONFLICT(person, kind, ref) DO UPDATE SET
-             delivered_at = excluded.delivered_at, channel = excluded.channel,
-             message = excluded.message",
-        (
-            &opening.person,
-            k,
-            &r,
-            now,
+    crate::atomic(conn, |conn| {
+        let (k, r) = opening.kind.encode();
+        conn.execute(
+            "INSERT INTO seed(person, kind, ref, created_at, delivered_at, channel, message, material)
+             VALUES (?1, ?2, ?3, ?4, ?4, ?5, ?6, ?7)
+             ON CONFLICT(person, kind, ref) DO UPDATE SET
+                 delivered_at = excluded.delivered_at, channel = excluded.channel,
+                 message = excluded.message",
+            (
+                &opening.person,
+                k,
+                &r,
+                now,
+                opening.channel,
+                message,
+                serde_json::to_string(&opening.material)?,
+            ),
+        )?;
+        let cause = match opening.kind {
+            SeedKind::Plan(f) => {
+                // The person opened with it as the reason: it is raised, and stays open
+                // until the talk settles it.
+                fact::raise(conn, f)?;
+                Cause::Plan
+            }
+            _ => Cause::Opening,
+        };
+        session::open(
+            conn,
             opening.channel,
-            message,
-            serde_json::to_string(&opening.material)?,
-        ),
-    )?;
-    let cause = match opening.kind {
-        SeedKind::Plan(f) => {
-            // The person opened with it as the reason: it is raised, and stays open
-            // until the talk settles it.
-            fact::raise(conn, f)?;
-            Cause::Plan
-        }
-        _ => Cause::Opening,
-    };
-    session::open(
-        conn,
-        opening.channel,
-        &opening.person,
-        Budget::User,
-        cause,
-        now,
-    )?;
+            &opening.person,
+            Budget::User,
+            cause,
+            now,
+        )?;
+        Ok(())
+    })
+}
+
+/// Remember the opening records before deleting a reply for regeneration.
+/// The foreign key clears their message links as soon as the message goes away.
+pub fn for_message(conn: &Connection, message: MessageId) -> Result<Vec<i64>> {
+    let mut stmt = conn.prepare_cached("SELECT id FROM seed WHERE message = ?1 ORDER BY id")?;
+    let rows = stmt.query_map([message], |r| r.get(0))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// Link the openings of a removed reply to its replacement, or to the restored
+/// original if regeneration failed. Leave newer deliveries untouched.
+pub fn relink(conn: &Connection, ids: &[i64], message: MessageId) -> Result<()> {
+    if !ids.is_empty() {
+        conn.execute(
+            "UPDATE seed SET message = ?2
+             WHERE id IN (SELECT value FROM json_each(?1)) AND message IS NULL
+               AND channel = (SELECT channel FROM message WHERE id = ?2)",
+            (serde_json::to_string(ids)?, message),
+        )?;
+    }
     Ok(())
 }
 
@@ -791,6 +815,55 @@ mod tests {
         )
         .unwrap();
         delivered(w, o, m, at).unwrap();
+    }
+
+    #[test]
+    fn a_replacement_preserves_the_delivery_in_its_original_channel() {
+        let w = world();
+        let person = p("a");
+        let c = channel::direct(&w, &person).unwrap();
+        let opening = Opening {
+            channel: c,
+            person: person.clone(),
+            kind: SeedKind::Birthday(2026),
+            material: vec![],
+            fact: None,
+        };
+        deliver(&w, &opening, T0);
+        let old = message::last(&w, c).unwrap().unwrap().id;
+        let ids = for_message(&w, old).unwrap();
+        assert_eq!(ids.len(), 1);
+        message::remove(&w, old).unwrap();
+        let other = channel::direct(&w, &p("b")).unwrap();
+        let wrong = message::append(&w, other, &Actor::User, "elsewhere", None, None, T0).unwrap();
+        relink(&w, &ids, wrong).unwrap();
+        assert!(for_message(&w, wrong).unwrap().is_empty());
+        let new = message::append(&w, c, &Actor::Person(person), "again", None, None, T0).unwrap();
+        relink(&w, &ids, new).unwrap();
+        assert_eq!(for_message(&w, new).unwrap(), ids);
+        assert_eq!(unread_visits(&w).unwrap()[0].message, new);
+    }
+
+    #[test]
+    fn a_failed_session_open_rolls_back_the_delivery() {
+        let w = world();
+        let person = p("a");
+        let c = channel::direct(&w, &person).unwrap();
+        let opening = Opening {
+            channel: c,
+            person: person.clone(),
+            kind: SeedKind::Birthday(2026),
+            material: vec![],
+            fact: None,
+        };
+        let id = message::append(&w, c, &Actor::Person(person), "hi", None, None, T0).unwrap();
+        w.execute_batch(
+            "CREATE TRIGGER deny_session BEFORE INSERT ON session
+             BEGIN SELECT RAISE(ABORT, 'unavailable'); END;",
+        )
+        .unwrap();
+        assert!(delivered(&w, &opening, id, T0).is_err());
+        assert!(for_message(&w, id).unwrap().is_empty());
     }
 
     #[test]

@@ -1,0 +1,26 @@
+[package]
+name = "model-service"
+description = "HTTP, system keychain and model services for the desktop and terminal clients"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+api.workspace = true
+async-trait.workspace = true
+futures.workspace = true
+keyring.workspace = true
+llm.workspace = true
+model.workspace = true
+reqwest.workspace = true
+tokio = { workspace = true, features = ["net", "time"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt", "macros", "io-util"] }
+
+# Existence check by attributes only (no data read, no prompt).
+[target.'cfg(target_os = "macos")'.dependencies]
+security-framework.workspace = true

@@ -1,16 +1,25 @@
 [workspace]
 resolver = "3"
 members = [
-    "crates/folio",
-    "crates/index",
-    "crates/eval",
-    "crates/retrieval-cli",
-    "crates/world",
-    "crates/agent",
-    "crates/plugin",
+    "core/folio",
+    "core/index",
+    "core/eval",
+    "core/retrieval-cli",
     "crates/api",
-    "crates/runtime",
+    "crates/world",
+    "crates/plugin-api",
+    "crates/plugin",
     "crates/llm",
+    "crates/model",
+    "crates/model-service",
+    "crates/media",
+    "crates/projection",
+    "crates/save-store",
+    "crates/application",
+    "crates/prompt",
+    "crates/agent",
+    "crates/agent-bridge",
+    "crates/runtime",
     "bins/dramatis-cli",
     "bins/dramatis-migrate",
     "bins/dramatis",
@@ -25,6 +34,50 @@ authors = ["alkalimc (https://github.com/alkalimc)"]
 repository = "https://github.com/alkalimc/dramatis"
 
 [workspace.dependencies]
+# Local source dependencies are checked against their release versions.
+folio = { version = "=1.1.0", path = "core/folio" }
+index = { version = "=1.1.0", path = "core/index" }
+eval = { version = "=1.1.0", path = "core/eval" }
+retrieval-cli = { version = "=1.1.0", path = "core/retrieval-cli" }
+api = { version = "=1.2.0", path = "crates/api" }
+world = { version = "=1.2.0", path = "crates/world" }
+plugin-api = { version = "=1.2.0", path = "crates/plugin-api" }
+plugin = { version = "=1.2.0", path = "crates/plugin" }
+llm = { version = "=1.2.0", path = "crates/llm" }
+model = { version = "=1.2.0", path = "crates/model" }
+model-service = { version = "=1.2.0", path = "crates/model-service" }
+media = { version = "=1.2.0", path = "crates/media" }
+projection = { version = "=1.2.0", path = "crates/projection" }
+save-store = { version = "=1.2.0", path = "crates/save-store" }
+application = { version = "=1.2.0", path = "crates/application" }
+prompt = { version = "=1.2.0", path = "crates/prompt" }
+agent = { version = "=1.2.0", path = "crates/agent" }
+agent-bridge = { version = "=1.2.0", path = "crates/agent-bridge" }
+runtime = { version = "=1.2.0", path = "crates/runtime" }
+
+# Enable capabilities in the consumers that actually need them.
+tauri-plugin-notification = "2.8.1"
+tauri-plugin-dialog = "2.9.0"
+mac-notification-sys = "0.6.16"
+tauri-winrt-notification = "0.9.0"
+rustyline = { version = "19.0.0", default-features = false }
+serde_norway = "0.9.42"
+md-5 = "0.11.0"
+libc = "0.2.192"
+windows-sys = "0.101.0"
+proptest = { version = "1.12.0", default-features = false }
+futures = "0.3.34"
+tokio = "~1.53.4"
+base64 = "0.23.1"
+image = { version = "0.25.10", default-features = false }
+chrono = { version = "0.4.46", default-features = false, features = ["clock", "std"] }
+sha2 = "0.11.3"
+rpassword = "8.0.0"
+reqwest = { version = "0.13.5", default-features = false, features = ["native-tls", "http2", "socks", "system-proxy"] }
+keyring = "4.2.0"
+security-framework = "3.7.0"
+parking_lot = "0.12.5"
+
 # One SQLite for the whole workspace. Bundled, so a user's platform SQLite — which may
 # lack FTS5, or refuse to load extensions — cannot change retrieval behaviour. The corpus
 # records which segmenter built its index; the reader must not also be a variable. It is
@@ -62,3 +115,29 @@ panic = "abort"
 
 [profile.bench]
 inherits = "release"
+
+# Production edges, including optional, build and platform dependencies.
+# A new edge requires an explicit change here as well as in the consumer.
+[workspace.metadata.boundaries]
+folio = ["rusqlite", "serde", "serde_json", "thiserror"]
+index = ["folio", "jieba-rs", "rusqlite", "serde", "serde_json", "thiserror"]
+eval = ["index", "serde", "serde_json", "thiserror"]
+retrieval-cli = ["anyhow", "clap", "eval", "folio", "index", "serde_json", "windows-sys"]
+api = ["async-trait", "schemars", "serde", "serde_json", "specta", "specta-typescript", "tauri", "tauri-specta", "thiserror", "toml"]
+world = ["rusqlite", "serde", "serde_json", "sha2", "thiserror"]
+plugin-api = ["serde", "serde_json"]
+plugin = ["parking_lot", "plugin-api", "serde", "serde_json", "toml"]
+llm = ["async-trait", "futures", "serde", "serde_json", "thiserror", "tokio"]
+model = ["api", "llm"]
+model-service = ["api", "async-trait", "futures", "keyring", "llm", "model", "reqwest", "security-framework", "tokio"]
+media = ["api", "base64", "image", "serde", "sha2"]
+projection = ["api", "chrono", "folio", "index", "media", "serde", "serde_json", "world"]
+save-store = ["api", "libc", "projection", "serde", "serde_json", "toml", "windows-sys", "world"]
+application = ["api", "async-trait", "chrono", "folio", "index", "md-5", "media", "plugin-api", "projection", "save-store", "serde", "serde_json", "serde_norway", "sha2", "tokio", "toml", "world"]
+prompt = ["api", "folio", "index", "serde_json", "world"]
+agent = ["api", "folio", "futures", "index", "llm", "media", "model", "plugin-api", "projection", "prompt", "serde", "serde_json", "thiserror", "tokio", "world"]
+agent-bridge = ["agent", "api", "async-trait", "index", "llm", "model", "plugin-api", "projection", "tokio", "world"]
+runtime = ["agent-bridge", "api", "application", "llm", "model", "model-service", "plugin"]
+dramatis-cli = ["anyhow", "api", "application", "clap", "media", "retrieval-cli", "rpassword", "runtime", "rustyline", "serde_json", "tokio", "world"]
+dramatis-migrate = ["anyhow", "clap", "folio", "rpassword", "rusqlite", "serde_json", "world"]
+dramatis = ["api", "application", "image", "mac-notification-sys", "media", "runtime", "serde_json", "tauri", "tauri-build", "tauri-plugin-dialog", "tauri-plugin-notification", "tauri-winrt-notification", "tokio"]

@@ -13,21 +13,7 @@ use serde_json::Value;
 
 use crate::error::{Error, Result};
 
-/// An image the user attached.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Image {
-    pub mime: String,
-    pub data_base64: String,
-}
-
-impl From<api::views::ImagePart> for Image {
-    fn from(p: api::views::ImagePart) -> Self {
-        Self {
-            mime: p.mime,
-            data_base64: p.data_base64,
-        }
-    }
-}
+pub use api::views::ImagePart as Image;
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

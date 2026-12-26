@@ -370,8 +370,8 @@ pub fn audience_persons(conn: &Connection, audience: &Audience) -> Result<Option
     })
 }
 
-/// SQL condition: fact visible to person `?1`.
-const VISIBLE_TO_PERSON: &str = "retracted = 0 AND (
+/// Membership in the audience, independent of the retraction state.
+const REACHES_PERSON: &str = "(
     audience_kind = 'world'
     OR (audience_kind = 'self' AND audience_ref = ?1)
     OR (audience_kind = 'participants' AND EXISTS (
@@ -380,13 +380,17 @@ const VISIBLE_TO_PERSON: &str = "retracted = 0 AND (
 
 /// Everything a person may recall, anywhere.
 pub fn visible_to_person(conn: &Connection, person: &PersonId) -> Result<Vec<Fact>> {
-    query(conn, VISIBLE_TO_PERSON, [person])
+    query(
+        conn,
+        &format!("retracted = 0 AND {REACHES_PERSON}"),
+        [person],
+    )
 }
 
 pub fn can_see(conn: &Connection, person: &PersonId, id: FactId) -> Result<bool> {
     Ok(conn
         .query_row(
-            &format!("SELECT 1 FROM fact WHERE id = ?2 AND {VISIBLE_TO_PERSON}"),
+            &format!("SELECT 1 FROM fact WHERE id = ?2 AND retracted = 0 AND {REACHES_PERSON}"),
             (person, id),
             |_| Ok(()),
         )
@@ -577,36 +581,31 @@ pub enum Scope {
     Deleted,
 }
 
-/// The drawer: all facts (live, or only deleted ones under [`Scope::Deleted`]) matching
-/// the scope, optionally only those about or recallable by a person.
+/// Live and deleted totals for the drawer, independent of its active filter.
+pub fn counts(conn: &Connection) -> Result<(usize, usize)> {
+    let mut statement = conn.prepare_cached(
+        "SELECT count(*) FILTER (WHERE retracted = 0), count(*) FILTER (WHERE retracted = 1) FROM fact",
+    )?;
+    Ok(statement.query_row([], |row| Ok((row.get(0)?, row.get(1)?)))?)
+}
+
+/// The drawer includes memories about the selected person as well as memories
+/// they can recall. Deleted memories are only listed in the deleted scope.
 pub fn list(conn: &Connection, scope: Scope, person: Option<&PersonId>) -> Result<Vec<Fact>> {
-    let mut facts = all(conn, true)?;
-    facts.retain(|f| match scope {
-        Scope::Deleted => f.retracted,
-        _ => !f.retracted,
-    });
-    facts.retain(|f| match scope {
-        Scope::All | Scope::Deleted => true,
-        Scope::World => f.audience == Audience::World,
-        Scope::Own => matches!(f.audience, Audience::Own(_)),
-        Scope::Plan => f.kind == FactKind::Plan,
-        Scope::Hurt => f.kind == FactKind::Hurt,
-    });
+    let selection = match scope {
+        Scope::All => "retracted = 0",
+        Scope::Deleted => "retracted = 1",
+        Scope::World => "retracted = 0 AND audience_kind = 'world'",
+        Scope::Own => "retracted = 0 AND audience_kind = 'self'",
+        Scope::Plan => "retracted = 0 AND kind = 'plan'",
+        Scope::Hurt => "retracted = 0 AND kind = 'hurt'",
+    };
     if let Some(p) = person {
-        let mut keep = Vec::with_capacity(facts.len());
-        for f in facts {
-            let about = f.subject == Some(Subject::Person(p.clone()));
-            let reach = match audience_persons(conn, &f.audience)? {
-                None => true,
-                Some(ps) => ps.contains(p),
-            };
-            if about || reach {
-                keep.push(f);
-            }
-        }
-        facts = keep;
+        let filter = format!("{selection} AND (subject = ?2 OR {REACHES_PERSON})");
+        query(conn, &filter, (p, Subject::Person(p.clone()).encode()))
+    } else {
+        query(conn, selection, [])
     }
-    Ok(facts)
 }
 
 #[cfg(test)]
@@ -617,6 +616,32 @@ mod tests {
 
     fn note(audience: Audience, text: &str) -> NewFact {
         NewFact::new(Actor::User, audience, FactKind::Fact, text)
+    }
+
+    #[test]
+    fn drawer_filters_by_subject_or_audience_without_changing_the_totals() {
+        let w = world();
+        let ch = channel::direct(&w, &p("amy")).unwrap();
+        let shared = write(&w, &note(Audience::Participants(ch), "tea"), 1)
+            .unwrap()
+            .id();
+        let own = note(Audience::Own(p("bob")), "coffee").subject(Subject::Person(p("amy")));
+        let about = write(&w, &own, 2).unwrap().id();
+        write(&w, &note(Audience::Own(p("bob")), "water"), 3).unwrap();
+        let ids = |scope| {
+            list(&w, scope, Some(&p("amy")))
+                .unwrap()
+                .into_iter()
+                .map(|f| f.id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids(Scope::All), [shared, about]);
+        assert_eq!(ids(Scope::Own), [about]);
+        assert!(ids(Scope::World).is_empty());
+        retract(&w, about).unwrap();
+        assert_eq!(counts(&w).unwrap(), (2, 1));
+        assert_eq!(ids(Scope::Deleted), [about]);
+        assert_eq!(ids(Scope::All), [shared]);
     }
 
     #[test]

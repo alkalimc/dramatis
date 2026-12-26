@@ -125,7 +125,12 @@ fn example_plugin_hooks() {
     );
 
     let out = h
-        .call_tool("dice__roll", r#"{"sides": 6, "count": 3}"#, &json!({}))
+        .call_tool(
+            Audience::Host,
+            "dice__roll",
+            r#"{"sides": 6, "count": 3}"#,
+            &json!({}),
+        )
         .unwrap();
     let (dice, total) = out.split_once(" (total ").unwrap();
     let rolled: Vec<u32> = dice.split(' ').map(|n| n.parse().unwrap()).collect();
@@ -135,15 +140,23 @@ fn example_plugin_hooks() {
 
     // A plugin's own error is returned, and does not count as a crash.
     let err = h
-        .call_tool("dice__roll", r#"{"sides": 1}"#, &json!({}))
+        .call_tool(Audience::Host, "dice__roll", r#"{"sides": 1}"#, &json!({}))
         .unwrap_err();
     assert!(matches!(err, Fail::Plugin(_)), "{err:?}");
+    let hooks: &dyn plugin_api::Hooks = &h;
+    let refusal = hooks.call_tool(
+        Audience::Persons,
+        "dice__roll",
+        r#"{"sides": 1}"#,
+        &json!({}),
+    );
+    assert!(matches!(refusal, Err(plugin_api::ToolError::Refused(_))));
     assert!(
-        h.call_tool("dice__roll", r#"{"sides": 6}"#, &json!({}))
+        h.call_tool(Audience::Host, "dice__roll", r#"{"sides": 6}"#, &json!({}))
             .is_ok()
     );
     assert!(matches!(
-        h.call_tool("dice__nope", "{}", &json!({})),
+        h.call_tool(Audience::Host, "dice__nope", "{}", &json!({})),
         Err(Fail::Off)
     ));
 
@@ -296,4 +309,62 @@ fn plugins_get_a_minimal_environment() {
     h.set_enabled("env", true).unwrap();
     let lines = h.prompt_lines(&json!({}));
     assert_eq!(lines, vec!["DRAMATIS_PLUGIN_DIR,DRAMATIS_PLUGIN_NAME"]);
+}
+
+#[test]
+fn dispatch_checks_the_audience_even_for_a_guessed_tool_name() {
+    use plugin_api::{Hook, Hooks, ToolError};
+
+    let dir = home("audience");
+    let folder = dir.join("private");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(
+        folder.join("plugin.toml"),
+        r#"
+name = "private"
+protocol = 1
+command = ["./never-launched"]
+[[tools]]
+name = "notes"
+description = "For host use."
+audience = "host"
+"#,
+    )
+    .unwrap();
+    let h = host(&dir);
+    h.set_enabled("private", true).unwrap();
+    let hooks: &dyn Hooks = &h;
+    assert_eq!(hooks.tools(Audience::Host).len(), 1);
+    assert!(hooks.tools(Audience::Persons).is_empty());
+    assert!(!hooks.interested(Hook::Prompt));
+    assert_eq!(
+        hooks.call_tool(Audience::Persons, "private__notes", "{}", &json!({})),
+        Err(ToolError::Unavailable)
+    );
+    // There was no attempt to start the nonexistent command.
+    assert_eq!(h.list()[0].status, None);
+}
+
+#[test]
+fn concurrent_settings_changes_do_not_overwrite_each_other() {
+    let dir = home("concurrent");
+    let h = host(&dir);
+    let names = ["a", "b", "c", "d", "e"];
+    for name in names {
+        script(&dir, "unused", name, "[]", 100, "");
+    }
+    let barrier = std::sync::Barrier::new(names.len());
+    std::thread::scope(|scope| {
+        for name in names {
+            let h = &h;
+            let barrier = &barrier;
+            scope.spawn(move || {
+                barrier.wait();
+                h.set_enabled(name, true).unwrap();
+            });
+        }
+    });
+    let list = host(&dir).list();
+    assert_eq!(list.len(), names.len());
+    assert!(list.iter().all(|p| p.enabled));
 }

@@ -72,18 +72,52 @@ fn read_segment(row: &Row<'_>) -> rusqlite::Result<Segment> {
     })
 }
 
+/// Read the active segment id without loading participants or prefix bytes.
+pub fn current_id(conn: &Connection, channel: ChannelId) -> Result<Option<SegmentId>> {
+    let mut stmt = conn.prepare_cached("SELECT log_segment FROM channel WHERE id = ?1")?;
+    stmt.query_row([channel], |r| r.get(0))
+        .optional()?
+        .ok_or_else(|| crate::not_found("channel", channel))
+}
+
 /// The segment a channel currently appends to.
 pub fn current(conn: &Connection, channel: ChannelId) -> Result<Option<Segment>> {
-    let Some(id) = channel::get(conn, channel)?.log_segment else {
+    let Some(id) = current_id(conn, channel)? else {
         return Ok(None);
     };
-    Ok(conn
-        .query_row(
-            "SELECT id, channel, seq, prefix_a, prefix_b, prefix_c, shape, opened_at, digest
-             FROM log_segment WHERE id = ?1",
-            [id],
-            read_segment,
-        )
+    find(conn, id)
+}
+
+/// Read a specific segment, even if another segment has since become current.
+pub fn get(conn: &Connection, id: SegmentId) -> Result<Segment> {
+    find(conn, id)?.ok_or_else(|| crate::not_found("log_segment", id))
+}
+
+fn find(conn: &Connection, id: SegmentId) -> Result<Option<Segment>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT id, channel, seq, prefix_a, prefix_b, prefix_c, shape, opened_at, digest
+         FROM log_segment WHERE id = ?1",
+    )?;
+    Ok(stmt.query_row([id], read_segment).optional()?)
+}
+
+/// The request shape alone, for reading the names attached to a segment.
+pub fn shape(conn: &Connection, id: SegmentId) -> Result<String> {
+    let mut stmt = conn.prepare_cached("SELECT shape FROM log_segment WHERE id = ?1")?;
+    stmt.query_row([id], |r| r.get(0))
+        .optional()?
+        .ok_or_else(|| crate::not_found("log_segment", id))
+}
+
+/// The opening time and the last entry's time, or none for an empty log.
+/// Entry order follows the sequence, even if the system clock moved backwards.
+pub fn span(conn: &Connection, id: SegmentId) -> Result<Option<(i64, i64)>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT s.opened_at, e.at FROM log_entry e JOIN log_segment s ON s.id = e.segment
+         WHERE e.segment = ?1 ORDER BY e.seq DESC LIMIT 1",
+    )?;
+    Ok(stmt
+        .query_row([id], |r| Ok((r.get(0)?, r.get(1)?)))
         .optional()?)
 }
 
@@ -172,27 +206,29 @@ pub fn append(
     bytes: &[u8],
     at: i64,
 ) -> Result<u32> {
-    let seq: u32 = conn.query_row(
-        "SELECT coalesce(max(seq) + 1, 0) FROM log_entry WHERE segment = ?1",
-        [segment],
-        |r| r.get(0),
+    // Allocate the number inside the insert so two connections cannot choose
+    // the same slot between a separate SELECT and INSERT.
+    let mut stmt = conn.prepare_cached(
+        "INSERT INTO log_entry(segment, seq, role, bytes, at)
+         SELECT ?1, coalesce(max(seq) + 1, 0), ?2, ?3, ?4
+         FROM log_entry WHERE segment = ?1
+         RETURNING seq",
     )?;
-    conn.execute(
-        "INSERT INTO log_entry(segment, seq, role, bytes, at) VALUES (?1, ?2, ?3, ?4, ?5)",
-        (segment, seq, role.as_str(), bytes, at),
-    )
-    .map_err(|e| match e {
-        rusqlite::Error::SqliteFailure(_, _) => {
-            Error::Invalid(format!("segment {segment} does not exist"))
-        }
-        e => e.into(),
-    })?;
-    Ok(seq)
+    stmt.query_one((segment, role.as_str(), bytes, at), |r| r.get(0))
+        .map_err(|e| match e {
+            rusqlite::Error::SqliteFailure(err, _)
+                if err.extended_code.get() == rusqlite::ffi::SQLITE_CONSTRAINT_FOREIGNKEY =>
+            {
+                Error::Invalid(format!("segment {segment} does not exist"))
+            }
+            e => e.into(),
+        })
 }
 
 pub fn entries(conn: &Connection, segment: SegmentId) -> Result<Vec<Entry>> {
-    let mut stmt =
-        conn.prepare("SELECT seq, role, bytes, at FROM log_entry WHERE segment = ?1 ORDER BY seq")?;
+    let mut stmt = conn.prepare_cached(
+        "SELECT seq, role, bytes, at FROM log_entry WHERE segment = ?1 ORDER BY seq",
+    )?;
     let rows = stmt.query_map([segment], |r| {
         Ok(Entry {
             seq: r.get(0)?,
@@ -268,9 +304,19 @@ mod tests {
         let w = world();
         let c = channel::direct(&w, &p("a")).unwrap();
         assert_eq!(current(&w, c).unwrap(), None);
+        assert_eq!(current_id(&w, c).unwrap(), None);
+        assert!(matches!(
+            current_id(&w, ChannelId(99)),
+            Err(Error::NotFound { .. })
+        ));
         let s0 = open_segment(&w, c, [b"A", b"B", b"C"], "{}", None, "d", 1).unwrap();
-        assert_eq!(append(&w, s0, Role::User, b"hi", 2).unwrap(), 0);
+        assert_eq!(current_id(&w, c).unwrap(), Some(s0));
+        assert_eq!(shape(&w, s0).unwrap(), "{}");
+        assert_eq!(span(&w, s0).unwrap(), None);
+        assert_eq!(append(&w, s0, Role::User, b"hi", 5).unwrap(), 0);
+        assert_eq!(span(&w, s0).unwrap(), Some((1, 5)));
         assert_eq!(append(&w, s0, Role::Assistant, b"yo", 3).unwrap(), 1);
+        assert_eq!(span(&w, s0).unwrap(), Some((1, 3)));
         assert_eq!(entries(&w, s0).unwrap()[1].role, Role::Assistant);
         let summary = Summary {
             channel: c,
@@ -280,6 +326,12 @@ mod tests {
         let s1 = open_segment(&w, c, [b"A", b"B", b"C2"], "{}", Some(&summary), "d", 4).unwrap();
         let cur = current(&w, c).unwrap().unwrap();
         assert_eq!((cur.id, cur.seq), (s1, 1));
+        assert_eq!(get(&w, s1).unwrap(), cur);
+        assert_eq!(get(&w, s0).unwrap().prefix_c, b"C");
+        assert!(matches!(
+            get(&w, SegmentId(99)),
+            Err(Error::NotFound { .. })
+        ));
         assert!(open_segment(&w, c, [b"A", b"B", b"C"], "not json", None, "d", 5).is_err());
         assert!(append(&w, SegmentId(99), Role::User, b"x", 6).is_err());
     }

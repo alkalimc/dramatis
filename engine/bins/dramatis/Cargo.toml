@@ -13,33 +13,36 @@ name = "dramatis"
 path = "src/main.rs"
 
 [features]
-# Embed `ui/dist` instead of loading the dev server. `tauri build` turns this on.
+# Embed `frontend/ui/dist` instead of loading the dev server. `tauri build` turns this on.
 custom-protocol = ["tauri/custom-protocol"]
 
 [dependencies]
-api = { path = "../../crates/api", features = ["tauri"] }
-runtime = { path = "../../crates/runtime" }
+api = { workspace = true, features = ["tauri"] }
+runtime.workspace = true
+application.workspace = true
+media.workspace = true
 tauri = { workspace = true, features = ["tray-icon", "protocol-asset"] }
-tauri-plugin-notification = "2.8.1"
-tauri-plugin-dialog = "2.9.0"
-tokio = { version = "~1.53.4", features = ["time"] }
+tauri-plugin-notification.workspace = true
+tauri-plugin-dialog.workspace = true
+tokio = { workspace = true, features = ["time"] }
 
 # The notification plugin cannot attach a picture, so macOS and Windows call the library
 # under it directly; same versions as the plugin's, from the lock file.
 [target.'cfg(target_os = "macos")'.dependencies]
-mac-notification-sys = "0.6.16"
+mac-notification-sys.workspace = true
 # Draws a group's picture for a notification. The lock file has this version already,
 # for tauri; PNG is the only format the cached pictures and the user's own are stored in,
 # so no other codec is built.
-image = { version = "0.25.10", default-features = false, features = ["png"] }
+image = { workspace = true, features = ["png"] }
 
 [target.'cfg(windows)'.dependencies]
-tauri-winrt-notification = "0.9.0"
-image = { version = "0.25.10", default-features = false, features = ["png"] }
+tauri-winrt-notification.workspace = true
+image = { workspace = true, features = ["png"] }
 
 # `grid` is also built for tests on every platform, so its tests run everywhere.
 [dev-dependencies]
-image = { version = "0.25.10", default-features = false, features = ["png"] }
+image = { workspace = true, features = ["png"] }
 
 [build-dependencies]
+serde_json.workspace = true
 tauri-build.workspace = true

@@ -2,13 +2,12 @@
 //!
 //! * [`AgentPort`]: whatever needs a model call (a user turn and its replies, a forward, a
 //!   request, a forced wrap-up, the host's line and the openings on presence, event seeds,
-//!   the rollover after a rename). The `runtime` crate implements it over the `agent`
-//!   crate, which depends on this crate for the seam types, so this crate never names it.
+//!   the rollover after a rename). The agent-bridge crate adapts it to the turn loop.
 //! * [`LlmPort`]: the endpoint calls that are not a session (`GET /models`, voices,
 //!   `/audio/speech`), implemented over the shared LLM client.
 //! * [`KeyStore`]: the system keychain. [`NetPort`]: plain fetches from the corpus's
 //!   source site (avatars) and whether the chat endpoint can be reached at all.
-//! * [`Sink`]: events to the window. [`Clock`]: the instant and the user's UTC offset.
+//! * [`Sink`]: events to the window.
 //!
 //! Until a port is wired, [`Unwired`] stands in: it calls nothing, and the app stays in
 //! library form, truthfully.
@@ -17,7 +16,6 @@ use std::collections::BTreeMap;
 use std::sync::Mutex;
 
 use async_trait::async_trait;
-use world::clock::Now;
 
 use crate::endpoints::{Endpoints, Profile};
 use crate::error::{ApiError, ApiResult};
@@ -231,90 +229,6 @@ impl Sink for NoSink {
     fn emit(&self, _: Event) {}
 }
 
-/// The messages already announced to the window (`MessageAdded`), newest last and
-/// bounded. Lets the engine tell a message its own agent wrote, which the window knows,
-/// from one another process wrote, which it does not. A rewind forgets the ids it frees,
-/// since they are handed out again.
-#[derive(Debug, Default)]
-pub struct Seen {
-    ids: Mutex<std::collections::VecDeque<(String, String)>>,
-    /// The lowest message id freed by a rewind since the last [`Seen::take_rewound`].
-    rewound: Mutex<Option<i64>>,
-}
-
-impl Seen {
-    const KEEP: usize = 1024;
-
-    pub fn record(&self, event: &Event) {
-        let mut ids = self.ids.lock().unwrap_or_else(|e| e.into_inner());
-        match event {
-            Event::MessageAdded(e) => {
-                ids.push_back((e.message.channel.0.clone(), e.message.id.0.clone()));
-                if ids.len() > Self::KEEP {
-                    ids.pop_front();
-                }
-            }
-            Event::Rewound(e) => {
-                if let Ok(from) = e.from.0.parse::<i64>() {
-                    let mut low = self.rewound.lock().unwrap_or_else(|e| e.into_inner());
-                    *low = Some(low.map_or(from - 1, |l| l.min(from - 1)));
-                    ids.retain(|(ch, id)| {
-                        *ch != e.channel.0 || id.parse::<i64>().is_ok_and(|id| id < from)
-                    });
-                }
-            }
-            Event::MessageRemoved(e) => {
-                // The freed id may be handed out again, if it was the newest.
-                if let Ok(gone) = e.message.0.parse::<i64>() {
-                    let mut low = self.rewound.lock().unwrap_or_else(|e| e.into_inner());
-                    *low = Some(low.map_or(gone - 1, |l| l.min(gone - 1)));
-                }
-                ids.retain(|(ch, id)| *ch != e.channel.0 || *id != e.message.0);
-            }
-            _ => {}
-        }
-    }
-
-    /// Forget every id above `newest`: the world no longer holds them (another process
-    /// rewound), so a later message may carry the same id.
-    pub fn forget_above(&self, newest: i64) {
-        self.ids
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .retain(|(_, id)| id.parse::<i64>().is_ok_and(|id| id <= newest));
-    }
-
-    /// The newest id that survived the rewinds since the last call, if there were any: a
-    /// watcher's cursor must not stay above it, or a message reusing a freed id is skipped.
-    pub fn take_rewound(&self) -> Option<i64> {
-        self.rewound
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .take()
-    }
-
-    pub fn has(&self, id: &str) -> bool {
-        self.ids
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .iter()
-            .any(|(_, i)| i == id)
-    }
-}
-
-/// A sink that notes what it forwards in a [`Seen`].
-pub struct Tracking {
-    pub inner: std::sync::Arc<dyn Sink>,
-    pub seen: std::sync::Arc<Seen>,
-}
-
-impl Sink for Tracking {
-    fn emit(&self, event: Event) {
-        self.seen.record(&event);
-        self.inner.emit(event);
-    }
-}
-
 /// Keeps every event, for tests.
 #[derive(Debug, Default)]
 pub struct Recorder(pub Mutex<Vec<Event>>);
@@ -328,32 +242,6 @@ impl Recorder {
 impl Sink for Recorder {
     fn emit(&self, event: Event) {
         self.0.lock().unwrap_or_else(|e| e.into_inner()).push(event);
-    }
-}
-
-pub trait Clock: Send + Sync + 'static {
-    fn now(&self) -> Now;
-}
-
-/// The wall clock at the current local offset (read on every call, so daylight saving
-/// changes take effect without a restart).
-#[derive(Debug, Default, Clone, Copy)]
-pub struct LocalClock;
-
-impl Clock for LocalClock {
-    fn now(&self) -> Now {
-        let t = chrono::Local::now();
-        Now::new(t.timestamp_millis(), t.offset().local_minus_utc() / 60)
-    }
-}
-
-/// A fixed instant, for tests.
-#[derive(Debug, Clone, Copy)]
-pub struct FixedClock(pub Now);
-
-impl Clock for FixedClock {
-    fn now(&self) -> Now {
-        self.0
     }
 }
 

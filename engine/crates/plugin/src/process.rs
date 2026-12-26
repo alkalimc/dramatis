@@ -13,7 +13,7 @@ use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -27,6 +27,9 @@ pub const REPLY_MAX: usize = 64 * 1024;
 pub const REQUEST_MAX: usize = 48 * 1024;
 /// How long a starting plugin has to answer `initialize`.
 pub const START_TIMEOUT: Duration = Duration::from_millis(3000);
+
+/// Keep both pipe queues bounded even if a child stalls or writes unsolicited replies.
+const PIPE_QUEUE: usize = 16;
 
 /// Environment variables a plugin inherits. Everything else, API keys included, is
 /// withheld; keys live in the system keychain, which a plugin is never handed.
@@ -81,13 +84,14 @@ impl fmt::Display for Fail {
 enum Line {
     Text(String),
     TooLong,
+    BadEncoding,
     Eof,
 }
 
 /// A running plugin.
 pub struct Proc {
     child: Child,
-    out: Sender<Vec<u8>>,
+    out: SyncSender<Vec<u8>>,
     lines: Receiver<Line>,
     next: u64,
 }
@@ -100,6 +104,23 @@ impl Proc {
         log: Option<&Path>,
         app_version: &str,
     ) -> Result<Self, Fail> {
+        Self::start_until(
+            manifest,
+            dir,
+            log,
+            app_version,
+            Instant::now() + START_TIMEOUT,
+        )
+    }
+
+    pub(crate) fn start_until(
+        manifest: &Manifest,
+        dir: &Path,
+        log: Option<&Path>,
+        app_version: &str,
+        deadline: Instant,
+    ) -> Result<Self, Fail> {
+        let deadline = deadline.min(Instant::now() + START_TIMEOUT);
         let program = manifest.program(dir).map_err(Fail::Spawn)?;
         let mut cmd = Command::new(program);
         cmd.args(&manifest.command[1..])
@@ -131,25 +152,32 @@ impl Proc {
         let mut child = cmd.spawn().map_err(|e| Fail::Spawn(e.to_string()))?;
         let (Some(mut stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
             let _ = child.kill();
+            let _ = child.wait();
             return Err(Fail::Spawn("no pipes".into()));
         };
-        let (out, out_rx) = mpsc::channel::<Vec<u8>>();
-        thread::spawn(move || {
-            for bytes in out_rx {
-                if stdin.write_all(&bytes).and_then(|_| stdin.flush()).is_err() {
-                    break;
-                }
-            }
-        });
-        let (line_tx, lines) = mpsc::channel();
-        thread::spawn(move || read_lines(BufReader::new(stdout), line_tx));
+        let (out, out_rx) = mpsc::sync_channel::<Vec<u8>>(PIPE_QUEUE);
+        let (line_tx, lines) = mpsc::sync_channel(PIPE_QUEUE);
+        // From here on any failure (including thread creation) reaps the child.
         let mut proc = Self {
             child,
             out,
             lines,
             next: 0,
         };
-        proc.call(
+        let failed = |e: std::io::Error| Fail::Spawn(e.to_string());
+        thread::Builder::new()
+            .spawn(move || {
+                for bytes in out_rx {
+                    if stdin.write_all(&bytes).and_then(|_| stdin.flush()).is_err() {
+                        break;
+                    }
+                }
+            })
+            .map_err(failed)?;
+        thread::Builder::new()
+            .spawn(move || read_lines(BufReader::new(stdout), line_tx))
+            .map_err(failed)?;
+        proc.call_until(
             "initialize",
             json!({
                 "protocol": crate::manifest::PROTOCOL,
@@ -157,18 +185,29 @@ impl Proc {
                 "version": app_version,
                 "plugin": manifest.name,
             }),
-            START_TIMEOUT,
+            deadline,
         )?;
         Ok(proc)
     }
 
     /// Send a request and wait for its answer.
     pub fn call(&mut self, method: &str, params: Value, timeout: Duration) -> Result<Value, Fail> {
+        self.call_until(method, params, Instant::now() + timeout)
+    }
+
+    pub(crate) fn call_until(
+        &mut self,
+        method: &str,
+        params: Value,
+        deadline: Instant,
+    ) -> Result<Value, Fail> {
+        if Instant::now() >= deadline {
+            return Err(Fail::Timeout);
+        }
         self.next += 1;
         let id = self.next;
         let line = json!({"id": id, "method": method, "params": params});
         self.send(&line)?;
-        let deadline = Instant::now() + timeout;
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
@@ -177,6 +216,7 @@ impl Proc {
             let text = match self.lines.recv_timeout(left) {
                 Ok(Line::Text(t)) => t,
                 Ok(Line::TooLong) => return Err(Fail::TooLong),
+                Ok(Line::BadEncoding) => return Err(Fail::BadReply("invalid UTF-8".into())),
                 Ok(Line::Eof) | Err(mpsc::RecvTimeoutError::Disconnected) => {
                     return Err(Fail::Exited);
                 }
@@ -185,19 +225,7 @@ impl Proc {
             if text.trim().is_empty() {
                 continue;
             }
-            let reply: Value =
-                serde_json::from_str(&text).map_err(|e| Fail::BadReply(e.to_string()))?;
-            if reply.get("id").and_then(Value::as_u64) != Some(id) {
-                return Err(Fail::BadReply("the id does not match the request".into()));
-            }
-            if let Some(err) = reply.get("error") {
-                let message = err
-                    .get("message")
-                    .and_then(Value::as_str)
-                    .unwrap_or("error");
-                return Err(Fail::Plugin(message.chars().take(300).collect()));
-            }
-            return Ok(reply.get("result").cloned().unwrap_or(Value::Null));
+            return parse_reply(&text, id);
         }
     }
 
@@ -212,7 +240,27 @@ impl Proc {
             return Err(Fail::TooLong);
         }
         bytes.push(b'\n');
-        self.out.send(bytes).map_err(|_| Fail::Exited)
+        self.out.try_send(bytes).map_err(|e| match e {
+            TrySendError::Full(_) => Fail::Timeout,
+            TrySendError::Disconnected(_) => Fail::Exited,
+        })
+    }
+}
+
+/// Validate the response envelope before a request counts as successful.
+fn parse_reply(text: &str, id: u64) -> Result<Value, Fail> {
+    let mut reply: serde_json::Map<String, Value> =
+        serde_json::from_str(text).map_err(|e| Fail::BadReply(e.to_string()))?;
+    if reply.get("id").and_then(Value::as_u64) != Some(id) {
+        return Err(Fail::BadReply("the id does not match the request".into()));
+    }
+    match (reply.remove("result"), reply.remove("error")) {
+        (Some(result @ Value::Object(_)), None) => Ok(result),
+        (None, Some(error)) => match error.get("message").and_then(Value::as_str) {
+            Some(message) => Err(Fail::Plugin(plugin_api::clip(message, 300))),
+            None => Err(Fail::BadReply("missing error message".into())),
+        },
+        _ => Err(Fail::BadReply("expected a result or error object".into())),
     }
 }
 
@@ -224,7 +272,7 @@ impl Drop for Proc {
 }
 
 /// Read newline-terminated lines of at most [`REPLY_MAX`] bytes.
-fn read_lines(mut input: impl BufRead, tx: Sender<Line>) {
+fn read_lines(mut input: impl BufRead, tx: SyncSender<Line>) {
     loop {
         let mut buf = Vec::new();
         let n = (&mut input)
@@ -240,7 +288,10 @@ fn read_lines(mut input: impl BufRead, tx: Sender<Line>) {
             let _ = tx.send(Line::TooLong);
             return;
         }
-        let text = String::from_utf8_lossy(&buf).into_owned();
+        let Ok(text) = String::from_utf8(buf) else {
+            let _ = tx.send(Line::BadEncoding);
+            return;
+        };
         if tx.send(Line::Text(text)).is_err() {
             return;
         }
@@ -256,15 +307,40 @@ mod tests {
     use super::*;
 
     fn lines(input: &[u8]) -> Vec<String> {
-        let (tx, rx) = mpsc::channel();
+        let (tx, rx) = mpsc::sync_channel(PIPE_QUEUE);
         read_lines(input, tx);
         rx.iter()
             .map(|l| match l {
                 Line::Text(t) => t,
                 Line::TooLong => "<long>".into(),
+                Line::BadEncoding => "<bad UTF-8>".into(),
                 Line::Eof => "<eof>".into(),
             })
             .collect()
+    }
+
+    #[test]
+    fn replies_need_the_request_id_and_one_outcome() {
+        for invalid in [
+            json!({"id": 1}),
+            json!({"id": 1, "error": {}}),
+            json!({"id": 1, "result": [], "error": {"message": "no"}}),
+            json!({"id": 1, "result": null}),
+            json!({"id": 2, "result": {}}),
+        ] {
+            assert!(matches!(
+                parse_reply(&invalid.to_string(), 1),
+                Err(Fail::BadReply(_))
+            ));
+        }
+        assert_eq!(
+            parse_reply(r#"{"id":1,"result":{"output":"ok"}}"#, 1),
+            Ok(json!({"output": "ok"}))
+        );
+        assert_eq!(
+            parse_reply(r#"{"id":1,"error":{"message":"no"}}"#, 1),
+            Err(Fail::Plugin("no".into()))
+        );
     }
 
     #[test]
@@ -272,6 +348,7 @@ mod tests {
         assert_eq!(lines(b"a\nb\n"), vec!["a\n", "b\n", "<eof>"]);
         assert_eq!(lines(b"a\nb"), vec!["a\n", "b", "<eof>"]);
         assert_eq!(lines(b""), vec!["<eof>"]);
+        assert_eq!(lines(b"\xff\n"), vec!["<bad UTF-8>"]);
     }
 
     #[test]

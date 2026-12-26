@@ -15,10 +15,10 @@ use api::events::{
     ActivityFailure, ActivityState, MessageAdded, MessageDelta, QuotaChanged, ToolCalled,
     TurnActivity,
 };
-use api::meta::MessageMeta;
 use api::views::ToolAction;
 use futures::StreamExt;
 use llm::{Event as LlmEvent, Message, Part, Response, ToolChoice};
+use projection::meta::MessageMeta;
 use world::log::{self, Role};
 use world::quota;
 use world::wrapup::Summary;
@@ -32,12 +32,11 @@ use crate::assemble::{self, Ctx, Member};
 use crate::diag;
 use crate::endpoint::ChatRole;
 use crate::error::{Error, Result};
-use crate::guard::{self, Guard, Verdict};
-use crate::leak::Leaks;
 use crate::meter;
 use crate::persona;
 use crate::request::{self, Call, Image};
 use crate::text::Names;
+use prompt::guard::{self, Guard, Verdict};
 
 /// Most citations a reply keeps, as the model is told.
 const CITES_MAX: usize = 3;
@@ -173,7 +172,7 @@ const WEEKDAYS: [&str; 7] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
 const GROUPS_LISTED_MAX: usize = 5;
 
 impl Agent {
-    pub(crate) fn log_kind(&self, conn: &rusqlite::Connection, ch: ChannelId) -> Result<LogKind> {
+    pub(crate) fn log_kind(&self, conn: &world::Connection, ch: ChannelId) -> Result<LogKind> {
         Ok(if channel::get(conn, ch)?.is_host_channel() {
             LogKind::Host
         } else {
@@ -198,8 +197,8 @@ impl Agent {
         names: &Names,
     ) -> request::Shape {
         let mut tools = match kind {
-            LogKind::Person => api::tools::shared_tools(&self.corpus.descriptions),
-            LogKind::Host => api::tools::host_tools(&self.corpus.descriptions),
+            LogKind::Person => self.corpus.shared_tools.clone(),
+            LogKind::Host => self.corpus.host_tools.clone(),
         };
         // Plugin hook `tool`: enabled plugins' tools follow the built-in ones.
         tools.extend(self.plugin_tools(kind));
@@ -237,7 +236,7 @@ impl Agent {
     /// The prefix blocks of a new segment of `ch`.
     fn prefix(
         &self,
-        conn: &rusqlite::Connection,
+        conn: &world::Connection,
         ch: ChannelId,
         names: &Names,
         summary: Option<&Summary>,
@@ -427,7 +426,7 @@ impl Agent {
     /// The last `roll.tail` messages with text before `before`, as `(author, text, instant)`.
     fn recent(
         &self,
-        conn: &rusqlite::Connection,
+        conn: &world::Connection,
         ch: ChannelId,
         before: Option<MessageId>,
     ) -> Result<Vec<(String, String, i64)>> {
@@ -454,7 +453,7 @@ impl Agent {
         Ok(out)
     }
 
-    pub(crate) fn names_now(&self, conn: &rusqlite::Connection) -> Result<Names> {
+    pub(crate) fn names_now(&self, conn: &world::Connection) -> Result<Names> {
         let name = world::settings::user_name(conn)?;
         let bio = world::settings::user_bio(conn)?;
         Ok(Names::new(
@@ -502,18 +501,17 @@ impl Agent {
     /// one with entries.
     fn log_span(&self, ch: ChannelId) -> Result<Option<(i64, i64)>> {
         let conn = self.db();
-        let Some(seg) = log::current(&conn, ch)? else {
+        let Some(seg) = log::current_id(&conn, ch)? else {
             return Ok(None);
         };
-        Ok(log::entries(&conn, seg.id)?
-            .last()
-            .map(|e| (seg.opened_at, e.at)))
+        Ok(log::span(&conn, seg)?)
     }
 
     /// Why the current segment must roll over, if it must.
     fn must_roll(&self, ch: ChannelId) -> Result<Option<Roll>> {
         let conn = self.db();
-        let (role, _) = self.role_for(self.log_kind(&conn, ch)?)?;
+        let kind = self.log_kind(&conn, ch)?;
+        let (role, _) = self.role_for(kind)?;
         let Some(seg) = log::current(&conn, ch)? else {
             return Ok(Some(Roll::Fresh));
         };
@@ -530,28 +528,23 @@ impl Agent {
         // Plugin hook `tool`: a plugin was turned on or off, so the tool list that opened
         // this segment is no longer the one on offer.
         if self.plugins.is_some()
-            && stored.tools
-                != self
-                    .shape_for(&role, self.log_kind(&conn, ch)?, &names)
-                    .stored()
-                    .tools
+            && stored.tools != self.shape_for(&role, kind, &names).stored().tools
         {
             return Ok(Some(Roll::Rename));
         }
         let entries = log::entries(&conn, seg.id)?;
-        let Some(items) = entries
-            .iter()
-            .map(|e| request::parse(&e.bytes))
-            .collect::<Option<Vec<_>>>()
-        else {
-            return Ok(Some(Roll::Unreadable));
-        };
-        // Text only: an attached image is not material, and its encoding would dwarf it.
-        let material: usize = items
-            .iter()
-            .flat_map(request::harness_texts)
-            .map(str::len)
-            .sum();
+        drop(conn);
+        // Parse one entry at a time. Retaining every decoded image alongside
+        // the stored bytes can double a large segment's peak memory.
+        let mut material = 0usize;
+        let mut entry_bytes = 0usize;
+        for entry in entries {
+            let Some(item) = request::parse(&entry.bytes) else {
+                return Ok(Some(Roll::Unreadable));
+            };
+            material += request::harness_texts(&item).map(str::len).sum::<usize>();
+            entry_bytes += entry.bytes.len();
+        }
         let (c, _) = quota::ratios(role.prices(), &self.config.world.cost);
         let roll = &self.config.agent.roll;
         // A per-call fee makes a long segment free to keep: only the window limits it.
@@ -563,13 +556,11 @@ impl Agent {
                 .filled
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .get(&seg.id)
-                .copied();
+                .get(&ch)
+                .and_then(|&(id, count)| (id == seg.id).then_some(count));
             let used = known.unwrap_or_else(|| {
-                let bytes = seg.prefix_a.len()
-                    + seg.prefix_b.len()
-                    + seg.prefix_c.len()
-                    + entries.iter().map(|e| e.bytes.len()).sum::<usize>();
+                let bytes =
+                    seg.prefix_a.len() + seg.prefix_b.len() + seg.prefix_c.len() + entry_bytes;
                 roll.tokens(bytes)
             });
             if used as f64 >= f64::from(window) * roll.window_margin {
@@ -602,9 +593,7 @@ impl Agent {
                 self.roll(ch, before).await?;
             }
         }
-        Ok(log::current(&self.db(), ch)?
-            .ok_or_else(|| Error::Invalid(format!("channel {ch} has no log")))?
-            .id)
+        self.current_segment(ch)
     }
 
     /// Roll a channel over: the wrap-up with a summary on the old segment, then a new one.
@@ -618,10 +607,12 @@ impl Agent {
     /// A segment's prefix blocks and items, in body order.
     pub(crate) fn log(&self, seg: SegmentId) -> Result<Log> {
         let conn = self.db();
-        let s = segment(&conn, seg)?;
+        let s = log::get(&conn, seg)?;
+        let entries = log::entries(&conn, seg)?;
+        drop(conn);
         let text = |b: Vec<u8>| String::from_utf8(b).unwrap_or_default();
-        let items = log::entries(&conn, seg)?
-            .iter()
+        let items = entries
+            .into_iter()
             .filter_map(|e| request::parse(&e.bytes))
             .collect();
         Ok(Log {
@@ -654,13 +645,9 @@ impl Agent {
     }
 
     pub(crate) fn append(&self, seg: SegmentId, item: &Message) -> Result<()> {
-        log::append(
-            &self.db(),
-            seg,
-            log_role(item.role),
-            &request::to_bytes(item),
-            self.now().ms,
-        )?;
+        let bytes = request::to_bytes(item);
+        let now = self.now().ms;
+        log::append(&self.db(), seg, log_role(item.role), &bytes, now)?;
         Ok(())
     }
 
@@ -676,8 +663,8 @@ impl Agent {
 
     /// The segment's names: what its bytes call the user.
     pub(crate) fn segment_names(&self, seg: SegmentId) -> Result<Names> {
-        let s = segment(&self.db(), seg)?;
-        Ok(match request::Shape::parse(&s.shape) {
+        let shape = log::shape(&self.db(), seg)?;
+        Ok(match request::Shape::parse(&shape) {
             Some(shape) => Names::fixed(&self.corpus.placeholder, &shape.user),
             None => self.names_now(&self.db())?,
         })
@@ -822,9 +809,7 @@ impl Agent {
     pub(crate) async fn call(&self, turn: &mut Turn, choice: ToolChoice) -> Result<Response> {
         let kind = self.turn_kind(turn)?;
         let (role, ep) = self.role_for(kind)?;
-        let seg = log::current(&self.db(), turn.channel)?
-            .ok_or_else(|| Error::Invalid(format!("channel {} has no log", turn.channel)))?
-            .id;
+        let seg = self.current_segment(turn.channel)?;
         let names = self.segment_names(seg)?;
         let mut shape = self.shape_for(&role, kind, &names);
         // Emulated tools do not answer a wrap-up reliably, but structured output does: the
@@ -887,17 +872,11 @@ impl Agent {
             })
         };
         let mut req = build(items)?;
-        let leaks = Leaks::new(&self.corpus.wording, &self.corpus.placeholder);
         // What counts as no reply: boilerplate, a document or a tool call written as
         // speech, nothing at all. A wrap-up is a document by design.
         let guard = (!turn.wrapup).then(|| {
-            let mut tools: Vec<String> = shape.tools.iter().map(|t| t.name.to_owned()).collect();
-            tools.extend(
-                api::tools::shared_tools(&self.corpus.descriptions)
-                    .into_iter()
-                    .map(|t| t.name.to_owned()),
-            );
-            Guard::new(&self.corpus.wording, tools)
+            let tools = shape.tools.iter().chain(&self.corpus.shared_tools);
+            self.corpus.rules.for_tools(tools.map(|t| t.name.as_str()))
         });
         let speaker_names = self.speaker_names(turn);
         let limits = &self.config.agent.timeout;
@@ -962,10 +941,10 @@ impl Agent {
                                 holding = false;
                                 let all =
                                     guard::strip_names(&std::mem::take(&mut held), &speaker_names);
-                                self.stream_text(turn, &mut hold, &leaks, &mark_list, all)?;
+                                self.stream_text(turn, &mut hold, &mark_list, all)?;
                             }
                         } else {
-                            self.stream_text(turn, &mut hold, &leaks, &mark_list, delta)?;
+                            self.stream_text(turn, &mut hold, &mark_list, delta)?;
                         }
                     }
                     Ok(LlmEvent::Done(r)) => done = Some(r),
@@ -1003,7 +982,7 @@ impl Agent {
             let reply = if turn.wrapup {
                 reply
             } else {
-                self.cut_leak(turn, &leaks, reply)
+                self.cut_leak(turn, reply)
             };
             let reply = if structured {
                 adopt_json_call(reply)
@@ -1021,13 +1000,17 @@ impl Agent {
             let refused = why.is_some();
             if !refused && !held.is_empty() {
                 let held = guard::strip_names(&held, &speaker_names);
-                self.stream_text(turn, &mut hold, &leaks, &mark_list, held)?;
+                self.stream_text(turn, &mut hold, &mark_list, held)?;
             }
             // What is still held at the end is the closing line itself, harness text the
             // reply ran on into, or a start of speech that only looked like one.
             if !refused && !hold.tail.is_empty() {
                 let after = hold.streamed || !turn.text.is_empty();
-                if let Some(at) = leaks.find(&hold.tail, after, hold.mid, &mark_list) {
+                if let Some(at) = self
+                    .corpus
+                    .leaks
+                    .find(&hold.tail, after, hold.mid, &mark_list)
+                {
                     hold.tail.truncate(at);
                 }
                 if !hold.tail.is_empty()
@@ -1045,7 +1028,7 @@ impl Agent {
                 // passage unrelated to the talk is a likely trigger, so this one goes
                 // without the turn's passages (the log keeps them).
                 retried = true;
-                self.record_usage(turn, seg, &shape.model, &role, reply.usage)?;
+                self.record_usage(turn, seg, &shape.model, &role, reply.usage, None)?;
                 if !turn.material.is_empty() {
                     req = build(&request::without_text(items, &turn.material))?;
                 }
@@ -1056,18 +1039,18 @@ impl Agent {
         if refused {
             // Twice in a row: the turn fails, and the log keeps no words that are not the
             // person's.
-            self.record_usage(turn, seg, &shape.model, &role, reply.usage)?;
+            self.record_usage(turn, seg, &shape.model, &role, reply.usage, None)?;
             return Err(Error::Refused);
         }
         let item = Message::assistant(reply.parts.clone());
-        log::append(
-            &self.db(),
+        self.record_usage(
+            turn,
             seg,
-            Role::Assistant,
-            &request::to_bytes(&item),
-            self.now().ms,
+            &shape.model,
+            &role,
+            reply.usage,
+            Some(request::to_bytes(&item)),
         )?;
-        self.record_usage(turn, seg, &shape.model, &role, reply.usage)?;
         Ok(reply)
     }
 
@@ -1123,17 +1106,17 @@ impl Agent {
     fn rejection(
         &self,
         turn: &Turn,
-        guard: Option<&Guard>,
+        guard: Option<&Guard<'_>>,
         reply: &Response,
     ) -> Option<&'static str> {
         if reply.tool_calls().next().is_some() {
             return None;
         }
-        if assemble::refusal(&reply.text(), self.corpus.cjk) == assemble::Refusal::Is {
+        let text = reply.text();
+        if assemble::refusal(&text, self.corpus.cjk) == assemble::Refusal::Is {
             return Some("canned");
         }
-        let visible =
-            assemble::visible_text(&reply.text(), (&self.corpus.scene.0, &self.corpus.scene.1));
+        let visible = assemble::visible_text(&text, (&self.corpus.scene.0, &self.corpus.scene.1));
         match guard?.judge(&visible, true) {
             Verdict::Bad("empty") if !turn.text.is_empty() => None,
             Verdict::Bad(why) => Some(why),
@@ -1173,7 +1156,8 @@ impl Agent {
         }
     }
 
-    /// One call's usage: the segment's fill, the meter row and the quota event.
+    /// Commit a reply's log entry and meter row together. Refused attempts are
+    /// charged too, but their text never enters the conversation.
     fn record_usage(
         &self,
         turn: &Turn,
@@ -1181,40 +1165,50 @@ impl Agent {
         model: &str,
         role: &ChatRole,
         u: llm::Usage,
+        entry: Option<Vec<u8>>,
     ) -> Result<()> {
+        let now = self.now().ms;
+        world::atomic(&self.db(), |conn| {
+            if let Some(bytes) = entry {
+                log::append(conn, seg, Role::Assistant, &bytes, now)?;
+            }
+            meter::record(
+                conn,
+                now,
+                turn.shape,
+                Some(turn.channel),
+                model,
+                u,
+                role.prices(),
+                role.cache_write_ratio(),
+                role.per_request(),
+                &self.config.world.cost,
+                &self.config.agent.cost,
+            )?;
+            Ok(())
+        })?;
+        let total = u
+            .uncached_in
+            .saturating_add(u.cached_in)
+            .saturating_add(u.cache_write_in)
+            .saturating_add(u.output);
         self.filled
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .insert(
-                seg,
-                u.uncached_in + u.cached_in + u.cache_write_in + u.output,
-            );
-        meter::record(
-            &self.db(),
-            self.now().ms,
-            turn.shape,
-            Some(turn.channel),
-            model,
-            u,
-            role.prices(),
-            role.cache_write_ratio(),
-            role.per_request(),
-            &self.config.world.cost,
-            &self.config.agent.cost,
-        )?;
+            .insert(turn.channel, (seg, total));
         self.emit_quota()
     }
 
     /// Cut a reply where it starts reproducing harness text, so neither the log nor the
     /// message keeps it. What went is written to the diagnostics log.
-    fn cut_leak(&self, turn: &Turn, leaks: &Leaks, mut reply: Response) -> Response {
+    fn cut_leak(&self, turn: &Turn, mut reply: Response) -> Response {
         let full = reply.text();
         let marks = assemble::closing_marks(
             &self.corpus.wording,
             turn.in_group(),
             matches!(turn.speaker, Actor::Person(_)),
         );
-        let Some(at) = leaks.find(&full, false, false, &marks.list()) else {
+        let Some(at) = self.corpus.leaks.find(&full, false, false, &marks.list()) else {
             return reply;
         };
         self.diagnose(turn, "leak cut", &full[at..]);
@@ -1236,13 +1230,14 @@ impl Agent {
         &self,
         turn: &mut Turn,
         hold: &mut Holdback,
-        leaks: &Leaks,
         marks: &[&str],
         delta: String,
     ) -> Result<()> {
         hold.tail.push_str(&delta);
         let after = hold.streamed || !turn.text.is_empty();
-        let upto = leaks
+        let upto = self
+            .corpus
+            .leaks
             .hold_from(&hold.tail, after, hold.mid, marks)
             .unwrap_or(hold.tail.len());
         let n = assemble::shown_len(&hold.tail[..upto], marks);
@@ -1431,9 +1426,8 @@ impl Agent {
     }
 
     pub(crate) fn current_segment(&self, ch: ChannelId) -> Result<SegmentId> {
-        Ok(log::current(&self.db(), ch)?
-            .ok_or_else(|| Error::Invalid(format!("channel {ch} has no log")))?
-            .id)
+        log::current_id(&self.db(), ch)?
+            .ok_or_else(|| Error::Invalid(format!("channel {ch} has no log")))
     }
 
     /// Store a turn's message with its text, actions and meta, and announce it.
@@ -1465,9 +1459,9 @@ impl Agent {
         shown: &[String],
     ) -> Result<Vec<world::Citation>> {
         // Bound first: a guard in a `match` scrutinee would live through the arms.
-        let current = log::current(&self.db(), ch)?;
+        let current = log::current_id(&self.db(), ch)?;
         let seen = match current {
-            Some(seg) => self.seen(seg.id)?,
+            Some(seg) => self.seen(seg)?,
             None => HashSet::new(),
         };
         let mut out: Vec<world::Citation> = Vec::new();
@@ -1699,25 +1693,4 @@ enum Roll {
     Rename,
     Material,
     Window,
-}
-
-pub(crate) fn segment(conn: &rusqlite::Connection, seg: SegmentId) -> Result<log::Segment> {
-    Ok(conn.query_row(
-        "SELECT id, channel, seq, prefix_a, prefix_b, prefix_c, shape, opened_at, digest
-         FROM log_segment WHERE id = ?1",
-        [seg],
-        |r| {
-            Ok(log::Segment {
-                id: r.get(0)?,
-                channel: r.get(1)?,
-                seq: r.get(2)?,
-                prefix_a: r.get(3)?,
-                prefix_b: r.get(4)?,
-                prefix_c: r.get(5)?,
-                shape: r.get(6)?,
-                opened_at: r.get(7)?,
-                digest: r.get(8)?,
-            })
-        },
-    )?)
 }

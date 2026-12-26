@@ -24,50 +24,7 @@ const FILE_MAX: u64 = 64 * 1024;
 /// Per-call timeout when the manifest names none, and the most it may name.
 const TIMEOUT_DEFAULT_MS: u64 = 1000;
 const TIMEOUT_MAX_MS: u64 = 5000;
-/// Separates the plugin's name from the tool's in the name the model sees.
-pub const TOOL_SEP: &str = "__";
-
-/// A point in the turn where a plugin is consulted.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Hook {
-    /// Lines for the per-turn harness entry of a turn the user starts.
-    Prompt,
-    /// A tool's result, before the model reads it.
-    ToolResult,
-    /// A message was posted, by the user or by anyone answering. Observe only.
-    Message,
-}
-
-impl Hook {
-    pub fn name(self) -> &'static str {
-        match self {
-            Hook::Prompt => "prompt",
-            Hook::ToolResult => "tool_result",
-            Hook::Message => "message",
-        }
-    }
-}
-
-/// Which sessions are offered a plugin's tool.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Audience {
-    /// The host's session and every person's.
-    #[default]
-    All,
-    /// The host's session only.
-    Host,
-    /// People's sessions only.
-    Persons,
-}
-
-impl Audience {
-    /// Whether a session of `want` (`Host` or `Persons`) is offered a tool meant for `self`.
-    pub fn includes(self, want: Audience) -> bool {
-        self == Audience::All || self == want
-    }
-}
+pub use plugin_api::{Audience, Hook, TOOL_SEP};
 
 /// A tool the plugin adds.
 #[derive(Debug, Clone, PartialEq)]

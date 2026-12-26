@@ -8,24 +8,45 @@ Build a character chat app from a MediaWiki site. The Python forge syncs revisio
 | [Chat on desktop or in a terminal](#running-the-clients) | A corpus and a [configured endpoint](#endpoints-and-api-keys) |
 | [Compile a corpus](#building-corpora-forge) | A [corpus pack](docs/corpus-packs.md) and the forge |
 | [Write a plugin](docs/plugins.md) | An executable that speaks JSON Lines |
-| [Develop and test](docs/development.md) | Toolchains for the components you change |
+| [Build from source](#source-checkout) | Git access to the pinned sources and the relevant toolchains |
+| [Develop and test](docs/development.md) | Module ownership, dependency checks and contract tests |
+
+## Source checkout
+
+If you already have a client binary and a corpus, go straight to [running the clients](#running-the-clients). For development, clone the product with its three source submodules.
+
+```sh
+git clone --recurse-submodules https://github.com/alkalimc/dramatis.git
+cd dramatis
+```
+
+For an existing clone, run these commands at the product root after switching revisions. Check for local edits inside the submodules first.
+
+```sh
+git submodule update --init --recursive
+git submodule status --recursive
+```
+
+| Source repository | Location | Used by |
+| --- | --- | --- |
+| [spkc-core](https://github.com/alkalimc/spkc-core) | `engine/core` | Rust workspace, including the clients and migration tool |
+| [spkc-compiler](https://github.com/alkalimc/spkc-compiler) | `forge/compiler` | Forge development, installation and packaging |
+| [dramatis-ui](https://github.com/alkalimc/dramatis-ui) | `frontend` | Desktop resources, browser preview and cross-language checks |
+
+Git records the exact commits in the product tree. Each private source repository requires read access until it becomes public. The same checkout commands work after publication. A ZIP of the product repository alone omits submodule contents. Builds use source directly and need no prebuilt project libraries. Without access to the submodules you can still run the [portable checks](docs/development.md#portable-checks).
 
 ## Requirements
 
-On macOS run `brew bundle` at the repository root. Check `node -v` against
-`ui/.node-version` before building. If Homebrew moves beyond Node 26, use
-the Node 26 formula for this checkout. The Rust compiler follows Homebrew stable.
-Keep Tokio on its 1.53 LTS patch series until the next LTS review.
+On macOS, run `brew bundle` at the product root. On other platforms, install the tools needed for your component.
 
-- **Rust 1.100+** (`engine/`), plus `perl` and `make` to build vendored OpenSSL for SQLCipher save encryption.
-- **Node 26 LTS (26.15.1+)** and **pnpm 12.30.1** (`ui/`, required only to build or develop the desktop UI).
-- **Python 3.15** with [uv](https://docs.astral.sh/uv/) (`forge/`, required only to build or update corpora).
-- **Platforms**: the desktop app runs on **macOS 13+** (Apple Silicon) and **Windows 10/11** (x64, WebView2). `forge`, `dramatis-cli`, and `dramatis-migrate` are cross-platform.
-- **Chat** requires a `.folio` and an LLM API endpoint. Search and inspection need only the corpus.
+- **Engine** uses Rust 1.100+ and a native build toolchain. SQLCipher builds OpenSSL from source and needs Perl and the platform build tools.
+- **Desktop** targets Apple Silicon on macOS 13+ and x64 Windows 10/11 with WebView2. Use Node 26 (26.15.1 or later in the 26 series) and pnpm 12.30.1 as specified in `frontend/ui/.node-version` and `frontend/ui/package.json`.
+- **Forge** uses Python 3.15 and [uv](https://docs.astral.sh/uv/). The terminal client, migration tool and Forge run independently of the desktop webview.
+- **Chat** uses a `.folio` and a configured model endpoint. You can search and inspect the corpus locally without a model.
 
 ## Endpoints and API keys
 
-The desktop app, `dramatis-cli`, and `forge persona` share `$DRAMATIS_HOME/endpoints.toml` (default `~/.dramatis/endpoints.toml`). API keys are **never** stored in files: add each profile's key in **Settings → Endpoints** (stored in the OS keychain under service `dramatis`, account `profile.<name>`).
+The desktop app, `dramatis-cli` and `forge persona` share `$DRAMATIS_HOME/endpoints.toml` (default `~/.dramatis/endpoints.toml`). Store each profile's API key in **Settings → Endpoints**. The client writes it to the OS keychain under service `dramatis` and account `profile.<name>`. Leave keys out of the TOML file.
 
 ```toml
 [[profile]]
@@ -43,52 +64,53 @@ price_in = 1.0                   # relative cost weights
 price_out = 4.0
 vision = true                    # false sends text placeholders instead of images
 # Optional: price_in_cached, price_in_cache_write, cache_min_prefix,
-#           cache_breakpoints, max_image_bytes, reasoning
+#           cache_breakpoints, max_image_bytes
 
 [roles]
-chat = { profile = "example", model = "model-a" }       # character turns
+chat = { profile = "example", model = "model-a" }       # character turns, optional reasoning field
 host = { profile = "example", model = "model-a" }       # optional; defaults to chat
 persona = { profile = "example", model = "model-a" }    # required for `forge persona`
 # tts = { profile = "example", model = "tts-1", voice = "alloy" }
 ```
 
-- **Local model servers**: requests to `localhost`, `127.0.0.1`, and `::1` always connect directly, bypassing system and custom proxies. Remote traffic follows **Settings → Network** (`network.toml`: direct, system proxy, or custom proxy).
-- **Usage quota**: calls are metered over a rolling one-hour window according to the active intensity tier (`/tier` or the app's system drawer; `ultra` disables the window). User-initiated turns wait when the window is full rather than failing.
+- **Network settings** control remote connections. Choose direct, system proxy or custom proxy in **Settings → Network**. Connections to `localhost`, `127.0.0.1` and `::1` bypass proxies.
+- **Usage quotas** apply over a rolling one-hour window according to the active intensity tier. Select a tier with `/tier` or the app's system drawer. The `ultra` tier disables the window. User-initiated turns wait when the window is full.
 
 ## Running the clients
 
-Both clients run on the same Rust runtime (`engine/crates/runtime`), share `$DRAMATIS_HOME` (`saves/`, `endpoints.toml`, `network.toml`, `plugins/`), and can even stay open side by side against the same save.
+Each client starts its own instance of the [shared runtime](docs/development.md#module-ownership). Both can open the same save. Some operations such as changing a save password require exclusive access. The home directory contains `saves/`, `endpoints.toml`, `network.toml` and `plugins/`. Set `DRAMATIS_HOME` to override the folder selected in the app or the default `~/.dramatis`.
 
-The corpus is resolved in order: `--folio <path>` (CLI) → `$DRAMATIS_FOLIO` → the path chosen in the app (`<home>/corpus_path`) → the newest `*.folio` in `$DRAMATIS_HOME`.
+For chat, the CLI checks `--folio` first. Both clients then look for `DRAMATIS_FOLIO`, the path saved in `<home>/corpus_path` and finally the newest `*.folio` in the home directory. For inspection and evaluation pass `--folio` or set `DRAMATIS_FOLIO` explicitly.
 
 ### Desktop app
 
+For a development build, start the web client from the product root.
+
 ```sh
-cd ui && pnpm i --frozen-lockfile    # once
-pnpm dev                             # terminal 1: Vite dev server on 127.0.0.1:5173
-cd engine && cargo run -p dramatis   # terminal 2: debug desktop app
+cd frontend/ui
+pnpm install --frozen-lockfile
+pnpm dev
 ```
 
-Build `ui/dist` with `pnpm build` in `ui/`. Run the Tauri CLI from `engine/bins/dramatis/`, where the app configuration lives. See [development and signing](docs/development.md).
+Open [the browser preview](http://127.0.0.1:5173/?view=direct&theme=dark) for sample conversations held in memory. To use the desktop host, leave Vite running and open a second terminal at the product root.
 
-Key capabilities:
-- Direct chats, multi-character groups, and a host channel, with side-panel dossiers, source passage inspection, image attachments, optional read-aloud (`tts`), and save management/password encryption.
-- Opt-in release check (**Settings → About**, or `/about` in the terminal): queries GitHub Releases at most once per day when enabled and never downloads or installs automatically.
-- To preview a pack's localized wording in a plain browser (`pnpm dev` without Rust):
-  ```sh
-  cd forge && DRAMATIS_PACKS=/path/to/packs ./forge report wording ../ui/wording.local.json --pack <name>
-  ```
+```sh
+cargo run --locked --manifest-path engine/Cargo.toml -p dramatis
+```
+
+The desktop client supports direct and group chats, a host channel, dossiers, source passages, images, optional read-aloud and save management. **Settings → About** controls the optional daily GitHub release check. Updates are installed manually. See [development and signing](docs/development.md) to build a bundle and [pack wording](docs/corpus-packs.md#fast-wording-refresh-forge-wording) to preview translations.
 
 ### Terminal client (`dramatis-cli`)
 
+From the product root, run one of the following commands. Set `DRAMATIS_FOLIO` explicitly for a fresh session.
+
 ```sh
-cd engine
-cargo run --release -p dramatis-cli -- chat                # interactive REPL
-cargo run --release -p dramatis-cli -- chat <person>       # jump straight to a direct chat
-cargo run --release -p dramatis-cli -- chat --fresh        # temporary throwaway save (kept in RAM/temp, deleted on exit)
+cargo run --locked --manifest-path engine/Cargo.toml --release -p dramatis-cli -- chat
+cargo run --locked --manifest-path engine/Cargo.toml --release -p dramatis-cli -- chat --library
+cargo run --locked --manifest-path engine/Cargo.toml --release -p dramatis-cli -- chat --fresh
 ```
 
-Useful flags: `--folio <path>`, `--home <dir>`, `--fresh`, `--user <name>`, `--library`, and `--plain` (disable line editing/prompts for piped scripts).
+Pass a person's ID, name or alias after `chat` to open their channel. `--library` skips model calls. `--fresh` creates a temporary home with copies of the endpoint, network and parameter settings and removes it on normal exit. Use `--home` for a persistent alternate directory. Use `--user` to set your display name and `--plain` to disable line editing for piped input.
 
 | Command | Action |
 | --- | --- |
@@ -102,62 +124,60 @@ Useful flags: `--folio <path>`, `--home <dir>`, `--fresh`, `--user <name>`, `--l
 | `/save` · `/password` | Manage saves (`new`, `switch`, `copy`, `rename`, `delete`, `export`, `import`) or toggle SQLCipher encryption |
 | `/tier` · `/away [on\|off]` | Adjust hourly usage intensity or pause proactive arrivals |
 
-Run `/help` for the full command list and short aliases. **Enter** inserts a newline (or runs a `/command`); **Alt-Enter** sends (**Ctrl-Enter** on Windows Terminal). **Tab** completes commands, options, names, and saves; **Ctrl-C** cancels a pending turn; **Ctrl-D** or `/quit` exits.
+Run `/help` for the full list. **Enter** inserts a newline or runs a slash command. **Alt-Enter** sends a message. Windows Terminal also supports **Ctrl-Enter**. **Tab** completes commands, options, names and saves. **Ctrl-C** cancels a pending turn. **Ctrl-D** or `/quit` exits.
 
 ### Corpus inspection & evaluation (`dramatis-cli`)
 
+Set the paths to your corpus and evaluation suite. Run from the product root.
+
 ```sh
-cd engine && cargo build --release -p dramatis-cli
-./target/release/dramatis-cli --folio <pack>.folio inspect
-./target/release/dramatis-cli --folio <pack>.folio search "<query>" --top-k 6
-./target/release/dramatis-cli --folio <pack>.folio evaluate --suite evals/structural.queries.jsonl
-./target/release/dramatis-cli --folio <pack>.folio bench
+cargo build --locked --manifest-path engine/Cargo.toml --release -p dramatis-cli
+export DRAMATIS_FOLIO=/path/to/mywiki.folio
+./engine/target/release/dramatis-cli inspect
+./engine/target/release/dramatis-cli search "query terms" --top-k 6
+./engine/target/release/dramatis-cli evaluate --suite /path/to/evals/structural.queries.jsonl
+./engine/target/release/dramatis-cli bench
 ```
 
 ## Saves and version upgrades
 
-Each save is a single SQLite file at `$DRAMATIS_HOME/saves/<name>.sqlite` (optionally encrypted via SQLCipher; forgotten passwords cannot be recovered). Saves store generated world state only — messages, memories, events, relationships, attachments, and settings — while prompts are reconstructed from current code and the `.folio` at runtime.
+Each save is a SQLite file in `$DRAMATIS_HOME/saves/`. SQLCipher encryption is optional. Keep the password safe because it cannot be recovered. The save contains messages, memories, relationships, events, settings and session data. The engine can rebuild prompt caches from the current corpus and conversation history.
 
-Saves created by earlier releases (`1.0.0`–`1.1.1`) must be upgraded offline with `dramatis-migrate` while the app and terminal client are closed:
+Close both clients before migrating saves from earlier releases (1.0.0 through 1.1.1). Preview the conversion with `--dry-run` and review the summary first. The second command writes a separate `.v2.sqlite` file by default.
 
 ```sh
-cd engine
-cargo run --release -p dramatis-migrate -- <save>.sqlite --dry-run      # preview kept/converted/dropped data
-cargo run --release -p dramatis-migrate -- <save>.sqlite --in-place     # upgrade in place (keeps <save>.sqlite.bak)
+save=/path/to/my-save.sqlite
+cargo run --locked --manifest-path engine/Cargo.toml --release -p dramatis-migrate -- "$save" --dry-run
+cargo run --locked --manifest-path engine/Cargo.toml --release -p dramatis-migrate -- "$save"
 ```
 
-Omitting `--in-place` writes `<save>.v2.sqlite` next to the original (or `--out <path>`). Pass `--folio <pack>.folio` to stamp the current pack name and version; encrypted saves prompt for their password and remain encrypted.
+Use `--out` for a specific destination. For an in-place conversion, `--in-place` retains the original with a `.bak` suffix. Add `--folio` to stamp the current pack name and version. Encrypted saves prompt for their password and remain encrypted.
 
 ## Building corpora (`forge`)
 
+The checkout includes the host and pins the shared compiler. From the product root, initialize the submodules as described in [Source checkout](#source-checkout), then point the wrapper at your pack.
+
 ```sh
 cd forge
-make install                               # Python 3.15 venv + .[zh,tokens]
-export DRAMATIS_PACKS=/path/to/rules       # parent directory containing packs/<name>/
-export DRAMATIS_PACK=<name>
-
-./forge sync       # network: incremental MediaWiki sync from watermark, followed by build
-./forge build      # offline: normalize -> samples -> .folio -> structural evals -> reports
-./forge wording    # offline: update wording, credits, holidays & host avatar in place (keeps personas)
+make install
+export DRAMATIS_PACKS=/path/to/rules       # directory containing packs/mywiki/
+export DRAMATIS_PACK=mywiki
+./forge sync --dry-run
+./forge sync                              # fetch changes and build the corpus
 ```
 
-Artifacts are written outside this repository to `dramatis-artifacts/<pack>/` (override with `--home` or `DRAMATIS_FORGE_HOME`).
+Forge looks for an existing `dramatis-artifacts/` directory in the workspace. If it finds none, it writes to `dramatis-artifacts/<pack>/` next to the product checkout. Override this location with `--home` or `DRAMATIS_FORGE_HOME`.
 
-1. **Review sync output**: inspect `samples/INDEX.md` (watermark, record deltas, G1–G5 guard summary, markup leak scan, every changed/added/removed page, and per-route boundary samples), then lock counts with `./forge baseline accept` (`baseline show` to diff only).
-2. **Synthesize personas**:
-   ```sh
-   ./forge persona --probe          # test on 5 representative subjects first
-   ./forge persona                  # resumable batch run via the `persona` endpoint role
-   ./forge persona --stale          # offline: list subjects whose source units changed
-   ```
-   Raw model replies are cached under `persona/raw/`; after `forge build` recreates `<pack>.folio`, re-running `./forge persona` restores unchanged personas offline without API calls.
-3. **Individual reports**: `./forge report samples | figures [--show | --check <dir>] | coverage | attribution [--editors] | inspect <title> | wording <out.json>`.
+1. Review `samples/INDEX.md` for changes, guard results, markup leaks and sample pages. Compare counts with `./forge baseline show` before accepting them with `./forge baseline accept`.
+2. Run `./forge build` for offline changes to parser rules. Use `./forge wording` to update wording, credits, holidays and the host avatar in place while preserving personas.
+3. For packs with personas, use `./forge persona --stale` to review changed source units offline. `./forge persona --probe` samples five subjects and `./forge persona` runs the full batch. Both can incur charges at the configured `persona` endpoint. The generator caches raw replies under `persona/raw/` and can restore unchanged personas after a rebuild.
+4. Inspect the available reports with `./forge report --help`.
 
 ## Extending dramatis
 
-- **Write a corpus pack**: see [docs/corpus-packs.md](docs/corpus-packs.md) and the self-contained reference pack in `forge/tests/toypack/packs/toy/__init__.py`.
-- **Write a plugin**: see [docs/plugins.md](docs/plugins.md) and copy `examples/plugins/dice/` to add custom tools, prompt lines, tool-output filters, or message observers in any language.
+- **Write a corpus pack** using the [pack guide](docs/corpus-packs.md) and the [toy pack](forge/tests/toypack/packs/toy/__init__.py).
+- **Write a plugin** using the [plugin guide](docs/plugins.md) and the [dice example](examples/plugins/dice/). Plugins can add tools, prompt lines, output filters or message observers in any language.
 
 ## Licence
 
-Code in this repository is licensed under [Apache-2.0](LICENSE), copyright 2026 [alkalimc](https://github.com/alkalimc). Corpora compiled with `dramatis` are **not** covered by Apache-2.0 — they carry the copyright and licence terms of their source wikis (`./forge report attribution` generates per-page provenance).
+Code in this repository is licensed under [Apache-2.0](LICENSE), copyright 2026 [alkalimc](https://github.com/alkalimc). The pinned source projects carry their own `LICENSE` files. Include `frontend/docs/lucide-LICENSE.txt` when distributing the UI. Compiled corpora retain the terms of the source material. Run `./forge report attribution` for per-page provenance.

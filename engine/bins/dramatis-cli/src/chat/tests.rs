@@ -5,8 +5,9 @@ use std::io::Write;
 use std::sync::{Arc, Mutex};
 
 use agent::endpoint::StaticKeys;
-use api::home::Home;
-use api::{Api, Engine};
+use api::Api;
+use application::Engine;
+use application::home::Home;
 use async_trait::async_trait;
 use folio::fixture::{Builder, TempFolio, UnitSpec};
 use futures::StreamExt;
@@ -45,7 +46,7 @@ impl Transport for Scripted {
     /// Chat only streams; the one plain request is the update check, answered with a
     /// release newer than any build.
     async fn send(&self, req: HttpRequest) -> llm::Result<HttpResponse> {
-        assert_eq!(req.url, api::update::LATEST_URL);
+        assert_eq!(req.url, application::update::LATEST_URL);
         Ok(HttpResponse {
             status: 200,
             body: br#"{"tag_name":"v99.0.0","html_url":"https://github.com/alkalimc/dramatis/releases/tag/v99.0.0"}"#.to_vec(),
@@ -812,7 +813,7 @@ async fn lang_switches_the_terminal_wording_at_once_and_keeps_the_choice_in_the_
 async fn the_first_run_questions_are_optional_and_asked_once_per_home() {
     let home = TempHome::new();
     let h = Home::new(&home.0);
-    let engine = Engine::open(h.clone(), None, api::Ports::default()).unwrap();
+    let engine = Engine::open(h.clone(), None, application::Ports::default()).unwrap();
     engine.new_save("main".into()).await.unwrap();
     engine.switch_save("main".into()).await.unwrap();
     let names = Names::load(&engine).await.unwrap();
@@ -839,7 +840,7 @@ async fn the_first_run_questions_are_optional_and_asked_once_per_home() {
     // Skipping everything still records the language, so the questions do not return.
     let other = TempHome::new();
     let oh = Home::new(&other.0);
-    let e2 = Engine::open(oh.clone(), None, api::Ports::default()).unwrap();
+    let e2 = Engine::open(oh.clone(), None, application::Ports::default()).unwrap();
     e2.new_save("main".into()).await.unwrap();
     e2.switch_save("main".into()).await.unwrap();
     let n2 = Names::load(&e2).await.unwrap();
@@ -1490,7 +1491,10 @@ async fn logout_clears_the_record_and_returns_to_a_numbered_list_both_clients_re
     assert!(r.session.picking());
     assert_eq!(home.current_save(), None);
     // The app, starting now, would show its picker too.
-    assert_eq!(home.start_save(), api::home::Start::Pick { missing: None });
+    assert_eq!(
+        home.start_save(),
+        application::home::Start::Pick { missing: None }
+    );
 
     // Pick by number (the list is most recently played first) or by name.
     let names: Vec<String> = r
@@ -1595,7 +1599,7 @@ async fn the_endpoints_wizard_writes_a_valid_file_and_the_key_goes_to_the_fake_k
     let home = TempHome::new();
     let h = Home::new(&home.0);
     // The library's default ports keep keys in memory: the real keychain is not touched.
-    let engine = Engine::open(h.clone(), None, api::Ports::default()).unwrap();
+    let engine = Engine::open(h.clone(), None, application::Ports::default()).unwrap();
     assert_eq!(
         super::setup::gap(&engine).await,
         super::setup::Gap::Endpoint
@@ -1640,7 +1644,7 @@ async fn the_endpoints_wizard_writes_a_valid_file_and_the_key_goes_to_the_fake_k
 
     // Declining changes nothing.
     let fresh = TempHome::new();
-    let e2 = Engine::open(Home::new(&fresh.0), None, api::Ports::default()).unwrap();
+    let e2 = Engine::open(Home::new(&fresh.0), None, application::Ports::default()).unwrap();
     let n2 = Names::load(&e2).await.unwrap();
     assert!(
         !super::setup::endpoints(
@@ -2213,7 +2217,7 @@ async fn a_group_is_titled_with_the_user_first_and_a_direct_chat_is_not() {
 async fn the_update_question_is_asked_once_and_only_a_yes_turns_it_on() {
     let home = TempHome::new();
     let h = Home::new(&home.0);
-    let engine = Engine::open(h.clone(), None, api::Ports::default()).unwrap();
+    let engine = Engine::open(h.clone(), None, application::Ports::default()).unwrap();
     let names = Names::load(&engine).await.unwrap();
     assert!(!h.auto_update_check() && !h.update_check_asked());
 
@@ -2230,7 +2234,7 @@ async fn the_update_question_is_asked_once_and_only_a_yes_turns_it_on() {
 
     let other = TempHome::new();
     let oh = Home::new(&other.0);
-    let e2 = Engine::open(oh.clone(), None, api::Ports::default()).unwrap();
+    let e2 = Engine::open(oh.clone(), None, application::Ports::default()).unwrap();
     let n2 = Names::load(&e2).await.unwrap();
     let mut yes = Script::new(&["y"], &[]);
     super::setup::update_check(&e2, &n2, &mut yes).await;

@@ -10,8 +10,8 @@
 
 use std::path::PathBuf;
 
-use api::Engine;
-use api::engine::{Face, GroupFaces};
+use application::Engine;
+use application::engine::{Face, GroupFaces};
 use image::{DynamicImage, ImageFormat, Rgba, RgbaImage, imageops};
 
 /// Side of the composed picture; cached portraits are 180 pixels square.
@@ -62,7 +62,7 @@ pub fn key(tiles: &[Option<String>]) -> String {
     let count = tiles.len().to_string();
     let mut parts = vec!["notice-group", VERSION, &count];
     parts.extend(tiles.iter().map(|t| t.as_deref().unwrap_or("-")));
-    api::media::stem(&parts)
+    media::stem(&parts)
 }
 
 /// Draw the tiles; `None` when none of them has a decodable picture (an all-empty square

@@ -8,23 +8,18 @@
 
 mod address;
 pub mod agent;
-pub mod assemble;
+mod channel_locks;
 pub mod diag;
 mod dispatch;
 mod edit;
 pub mod endpoint;
 pub mod error;
 mod flows;
-mod guard;
-mod leak;
 pub mod meter;
 pub mod params;
-pub mod persona;
-mod picture;
 mod plugins;
 pub mod request;
 mod session;
-pub mod text;
 pub mod view;
 mod wrapup_json;
 
@@ -32,3 +27,4 @@ pub use agent::{Agent, Clock, Config, Event, Frontend, NoSink, Parts, Sink};
 pub use edit::Regeneration;
 pub use error::{Error, Result};
 pub use flows::{Forward, Posted, PresenceOutcome};
+pub use prompt::{assemble, persona, text};

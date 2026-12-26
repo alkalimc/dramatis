@@ -65,8 +65,10 @@ impl Agent {
         let names = self.segment_names(seg)?;
         let kind = self.turn_kind(turn)?;
         // Plugin hook `tool`: a tool a plugin added is run by the plugin.
-        if plugin::Host::is_tool_name(name) {
-            return self.plugin_dispatch(turn, name, arguments, &names).await;
+        if plugin_api::is_tool_name(name) {
+            return self
+                .plugin_dispatch(turn, kind, name, arguments, &names)
+                .await;
         }
         let out = match kind {
             LogKind::Person => match SharedCall::parse(name, arguments) {
@@ -114,7 +116,7 @@ impl Agent {
     }
 
     /// People who may be offered to a model: persona holders who are not disabled.
-    pub(crate) fn offerable(&self, conn: &rusqlite::Connection) -> Result<Vec<String>> {
+    pub(crate) fn offerable(&self, conn: &world::Connection) -> Result<Vec<String>> {
         let off = bond::disabled(conn)?;
         Ok(self
             .corpus
@@ -126,7 +128,7 @@ impl Agent {
     }
 
     /// Err unless the person may be triggered: not disabled, and with a persona.
-    pub(crate) fn available(&self, conn: &rusqlite::Connection, p: &PersonId) -> Result<()> {
+    pub(crate) fn available(&self, conn: &world::Connection, p: &PersonId) -> Result<()> {
         if !self.has_persona(p.as_str()) {
             return Err(Error::NoPersona(p.clone()));
         }
@@ -1234,7 +1236,7 @@ impl Agent {
         };
         let mut lines = Vec::new();
         for m in stored {
-            if api::meta::MessageMeta::of(m.attachment.as_ref()).service {
+            if projection::meta::MessageMeta::of(m.attachment.as_ref()).service {
                 continue;
             }
             let who = match &m.author {

@@ -13,21 +13,23 @@ name = "dramatis-cli"
 path = "src/main.rs"
 
 [dependencies]
-retrieval-cli = { path = "../../crates/retrieval-cli" }
+retrieval-cli.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 serde_json.workspace = true
-api = { path = "../../crates/api" }
-runtime = { path = "../../crates/runtime" }
-world = { path = "../../crates/world" }
+api.workspace = true
+runtime.workspace = true
+application.workspace = true
+media.workspace = true
+world.workspace = true
 # Reads a password without echoing it.
-rpassword = "8.0.0"
-rustyline = { version = "19.0.0", default-features = false, features = ["custom-bindings"] }
-tokio = { version = "~1.53.4", features = ["rt-multi-thread", "macros", "signal", "sync"] }
+rpassword.workspace = true
+rustyline = { workspace = true, features = ["custom-bindings"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "signal", "sync"] }
 
 [dev-dependencies]
-agent = { path = "../../crates/agent" }
-llm = { path = "../../crates/llm" }
-folio = { path = "../../crates/folio", features = ["fixture"] }
+agent.workspace = true
+llm.workspace = true
+folio = { workspace = true, features = ["fixture"] }
 async-trait.workspace = true
-futures = "0.3.34"
+futures.workspace = true

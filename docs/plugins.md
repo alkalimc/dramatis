@@ -9,7 +9,7 @@ A plugin is an external program that `dramatis` starts on demand and talks to ov
 - inspect or rewrite any tool's output before the model reads it (`tool_result`), and
 - observe every posted message asynchronously (`message`).
 
-Plugins never receive API keys, run off the UI thread under strict timeouts, and never break a turn when they fail.
+The host runs plugins as child processes under your account. Enable only programs you trust. They may receive chat text and tool results. The host keeps credential storage separate from the plugin protocol and bounds how long it waits for replies.
 
 ## Quickstart
 
@@ -27,7 +27,7 @@ Plugins start **disabled**. Enable `dice` in **Settings → Plugins** in the des
 enabled = ["dice"]
 ```
 
-Then ask any character to roll two six-sided dice: the model sees the tool `dice__roll` and calls your script.
+Ask a character to roll two six-sided dice. With a tool-capable model, the turn can call `dice__roll`.
 
 ### Minimal loop in any language
 
@@ -43,12 +43,12 @@ Any language that can read lines from `stdin` and flush lines to `stdout` works:
 | Method | Kind | When called | Request `params` | Expected `result` | Limits |
 | --- | --- | --- | --- | --- | --- |
 | `initialize` | Request | Process start | `{protocol, app, version, plugin}` | `{}` | 3 s startup timeout |
-| `prompt` | Request | User starts a turn | `{channel, persons, text}` | `{"lines": ["..."]}` | `timeout_ms`; shared 4 s turn budget; ≤ 5 lines × 400 chars (1,500 chars total across plugins) |
-| `tool` | Request | Model calls `<plugin>__<tool>` | `{tool, arguments, context}` | `{"output": "..."}` | `timeout_ms`; `output` ≤ 8,000 chars |
-| `tool_result` | Request | After any tool runs | `{tool, arguments, output, context}` | `{}` or `{"output": "..."}` | `timeout_ms`; shared 4 s turn budget; `output` ≤ 8,000 chars |
-| `message` | Notification | Any message posted | `{id, channel, author, text, service, at}` | *(no reply)* | 256-event shared queue; drops newest when full |
+| `prompt` | Request | User starts a turn | `{channel, persons, text}` | `{"lines": ["..."]}` | `timeout_ms`, shared 4 s per prompt, up to 5 lines × 400 chars (1,500 chars total) |
+| `tool` | Request | Model calls `<plugin>__<tool>` | `{tool, arguments, context}` | `{"output": "..."}` | `timeout_ms`, `output` ≤ 8,000 chars |
+| `tool_result` | Request | After any tool runs | `{tool, arguments, output, context}` | `{}` or `{"output": "..."}` | `timeout_ms`, shared 4 s per result, `output` ≤ 8,000 chars |
+| `message` | Notification | Any message posted | `{id, channel, author, text, service, at}` | *(no reply)* | 256-event shared queue, drops newest when full |
 
-Maximum line sizes: outgoing requests over **48 KiB** are not sent (counted as a failure); incoming replies over **64 KiB** fail the call.
+The host rejects requests over **48 KiB** before sending them. Replies over **64 KiB** or containing invalid UTF-8 fail the call. Use a single line of UTF-8 JSON per message and flush after each reply.
 
 ## Directory layout and manifest (`plugin.toml`)
 
@@ -93,7 +93,9 @@ Manifest rules:
 
 ## Process lifecycle, wire format, and environment
 
-The engine spawns an enabled plugin on the first hook or tool call that needs it and keeps the process alive while it stays enabled. Calls to a single plugin are serialized one at a time.
+The engine starts an enabled plugin on the first hook or tool call that needs it. Calls to a single process run one at a time. Each pipe has a bounded queue of 16 entries.
+
+The four-second limit applies independently to each `prompt` invocation and each `tool_result` invocation. All plugins handling that invocation share its deadline, including the wait for a busy plugin, the startup handshake and the reply. Unused time does not carry over to the next hook. A direct `tool` request has an overall deadline of three seconds plus `timeout_ms`. Its reply is still limited to `timeout_ms` after startup.
 
 ### Handshake
 
@@ -106,11 +108,18 @@ Immediately after spawning, the engine sends `initialize` and waits up to **3 se
 
 ### Requests, errors, and notifications
 
-Every request carries an integer `id` and expects one JSON-line response with the same `id` and either `result` or `error`:
+Reply exactly once with the matching integer `id` and one outcome. A successful reply contains a `result` object, including an empty object when the method has nothing to add. An error reply contains an `error` object with a string `message`. A missing outcome, both outcomes, a mismatched ID or a malformed object fails the call.
+
+Here is one exchange.
 
 ```json
 {"id": 2, "method": "prompt", "params": {"channel": {"id": 4, "kind": "direct"}, "persons": ["ann"], "text": "hello"}}
 {"id": 2, "result": {"lines": ["It is raining."]}}
+```
+
+If the request fails, send only this reply for that ID.
+
+```json
 {"id": 2, "error": {"message": "weather service unavailable"}}
 ```
 
@@ -147,7 +156,7 @@ Called in plugin name order when the user posts a message that starts a turn (`d
 
 ### `tool` — custom model tools
 
-Tools declared under `[[tools]]` are offered to the model as `<plugin>__<tool>` (for example `dice__roll`), ordered by plugin name then declaration order, filtered by `audience` (`"host"`, `"persons"`, or `"all"`). Not offered on wrap-up turns.
+Tools declared under `[[tools]]` appear as `<plugin>__<tool>` (for example `dice__roll`), ordered by plugin name then declaration order. The host checks `audience` (`"host"`, `"persons"` or `"all"`) both when listing tools and when dispatching a call. A guessed tool name cannot bypass that check. Wrap-up turns cannot use plugin tools. The audience setting applies only to that tool. The separate `message` and `tool_result` subscriptions have their own data access.
 
 ```json
 {"id": 9, "method": "tool", "params": {"tool": "roll", "arguments": {"sides": 6}, "context": {"channel": {"id": 4, "kind": "direct"}, "persons": ["ann"]}}}
@@ -156,7 +165,7 @@ Tools declared under `[[tools]]` are offered to the model as `<plugin>__<tool>` 
 
 - `params.tool` is the local name (`"roll"`, without `<plugin>__`).
 - `result.output` is required and clipped to **8,000 characters**.
-- Returning `{"error": {"message": "..."}}` surfaces a graceful tool refusal (clipped to 300 characters) to the model without counting as a process crash. Process crashes, timeouts, or calls to a disabled/stopped plugin report `"not available"`.
+- Returning `{"error": {"message": "..."}}` surfaces a graceful tool refusal (clipped to 300 characters) to the model without counting as a process crash. Other failures use the pack’s generic unavailable message.
 - **Prompt-cache note**: tool schemas live in the conversation segment's cached prefix. Enabling or disabling a plugin that declares `[[tools]]` rolls active conversations over on their next turn (summarizing the old segment once before starting a fresh cache). Plugins without `[[tools]]` never trigger rollover.
 
 ### `tool_result` — inspect or rewrite tool outputs
@@ -180,10 +189,24 @@ Queued for every message written to any channel (user, character, host, and `ser
 
 ## Failure handling and security
 
-- **Process recovery & circuit breaker**: if a plugin fails to start, times out, exits unexpectedly, closes its pipe, or emits invalid/oversized JSON, that call contributes nothing and the child process is killed. It restarts cleanly on the next call. After **3 consecutive process failures**, the plugin enters a **stopped** state until toggled off and back on in Settings. Application-level `{"error": {"message": "..."}}` replies do **not** count as process failures.
-- **Trust boundary**: plugins are **not OS-sandboxed** — they run with your user account's filesystem and network permissions. Enable only plugins you trust.
-- **Key isolation**: API keys live exclusively in the OS keychain and are never exposed via environment variables, files, or plugin IPC.
-- **Data exposure**: `prompt` and `message` see chat text; `tool_result` sees tool arguments and outputs (including retrieved passages and memories). A plugin with `hooks = []` and no `[[tools]]` is never started.
+- **Process faults** include startup failure, a missed response deadline, a broken pipe, malformed protocol data and oversized lines. The host discards the process and can start another on the next call. After three consecutive process faults it stops the plugin until the user toggles it off and back on in Settings.
+- **A busy process** can outlast a waiting caller's deadline. That caller skips the result. Expiring while waiting for the process lock does not count as a process fault.
+- **An explicit error** indicates that the process answered. It resets the consecutive fault count. A failed prompt contributes no text. A failed output filter preserves the previous result. Only an explicit tool refusal can send the plugin's explanation to the model.
+- **Account permissions** apply to plugins. The host limits inherited environment variables and supplies no API credentials through the protocol. A child still runs with the user's filesystem and network permissions. Keep secrets out of message text, tool output and diagnostics.
+- **Data access** depends on the declared hooks. `prompt` and `message` receive chat text. `tool_result` receives arguments and outputs, potentially including passages and memories. A plugin with no hooks or tools stays idle.
+
+## Rust integration
+
+External plugin authors need only the JSON Lines protocol above. Within the engine, `runtime` creates one `plugin::Host`. The application receives `plugin_api::Settings` for listing and enabling plugins. The agent receives `plugin_api::Hooks` for conversation operations. `plugin-api` carries declarations and result types. `plugin` owns the process lifecycle and wire protocol. Blocking requests run on workers, and message notifications are queued.
+
+From the product root, use these checks after changing the protocol or integration.
+
+```sh
+cargo test --locked --manifest-path engine/Cargo.toml -p plugin -p plugin-api
+cargo test --locked --manifest-path engine/Cargo.toml -p agent --test plugins
+```
+
+The Cargo workspace requires `engine/core`. The [portable checks](development.md#portable-checks) also cover the plugin interface and host without the shared source repositories.
 
 ## Practical tips and debugging
 

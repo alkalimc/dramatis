@@ -11,6 +11,7 @@
 
 pub mod away;
 pub mod bond;
+pub mod changes;
 pub mod channel;
 pub mod cipher;
 pub mod clock;
@@ -34,7 +35,8 @@ pub mod wrapup;
 use std::ops::{Deref, DerefMut};
 use std::path::Path;
 
-use rusqlite::Connection;
+/// Storage handle accepted by world operations, including inside an atomic write.
+pub use rusqlite::Connection;
 
 pub use types::*;
 
@@ -126,7 +128,17 @@ impl World {
     /// [`World::open`] on an encrypted file: `key` is the password. Without one the file
     /// is a plain SQLite file. A missing or wrong password is [`Error::Locked`].
     pub fn open_with(path: impl AsRef<Path>, key: Option<&str>) -> Result<Self> {
-        let mut conn = cipher::connect(path.as_ref(), key)?;
+        Self::from_connection(cipher::connect(path.as_ref(), key)?)
+    }
+
+    /// A second connection to an active save. Never create a file if another
+    /// process removed the save between selection and the first turn.
+    pub fn open_existing(path: impl AsRef<Path>, key: Option<&str>) -> Result<Self> {
+        let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        Self::from_connection(cipher::prepare(conn, key)?)
+    }
+
+    fn from_connection(mut conn: Connection) -> Result<Self> {
         // One file at rest: a rollback journal exists only while a write is in flight, so
         // a save is never a file plus a log. A file written in WAL mode is converted; if
         // another process still holds it open that waits or keeps WAL, and either is safe.
@@ -172,29 +184,35 @@ pub fn atomic<T>(conn: &Connection, f: impl FnOnce(&Connection) -> Result<T>) ->
     } else {
         "SAVEPOINT atomic"
     })?;
-    match f(conn) {
-        Ok(v) => {
-            let end = if outer { "COMMIT" } else { "RELEASE atomic" };
-            if let Err(e) = conn.execute_batch(end) {
-                undo(conn, outer);
-                return Err(e.into());
-            }
-            Ok(v)
-        }
-        Err(e) => {
-            undo(conn, outer);
-            Err(e)
-        }
-    }
+    // Also roll back on a failed commit or a panic caught by the host.
+    let mut pending = Pending {
+        conn,
+        outer,
+        committed: false,
+    };
+    let value = f(conn)?;
+    conn.execute_batch(if outer { "COMMIT" } else { "RELEASE atomic" })?;
+    pending.committed = true;
+    Ok(value)
 }
 
-fn undo(conn: &Connection, outer: bool) {
-    // Best effort: the original error is what the caller needs to see.
-    let _ = conn.execute_batch(if outer {
-        "ROLLBACK"
-    } else {
-        "ROLLBACK TO atomic; RELEASE atomic"
-    });
+struct Pending<'a> {
+    conn: &'a Connection,
+    outer: bool,
+    committed: bool,
+}
+
+impl Drop for Pending<'_> {
+    fn drop(&mut self) {
+        if !self.committed {
+            // Best effort. Preserve the original error.
+            let _ = self.conn.execute_batch(if self.outer {
+                "ROLLBACK"
+            } else {
+                "ROLLBACK TO atomic; RELEASE atomic"
+            });
+        }
+    }
 }
 
 /// [`World::open`], as a bare connection.
@@ -494,6 +512,33 @@ mod tests {
     }
 
     #[test]
+    fn unwinding_does_not_leave_a_partial_write_or_a_dangling_savepoint() {
+        let w = World::in_memory().unwrap();
+        let abort = |conn: &Connection| {
+            let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _: Result<()> = atomic(conn, |c| {
+                    put(c, "abandoned")?;
+                    panic!("cancelled");
+                });
+            }));
+            assert!(caught.is_err());
+        };
+        abort(&w);
+        assert_eq!(setting_count(&w), 0);
+        assert!(w.is_autocommit());
+        atomic(&w, |c| {
+            put(c, "outer")?;
+            abort(c);
+            assert!(!c.is_autocommit());
+            assert_eq!(setting_count(c), 1);
+            Ok(())
+        })
+        .unwrap();
+        assert!(w.is_autocommit());
+        assert_eq!(setting_count(&w), 1);
+    }
+
+    #[test]
     fn an_inner_atomic_failure_rolls_back_only_itself() {
         let w = World::in_memory().unwrap();
         atomic(&w, |c| {
@@ -575,6 +620,43 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn opening_a_second_connection_never_recreates_a_missing_save() {
+        let dir = scratch("missing");
+        let path = dir.join("gone.sqlite");
+        assert!(World::open_existing(&path, None).is_err());
+        assert!(!path.exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn two_connections_can_append_without_reusing_a_log_sequence_number() {
+        let dir = scratch("append");
+        let path = dir.join("a.sqlite");
+        let one = World::open(&path).unwrap();
+        let two = World::open_existing(&path, None).unwrap();
+        let ch = channel::direct(&one, &testing::p("a")).unwrap();
+        let seg = log::open_segment(&one, ch, [b"", b"", b""], "{}", None, "d", 0).unwrap();
+        let ready = std::sync::Barrier::new(2);
+        let write = |w: World| {
+            ready.wait();
+            for i in 0..12 {
+                log::append(&w, seg, log::Role::User, b"hi", i).unwrap();
+            }
+            w
+        };
+        let one = std::thread::scope(|s| {
+            let other = s.spawn(|| write(two));
+            let one = write(one);
+            drop(other.join().unwrap());
+            one
+        });
+        let entries = log::entries(&one, seg).unwrap();
+        assert!(entries.iter().map(|e| e.seq).eq(0..24));
+        drop(one);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

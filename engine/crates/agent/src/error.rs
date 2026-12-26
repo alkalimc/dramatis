@@ -1,7 +1,7 @@
 //! The agent's errors, and how they cross the seam as [`api::ApiError`] codes.
 
 use api::error::ApiError;
-use api::types::Timestamp;
+pub use projection::convert::ts as timestamp;
 use world::PersonId;
 
 #[derive(Debug, thiserror::Error)]
@@ -14,9 +14,6 @@ pub enum Error {
 
     #[error(transparent)]
     Folio(#[from] folio::Error),
-
-    #[error("sqlite: {0}")]
-    Sqlite(#[from] rusqlite::Error),
 
     #[error("json: {0}")]
     Json(#[from] serde_json::Error),
@@ -106,42 +103,13 @@ fn rate_limited_text(retry_after: Option<u64>) -> String {
     s
 }
 
-/// RFC 3339 with the user's offset, as every timestamp crosses the seam.
-pub fn timestamp(ms: i64, offset_min: i32) -> Timestamp {
-    use world::clock::{DAY_MS, MINUTE_MS, civil_from_days};
-    let local = ms + i64::from(offset_min) * MINUTE_MS;
-    let d = civil_from_days(local.div_euclid(DAY_MS));
-    let rem = local.rem_euclid(DAY_MS) / 1000;
-    let (h, m, s) = (rem / 3600, rem / 60 % 60, rem % 60);
-    let sign = if offset_min < 0 { '-' } else { '+' };
-    let off = offset_min.unsigned_abs();
-    Timestamp(format!(
-        "{:04}-{:02}-{:02}T{h:02}:{m:02}:{s:02}{sign}{:02}:{:02}",
-        d.year,
-        d.month,
-        d.day,
-        off / 60,
-        off % 60
-    ))
-}
-
 impl From<Error> for ApiError {
     fn from(e: Error) -> Self {
         match e {
-            Error::World(world::Error::NotFound { .. }) => ApiError::NotFound,
-            Error::World(world::Error::Disabled(p)) => ApiError::Disabled {
-                person: api::types::PersonId(p.0),
-            },
-            // No dedicated code yet: the person is not available to talk to.
+            Error::World(e) => projection::convert::world_err(e),
+            // Existing clients use the invalid-person field to select their explanation.
             Error::NoPersona(_) => ApiError::Invalid {
                 field: "person".into(),
-            },
-            Error::World(
-                world::Error::Invalid(_)
-                | world::Error::NotParticipant { .. }
-                | world::Error::ChannelClosed(_),
-            ) => ApiError::Invalid {
-                field: "request".into(),
             },
             Error::Invalid(_) => ApiError::Invalid {
                 field: "request".into(),
@@ -173,9 +141,6 @@ impl From<Error> for ApiError {
                 detail: "a forced tool choice is not allowed on this endpoint".into(),
             },
             Error::Keychain(detail) => ApiError::Keychain { detail },
-            Error::World(world::Error::Io(e)) => ApiError::Io {
-                detail: e.to_string(),
-            },
             other => ApiError::Io {
                 detail: other.to_string(),
             },

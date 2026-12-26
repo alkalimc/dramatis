@@ -27,7 +27,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
 use api::Api;
-use api::home::Home;
+use application::home::Home;
 use runtime::{Options, Runtime};
 
 use command::Command;
@@ -84,7 +84,7 @@ impl Throwaway {
         // A throwaway world needs no choosing: it starts on a save of its own.
         let throwaway = Home::new(&dir);
         throwaway.create()?;
-        world::World::open(throwaway.save_path(api::home::DEFAULT_SAVE))
+        world::World::open(throwaway.save_path(application::home::DEFAULT_SAVE))
             .map_err(|e| anyhow::anyhow!("cannot create the throwaway world: {e}"))?;
         Ok(Self(dir))
     }
@@ -251,7 +251,7 @@ fn start_password(home: &Home) -> Result<Option<String>> {
 
 /// The line printed at start: which corpus, which world, and the models in use.
 async fn header(
-    engine: &api::Engine,
+    engine: &application::Engine,
     names: &Names,
     folio: &Path,
     home: &Home,

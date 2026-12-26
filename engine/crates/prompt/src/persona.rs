@@ -1,0 +1,89 @@
+//! Who may have a session at all: a person with a `system` persona prompt in the corpus, or the
+//! host with its in-world layer. Everyone else is treated like a disabled person: never
+//! addressed, asked, pulled in, offered or opened with.
+
+use std::collections::BTreeSet;
+
+use folio::{Folio, Result};
+
+/// The subject the host's prompts are stored under.
+pub const HOST: &str = "host";
+
+/// The persona holders of one corpus, read once when it is opened.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Personas {
+    persons: BTreeSet<String>,
+    host: bool,
+}
+
+impl Personas {
+    pub fn load(folio: &Folio) -> Result<Self> {
+        let persons = folio
+            .prompt_slots()?
+            .into_iter()
+            .filter_map(|(subject, slot)| (slot == "system" && subject != HOST).then_some(subject))
+            .collect();
+        let host = folio
+            .prompt(HOST, "in_world")?
+            .is_some_and(|b| !b.trim().is_empty());
+        Ok(Self { persons, host })
+    }
+
+    /// Whether this person may be given a session.
+    pub fn has_persona(&self, person: &str) -> bool {
+        self.persons.contains(person)
+    }
+
+    pub fn host(&self) -> bool {
+        self.host
+    }
+
+    /// Every person who may have a session, by id.
+    pub fn persons(&self) -> impl Iterator<Item = &str> {
+        self.persons.iter().map(String::as_str)
+    }
+
+    /// `persons` without those who have no persona, order kept.
+    pub fn filter(&self, persons: Vec<world::PersonId>) -> Vec<world::PersonId> {
+        persons
+            .into_iter()
+            .filter(|p| self.has_persona(p.as_str()))
+            .collect()
+    }
+}
+
+/// One person's persona text as the corpus stores it (placeholders not yet replaced).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Persona {
+    pub system: String,
+    /// Habits of speech; empty when the corpus has none.
+    pub tone: String,
+    /// The person's own lines, one per line; empty when the corpus has none.
+    pub lines: String,
+}
+
+pub fn person(folio: &Folio, person: &str) -> Result<Option<Persona>> {
+    let get = |slot| folio.prompt(person, slot);
+    Ok(match get("system")?.filter(|s| !s.trim().is_empty()) {
+        Some(system) => Some(Persona {
+            system,
+            tone: get("tone")?.unwrap_or_default(),
+            lines: get("lines")?.unwrap_or_default(),
+        }),
+        None => None,
+    })
+}
+
+/// The host's two layers. `meta` is only ever read into the host's own session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostLayers {
+    pub in_world: String,
+    pub meta: String,
+}
+
+pub fn host(folio: &Folio) -> Result<HostLayers> {
+    Ok(HostLayers {
+        in_world: folio.prompt(HOST, "in_world")?.unwrap_or_default(),
+        meta: folio.prompt(HOST, "meta")?.unwrap_or_default(),
+    })
+}

@@ -39,7 +39,7 @@ pub fn is_encrypted(path: impl AsRef<Path>) -> bool {
     size >= PAGE && size % PAGE == 0 && f.read_exact(&mut head).is_ok() && &head != MAGIC
 }
 
-fn prepare(conn: Connection, key: Option<&str>) -> Result<Connection> {
+pub(crate) fn prepare(conn: Connection, key: Option<&str>) -> Result<Connection> {
     if let Some(k) = key {
         if !valid_key(k) {
             return Err(Error::Locked);

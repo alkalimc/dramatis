@@ -1,4 +1,15 @@
 fn main() {
+    let ui = "../../../frontend/ui/package.json";
+    println!("cargo:rerun-if-changed={ui}");
+    let manifest: serde_json::Value = serde_json::from_slice(&std::fs::read(ui).expect(
+        "Missing UI sources. Run git submodule update --init -- frontend at repository root",
+    ))
+    .expect("Invalid frontend/ui/package.json");
+    assert_eq!(
+        manifest["version"],
+        env!("CARGO_PKG_VERSION"),
+        "UI and desktop releases must match"
+    );
     tauri_build::build();
     // The app's manifest (common controls 6) goes into the app only; a test binary that
     // links the same code does not start on Windows without it.

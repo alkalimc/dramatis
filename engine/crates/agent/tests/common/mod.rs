@@ -708,10 +708,7 @@ pub fn env_in(
         index,
         config,
         endpoints,
-        keys: Some(Arc::new(StaticKeys(vec![(
-            "p".into(),
-            llm::Secret::new("sk-test"),
-        )]))),
+        keys: Arc::new(StaticKeys(vec![("p".into(), llm::Secret::new("sk-test"))])),
         llm: Llm::new(fake.clone(), Retry::none()),
         sink: sink.clone(),
         clock: clock.clone(),

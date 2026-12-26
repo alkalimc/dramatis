@@ -1,0 +1,16 @@
+[package]
+name = "media"
+description = "Media cache, image conversion and upload validation"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+sha2.workspace = true
+serde.workspace = true
+api.workspace = true
+base64.workspace = true
+image = { workspace = true, features = ["png", "jpeg"] }

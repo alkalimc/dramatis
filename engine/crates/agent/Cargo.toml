@@ -1,6 +1,6 @@
 [package]
 name = "agent"
-description = "Append-only sessions, endpoint client, tool dispatch and metering"
+description = "Turn planning, session orchestration, tool dispatch and metering"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,21 +9,26 @@ authors.workspace = true
 repository.workspace = true
 
 [dependencies]
-api = { path = "../api" }
-plugin = { path = "../plugin" }
-folio = { path = "../folio" }
-index = { path = "../index" }
-world = { path = "../world" }
-rusqlite.workspace = true
+api.workspace = true
+prompt.workspace = true
+projection = { workspace = true, features = ["messages"] }
+media.workspace = true
+plugin-api.workspace = true
+world.workspace = true
+index.workspace = true
+folio.workspace = true
+model.workspace = true
+llm.workspace = true
+futures.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-llm = { path = "../llm" }
-futures = "0.3.34"
-tokio = { version = "~1.53.4", features = ["sync", "time"] }
-image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
+tokio = { workspace = true, features = ["rt", "sync", "time"] }
 
 [dev-dependencies]
 async-trait.workspace = true
-folio = { path = "../folio", features = ["fixture"] }
-tokio = { version = "~1.53.4", features = ["rt-multi-thread", "macros", "net", "io-util", "sync"] }
+plugin.workspace = true
+model-service.workspace = true
+image = { workspace = true, features = ["png"] }
+folio = { workspace = true, features = ["fixture"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "io-util", "sync"] }

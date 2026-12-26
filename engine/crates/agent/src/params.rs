@@ -156,24 +156,7 @@ impl Default for Context {
     }
 }
 
-/// `picture.*`: how an attached picture is shrunk before it is sent and stored.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Picture {
-    /// Longest side, pixels; larger pictures are scaled down to it.
-    pub max_side: u32,
-    /// JPEG quality, 1 to 100, of a re-encoded picture.
-    pub quality: u8,
-}
-
-impl Default for Picture {
-    fn default() -> Self {
-        Self {
-            max_side: 1024,
-            quality: 80,
-        }
-    }
-}
+pub use media::picture::Picture;
 
 /// `timeout.*`: how long a model call may take before the turn ends as failed. Each step
 /// of a turn is one call and gets the whole allowance.

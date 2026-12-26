@@ -19,6 +19,11 @@ pub struct Now {
     pub offset_min: i32,
 }
 
+/// A source of instants and local offsets supplied by the host.
+pub trait Clock: Send + Sync + 'static {
+    fn now(&self) -> Now;
+}
+
 /// A local calendar date.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct Date {

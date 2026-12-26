@@ -7,15 +7,17 @@ use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
-use api::corpus::Corpus;
+use api::Api;
 use api::error::{ApiError, ApiResult};
 use api::events::ActivityState;
-use api::port::{Clock, Event, Sink};
+use api::port::{Event, Sink};
 use api::types::{
     Author, ChannelId, Citation, MessageId, Mode, PersonId, PersonRef, Target, Timestamp,
 };
 use api::views::{ChannelKind, Message, ToolAction};
-use api::{Api, Engine};
+use application::Engine;
+use application::clock::Clock;
+use application::corpus::Corpus;
 
 use super::render::{self, Marker, Streamer, Style};
 
@@ -824,7 +826,7 @@ impl Sink for Show {
                 }
                 if st.live.is_none() {
                     if st.named.as_ref() != Some(&d.message) {
-                        let today = api::port::LocalClock.now().local_date();
+                        let today = application::clock::LocalClock.now().local_date();
                         let day = (today.year, today.month, today.day);
                         self.term
                             .print(&self.day_line(names, &d.channel, day, false));

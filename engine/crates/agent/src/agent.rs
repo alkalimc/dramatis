@@ -7,7 +7,7 @@
 //! Locks: the world and the corpus are each behind a mutex that is only held between
 //! awaits, always taken in that order (world, then corpus). Flows are ordered per
 //! channel: a flow that writes a channel's log or messages holds that channel's async
-//! lock ([`Agent::lock_channel`]) for the whole turn, so a log is never appended to by
+//! lock (`Agent::lock_channel`) for the whole turn, so a log is never appended to by
 //! two flows at once while different channels (and the host) run side by side.
 //!
 //! Lock order, outermost first: `planner`, then one channel lock, then the std mutexes
@@ -22,16 +22,16 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use api::endpoints::Endpoints;
-use api::events::{
-    AwayChanged, MessageAdded, MessageDelta, MessageRemoved, ModeChanged, Notification,
-    QuotaChanged, Rewound, ToolCalled, TurnActivity, WorldChange, WorldChanged,
-};
-use api::tools::Descriptions;
+use api::events::{WorldChange, WorldChanged};
+use api::tools::{Descriptions, ToolSpec};
 use index::Index;
+use prompt::guard::Rules;
+use prompt::leak::Leaks;
 use world::clock::Now;
 use world::{ChannelId, SegmentId, World};
 
 use crate::assemble;
+use crate::channel_locks::ChannelLocks;
 use crate::endpoint::{self, ChatRole, Keys};
 use crate::error::{Error, Result};
 use crate::params;
@@ -39,58 +39,9 @@ use crate::persona::{self, HostLayers, Personas};
 use crate::session::LogKind;
 use crate::text::{Names, Wording};
 
-/// Everything pushed to the UI, as the api event types.
-#[derive(Debug, Clone, PartialEq)]
-pub enum Event {
-    MessageDelta(MessageDelta),
-    TurnActivity(TurnActivity),
-    MessageAdded(MessageAdded),
-    ToolCalled(ToolCalled),
-    WorldChanged(WorldChanged),
-    ModeChanged(ModeChanged),
-    AwayChanged(AwayChanged),
-    QuotaChanged(QuotaChanged),
-    Rewound(Rewound),
-    MessageRemoved(MessageRemoved),
-    Notification(Notification),
-}
-
-/// Where events go; the app forwards them to the window. Called with no lock held, so
-/// it may read through the agent's read side ([`Agent::with_world`], [`Agent::history`]);
-/// it must not wait for a flow to finish.
-pub trait Sink: Send + Sync {
-    fn emit(&self, event: Event);
-}
-
-/// Drops everything.
-pub struct NoSink;
-
-impl Sink for NoSink {
-    fn emit(&self, _: Event) {}
-}
-
-/// The current instant and the user's UTC offset.
-pub trait Clock: Send + Sync {
-    fn now(&self) -> Now;
-}
-
-/// The front end the user is on. The host's usage guide covers only that one's operations.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum Frontend {
-    #[default]
-    App,
-    Terminal,
-}
-
-impl Frontend {
-    /// The word wording keys use for this front end (`harness.guide.<key>`).
-    pub fn key(self) -> &'static str {
-        match self {
-            Frontend::App => "app",
-            Frontend::Terminal => "terminal",
-        }
-    }
-}
+pub use api::port::{Event, NoSink, Sink};
+pub use prompt::Frontend;
+pub use world::clock::Clock;
 
 /// The parameter groups the agent reads, and where failed turns leave a line.
 #[derive(Debug, Clone, Default)]
@@ -109,8 +60,8 @@ pub struct Parts {
     pub index: Index,
     pub config: Config,
     pub endpoints: Endpoints,
-    /// Where profile keys come from; `None`: the system keychain.
-    pub keys: Option<Arc<dyn Keys>>,
+    /// Credential reader supplied by the host.
+    pub keys: Arc<dyn Keys>,
     pub llm: llm::Llm,
     pub sink: Arc<dyn Sink>,
     pub clock: Arc<dyn Clock>,
@@ -129,7 +80,12 @@ pub(crate) struct Corpus {
     pub holidays: std::collections::BTreeMap<String, Vec<folio::Holiday>>,
     /// The corpus is written in CJK text: a reply with none is not the person's.
     pub cjk: bool,
-    pub descriptions: Descriptions,
+    /// Built-in descriptions and reply checks depend only on the opened corpus.
+    /// Plugin tools stay dynamic and are selected at each turn.
+    pub shared_tools: Vec<ToolSpec>,
+    pub host_tools: Vec<ToolSpec>,
+    pub rules: Rules,
+    pub leaks: Leaks,
     /// What the model-facing bytes of a segment depend on: this build, the pack and its
     /// wording. A stored segment under another digest is dropped ([`world::log::discard_stale`]).
     pub digest: String,
@@ -142,7 +98,7 @@ fn prompt_digest(manifest: &folio::Manifest) -> String {
         .iter()
         .flat_map(|(k, v)| [k.as_str(), v.as_str()]);
     let head = [
-        api::update::VERSION,
+        api::VERSION,
         manifest.pack.as_str(),
         manifest.pack_version.as_str(),
         manifest.build_fingerprint.as_str(),
@@ -177,21 +133,19 @@ pub struct Agent {
     pub(crate) corpus: Corpus,
     pub(crate) config: Config,
     pub(crate) endpoints: Mutex<Endpoints>,
-    pub(crate) keys: Option<Arc<dyn Keys>>,
+    pub(crate) keys: Arc<dyn Keys>,
     pub(crate) llm: llm::Llm,
     pub(crate) sink: Arc<dyn Sink>,
     pub(crate) clock: Arc<dyn Clock>,
-    /// One lock per channel, created on first use. A turn, a wrap-up or a rollover of a
-    /// channel holds its lock; entries are never removed (one small allocation per channel).
-    locks: Mutex<HashMap<ChannelId, Arc<tokio::sync::Mutex<()>>>>,
+    locks: ChannelLocks,
     /// Serialises the flows that plan unprompted speech; see the module docs.
     pub(crate) planner: tokio::sync::Mutex<()>,
     /// Held while the quota status is read and sent, so a stale status never overtakes
     /// a fresher one at the UI.
     pub(crate) quota_events: Mutex<()>,
-    /// Input plus output tokens of the last call per segment: how full the context is.
-    /// Lost on restart, when the segment's bytes are estimated instead.
-    pub(crate) filled: Mutex<HashMap<SegmentId, u64>>,
+    /// Last measured context per channel. Ignore measurements for a previous
+    /// segment and estimate from bytes until the first call on the new one.
+    pub(crate) filled: Mutex<HashMap<ChannelId, (SegmentId, u64)>>,
     /// Models (`profile/model`) whose endpoint refused a picture. Their history is sent
     /// with the pictures described instead, until one is accepted again. Lost on restart.
     pub(crate) sightless: Mutex<HashSet<String>>,
@@ -201,7 +155,7 @@ pub struct Agent {
     /// Posts the host asked for during a turn, sent when the turn is over.
     pub(crate) posts: Mutex<Vec<HostPost>>,
     /// The plugin host, when the front end wires one ([`Agent::with_plugins`]).
-    pub(crate) plugins: Option<Arc<plugin::Host>>,
+    pub(crate) plugins: Option<Arc<dyn plugin_api::Hooks>>,
 }
 
 impl Agent {
@@ -236,7 +190,10 @@ impl Agent {
                     .wording
                     .values()
                     .any(|v| v.chars().any(assemble::is_cjk)),
-            descriptions,
+            shared_tools: api::tools::shared_tools(&descriptions),
+            host_tools: api::tools::host_tools(&descriptions),
+            rules: Rules::new(&wording),
+            leaks: Leaks::new(&wording, &manifest.user_placeholder),
             digest: prompt_digest(manifest),
             wording,
         };
@@ -254,7 +211,7 @@ impl Agent {
             llm: parts.llm,
             sink: parts.sink,
             clock: parts.clock,
-            locks: Mutex::new(HashMap::new()),
+            locks: ChannelLocks::default(),
             planner: tokio::sync::Mutex::new(()),
             quota_events: Mutex::new(()),
             filled: Mutex::new(HashMap::new()),
@@ -273,19 +230,10 @@ impl Agent {
         self.index.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn channel_lock(&self, ch: ChannelId) -> Arc<tokio::sync::Mutex<()>> {
-        self.locks
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .entry(ch)
-            .or_default()
-            .clone()
-    }
-
     /// Wait for a channel's turn. Waiters are served in the order they asked, which is
     /// what keeps two messages to one channel answered in order.
     pub(crate) async fn lock_channel(&self, ch: ChannelId) -> tokio::sync::OwnedMutexGuard<()> {
-        self.channel_lock(ch).lock_owned().await
+        self.locks.get(ch).lock_owned().await
     }
 
     /// The channel's turn if nobody holds it.
@@ -293,17 +241,12 @@ impl Agent {
         &self,
         ch: ChannelId,
     ) -> Option<tokio::sync::OwnedMutexGuard<()>> {
-        self.channel_lock(ch).try_lock_owned().ok()
+        self.locks.get(ch).try_lock_owned().ok()
     }
 
     /// Channels with a flow in progress right now.
     pub(crate) fn busy_channels(&self) -> Vec<ChannelId> {
-        let locks = self.locks.lock().unwrap_or_else(|e| e.into_inner());
-        locks
-            .iter()
-            .filter(|(_, l)| l.try_lock().is_err())
-            .map(|(c, _)| *c)
-            .collect()
+        self.locks.busy()
     }
 
     pub(crate) fn now(&self) -> Now {
@@ -394,24 +337,28 @@ impl Agent {
     /// (the chat role where none is set), every other log the chat role. A group log
     /// belongs to its persons, whoever else is a member.
     pub(crate) fn role_for(&self, kind: LogKind) -> Result<(ChatRole, llm::Endpoint)> {
-        let endpoints = self.endpoints();
-        let role = match kind {
-            LogKind::Person => ChatRole::resolve(&endpoints)?,
-            LogKind::Host => ChatRole::resolve_host(&endpoints)?,
+        let role = {
+            let endpoints = self.endpoints.lock().unwrap_or_else(|e| e.into_inner());
+            match kind {
+                LogKind::Person => ChatRole::resolve(&endpoints)?,
+                LogKind::Host => ChatRole::resolve_host(&endpoints)?,
+            }
         };
-        let key = endpoint::key(self.keys.as_deref(), &role.profile.name)?;
+        let key = self.keys.get(&role.profile.name)?;
         let ep = endpoint::endpoint(&role.profile, &role.model, key);
         Ok((role, ep))
     }
 
     /// `GET {base_url}/models` for a profile.
     pub async fn fetch_models(&self, profile: &str) -> Result<Vec<String>> {
-        let endpoints = self.endpoints();
-        let p = endpoints
+        let p = self
+            .endpoints
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
             .profile(profile)
             .ok_or_else(|| Error::Invalid(format!("no profile `{profile}`")))?
             .clone();
-        let key = endpoint::key(self.keys.as_deref(), &p.name)?;
+        let key = self.keys.get(&p.name)?;
         let ep = endpoint::endpoint(&p, &llm_model(&p), key);
         Ok(self.llm.models(&ep).await?)
     }

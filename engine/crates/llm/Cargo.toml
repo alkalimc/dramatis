@@ -1,6 +1,6 @@
 [package]
 name = "llm"
-description = "One internal interface over the external LLM API protocols"
+description = "Model protocols, request rendering, reply decoding and transport-independent retries"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,19 +10,11 @@ repository.workspace = true
 
 [dependencies]
 async-trait.workspace = true
-futures = "0.3.34"
+futures.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-tokio = { version = "~1.53.4", features = ["time"] }
-# Platform TLS, like the rest of the workspace; only the byte transport lives here.
-reqwest = { version = "0.13.5", default-features = false, features = ["native-tls", "http2", "socks", "system-proxy"] }
-# Keychain Services on macOS, Credential Manager on Windows, Secret Service on Linux.
-keyring = "4.2.0"
+tokio = { workspace = true, features = ["time"] }
 
 [dev-dependencies]
-tokio = { version = "~1.53.4", features = ["rt", "macros", "time"] }
-
-# Existence check by attributes only (no data read, no prompt); keyring has no such call.
-[target.'cfg(target_os = "macos")'.dependencies]
-security-framework = "3.7.0"
+tokio = { workspace = true, features = ["rt", "macros"] }

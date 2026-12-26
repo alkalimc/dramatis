@@ -10,13 +10,54 @@ permissions:
   contents: read
 
 jobs:
+  # This workflow never receives credentials for private sources.
+  boundaries:
+    runs-on: ubuntu-latest
+    outputs:
+      complete: ${{ steps.sources.outputs.complete }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 engine/check_architecture.py --manifests-only
+      - run: python3 -m unittest discover -s engine
+      - id: sources
+        name: Check public source availability
+        run: |
+          for repo in spkc-core spkc-compiler dramatis-ui; do
+            code=$(curl --silent --show-error --retry 3 -o /dev/null -w '%{http_code}' "https://api.github.com/repos/alkalimc/$repo")
+            case "$code" in
+              200) ;;
+              404)
+                echo "::notice::$repo is not publicly available. Skipping the full build matrix and running independent tests."
+                echo "complete=false" >> "$GITHUB_OUTPUT"
+                exit 0 ;;
+              *) echo "::error::Source probe failed for $repo (HTTP $code)"; exit 1 ;;
+            esac
+          done
+          echo "complete=true" >> "$GITHUB_OUTPUT"
+
+  portable:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - run: python3 engine/test_portable.py
+
   forge:
+    needs: boundaries
+    if: needs.boundaries.outputs.complete == 'true'
     runs-on: ubuntu-latest
     defaults:
       run:
         working-directory: forge
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+          persist-credentials: false
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           python-version: "3.15"
@@ -26,30 +67,44 @@ jobs:
       - name: Lint
         run: make lint
       - name: Test
-        run: make test
+        run: make test check-wheel
 
   engine:
+    needs: boundaries
+    if: needs.boundaries.outputs.complete == 'true'
     runs-on: ubuntu-latest
     defaults:
       run:
         working-directory: engine
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: engine
-      - run: cargo fmt --check
+      - run: python3 check_architecture.py
+      - run: cargo fmt --all --check
       # The desktop app needs a system webview. Test it on macOS and Windows.
       - run: cargo clippy --locked --workspace --exclude dramatis --all-targets -- -D warnings
       - run: cargo test --locked --workspace --exclude dramatis
+      - run: cargo doc --locked --workspace --exclude dramatis --no-deps
+        env:
+          RUSTDOCFLAGS: "-D warnings"
 
   contract:
+    needs: boundaries
+    if: needs.boundaries.outputs.complete == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+          persist-credentials: false
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           python-version: "3.15"
@@ -68,26 +123,33 @@ jobs:
         run: make contract
 
   ui:
+    needs: boundaries
+    if: needs.boundaries.outputs.complete == 'true'
     runs-on: ubuntu-latest
     defaults:
       run:
-        working-directory: ui
+        working-directory: frontend/ui
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+          persist-credentials: false
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
-          package_json_file: ui/package.json   # version from `packageManager`
+          package_json_file: frontend/ui/package.json   # version from `packageManager`
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version-file: ui/.node-version
+          node-version-file: frontend/ui/.node-version
           cache: pnpm
-          cache-dependency-path: ui/pnpm-lock.yaml
+          cache-dependency-path: frontend/ui/pnpm-lock.yaml
       - run: pnpm i --frozen-lockfile
       - run: pnpm check
       - run: pnpm build
       - run: pnpm exec vitest run
 
   app:
+    needs: boundaries
+    if: needs.boundaries.outputs.complete == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -98,6 +160,9 @@ jobs:
         working-directory: engine
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
@@ -109,9 +174,14 @@ jobs:
 
   # The UI's types are generated from the api crate; a stale commit fails here.
   api-types:
+    needs: boundaries
+    if: needs.boundaries.outputs.complete == 'true'
     runs-on: macos-15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -119,4 +189,4 @@ jobs:
       - name: Regenerate
         working-directory: engine
         run: cargo test --locked -p dramatis --test bindings
-      - run: git diff --exit-code ui/src/api/gen.ts
+      - run: git -C frontend diff --exit-code -- ui/src/api/gen.ts

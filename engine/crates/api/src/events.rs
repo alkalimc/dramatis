@@ -37,7 +37,7 @@ events! {
 
     /// What a speaker is doing on a channel, from the moment its turn starts until the
     /// reply is complete or the turn fails. One speaker has at most one live activity per
-    /// channel; a UI shows it as "<name> is typing" and clears it on `done` or `failed`.
+    /// channel; a UI shows it as `<name> is typing` and clears it on `done` or `failed`.
     /// Not sent for the invisible wrap-up.
     TurnActivity {
         pub channel: ChannelId,

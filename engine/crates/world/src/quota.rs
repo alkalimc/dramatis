@@ -44,8 +44,7 @@ pub fn points(usage: Usage, prices: Option<Prices>, cost: &Cost) -> f64 {
     usage.uncached as f64 + c * usage.cached as f64 + o * usage.output as f64
 }
 
-/// Record one call. Points are fixed now, with the prices now in force. This is the
-/// token-billed path; request-billed calls are recorded by the agent with `requests = 1`.
+/// Record an ordinary token-billed call at the prices now in force.
 #[allow(clippy::too_many_arguments)]
 pub fn record_usage(
     conn: &Connection,
@@ -57,11 +56,44 @@ pub fn record_usage(
     prices: Option<Prices>,
     cost: &Cost,
 ) -> Result<f64> {
-    let pts = points(usage, prices, cost);
+    record_call(
+        conn,
+        at,
+        shape,
+        channel,
+        model,
+        usage,
+        Charge::Points(points(usage, prices, cost)),
+    )
+}
+
+/// The charge for a call is either its calculated token cost or a single request.
+/// The usage counters are kept in both cases.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Charge {
+    Points(f64),
+    Request,
+}
+
+/// Write a meter row with the final charge, including any cache-write surcharge.
+pub fn record_call(
+    conn: &Connection,
+    at: i64,
+    shape: Shape,
+    channel: Option<ChannelId>,
+    model: &str,
+    usage: Usage,
+    charge: Charge,
+) -> Result<f64> {
+    let (pts, requests) = match charge {
+        Charge::Points(p) if p.is_finite() && p >= 0.0 => (p, 0),
+        Charge::Points(_) => return Err(Error::Invalid("invalid quota points".into())),
+        Charge::Request => (0.0, 1),
+    };
     let n = |v: u64| i64::try_from(v).map_err(|_| Error::Invalid("token count overflow".into()));
     conn.execute(
-        "INSERT INTO meter(at, shape, channel, model, uncached, cached, output, points)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        "INSERT INTO meter(at, shape, channel, model, uncached, cached, output, points, requests)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
         rusqlite::params![
             at,
             shape,
@@ -70,10 +102,44 @@ pub fn record_usage(
             n(usage.uncached)?,
             n(usage.cached)?,
             n(usage.output)?,
-            pts
+            pts,
+            requests
         ],
     )?;
     Ok(pts)
+}
+
+/// Diagnostic meter row. Its id is a cursor independent of wall-clock adjustments.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Call {
+    pub id: i64,
+    /// When the call finished, in Unix milliseconds.
+    pub at: i64,
+    pub shape: String,
+    pub model: String,
+    pub uncached: i64,
+    pub cached: i64,
+    pub output: i64,
+}
+
+/// Calls in insertion order, strictly after the given meter id. Start at zero.
+pub fn calls_after(conn: &Connection, after: i64) -> Result<Vec<Call>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT id, at, shape, model, uncached, cached, output FROM meter
+         WHERE id > ?1 ORDER BY id",
+    )?;
+    let rows = stmt.query_map([after], |r| {
+        Ok(Call {
+            id: r.get(0)?,
+            at: r.get(1)?,
+            shape: r.get(2)?,
+            model: r.get(3)?,
+            uncached: r.get(4)?,
+            cached: r.get(5)?,
+            output: r.get(6)?,
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -331,12 +397,67 @@ mod tests {
 
     /// A request-billed call: no points, one request.
     fn request(conn: &Connection, at: i64) {
-        conn.execute(
-            "INSERT INTO meter(at, shape, model, uncached, cached, output, points, requests)
-             VALUES (?1, 'direct', 'r', 0, 0, 0, 0.0, 1)",
-            [at],
+        record_call(
+            conn,
+            at,
+            Shape::Direct,
+            None,
+            "r",
+            Usage::default(),
+            Charge::Request,
         )
         .unwrap();
+    }
+
+    #[test]
+    fn meter_cursor_follows_row_ids_even_if_the_clock_moves_back() {
+        let w = world();
+        spend(&w, T0, 5);
+        let usage = Usage {
+            uncached: 12,
+            cached: 33,
+            output: 2,
+        };
+        assert_eq!(
+            record_call(&w, T0 - 1, Shape::Direct, None, "r", usage, Charge::Request).unwrap(),
+            0.0
+        );
+        let all = calls_after(&w, 0).unwrap();
+        assert_eq!(all.len(), 2);
+        let first = &all[0];
+        assert_eq!((first.model.as_str(), first.uncached), ("m", 5));
+        let second = &all[1];
+        assert_eq!(
+            (second.at, second.shape.as_str(), second.model.as_str()),
+            (T0 - 1, "direct", "r")
+        );
+        assert_eq!((second.uncached, second.cached, second.output), (12, 33, 2));
+        assert_eq!(calls_after(&w, first.id).unwrap(), all[1..]);
+        assert!(calls_after(&w, second.id).unwrap().is_empty());
+    }
+
+    #[test]
+    fn invalid_meter_values_leave_no_partial_row() {
+        let w = world();
+        let add = |tokens, charge| {
+            record_call(
+                &w,
+                T0,
+                Shape::Direct,
+                None,
+                "r",
+                Usage {
+                    uncached: tokens,
+                    ..Usage::default()
+                },
+                charge,
+            )
+        };
+        assert!(add(u64::MAX, Charge::Request).is_err());
+        for p in [-1.0, f64::INFINITY, f64::NAN] {
+            assert!(add(1, Charge::Points(p)).is_err());
+        }
+        assert!(calls_after(&w, 0).unwrap().is_empty());
     }
 
     /// Middle tier at 10 calls an hour.

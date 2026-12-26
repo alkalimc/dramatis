@@ -1,0 +1,22 @@
+[package]
+name = "projection"
+description = "Shared projections from corpus and world data to API values"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+api.workspace = true
+world.workspace = true
+index = { workspace = true, optional = true }
+folio = { workspace = true, optional = true }
+media = { workspace = true, optional = true }
+chrono.workspace = true
+serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+
+[features]
+messages = ["dep:index", "dep:folio", "dep:media", "dep:serde", "dep:serde_json"]

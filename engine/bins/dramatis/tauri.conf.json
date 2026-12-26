@@ -4,7 +4,7 @@
   "identifier": "io.github.alkalimc.dramatis",
   "build": {
     "devUrl": "http://localhost:5173",
-    "frontendDist": "../../../ui/dist"
+    "frontendDist": "../../../frontend/ui/dist"
   },
   "app": {
     "windows": [

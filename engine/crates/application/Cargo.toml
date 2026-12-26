@@ -1,0 +1,36 @@
+[package]
+name = "application"
+description = "Command handlers, corpus lifecycle and external events"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+api.workspace = true
+save-store.workspace = true
+projection = { workspace = true, features = ["messages"] }
+media.workspace = true
+world.workspace = true
+index.workspace = true
+folio.workspace = true
+plugin-api.workspace = true
+sha2.workspace = true
+async-trait.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+toml.workspace = true
+# Local prompt overrides (`$DRAMATIS_HOME/prompts/<subject>.yaml`).
+serde_norway.workspace = true
+# Hashed upload paths in avatar URLs (a path convention, not a security use).
+md-5.workspace = true
+tokio = { workspace = true, features = ["rt", "sync", "time"] }
+
+[dev-dependencies]
+rusqlite.workspace = true
+plugin.workspace = true
+folio = { workspace = true, features = ["fixture"] }
+tokio = { workspace = true, features = ["rt", "macros"] }

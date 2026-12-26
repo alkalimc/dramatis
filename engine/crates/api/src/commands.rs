@@ -1,6 +1,6 @@
 //! Every command the UI can issue, declared once.
 //!
-//! [`commands!`] expands one list into the [`Api`] trait (what the app implements), the
+//! `commands!` expands one list into the [`Api`] trait (what the app implements), the
 //! [`Stub`] implementation (what builds before the engine is wired), [`COMMANDS`] (the
 //! frozen name list) and, with the `tauri` feature, one Tauri command per entry that
 //! forwards to the trait object held in app state. Adding a command is one entry here;

@@ -74,10 +74,10 @@ impl AppInfo {
             None => (raw, None),
         };
         Self {
-            version: crate::update::VERSION.into(),
+            version: crate::VERSION.into(),
             author: author.into(),
             author_url: author_url.map(Into::into),
-            repository: crate::update::REPOSITORY.into(),
+            repository: crate::REPOSITORY.into(),
             license: env!("CARGO_PKG_LICENSE").into(),
             corpus_credits: None,
             corpus_version: None,

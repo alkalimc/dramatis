@@ -17,7 +17,7 @@ use api::events::{MessageAdded, MessageRemoved, WorldChange};
 use llm::Part;
 use world::log::{self, Role};
 use world::quota::{CallKind, Decision};
-use world::{Actor, ChannelId, ChannelKind, MessageId, SegmentId, Shape, channel, message};
+use world::{Actor, ChannelId, ChannelKind, MessageId, SegmentId, Shape, channel, message, seed};
 
 use crate::agent::{Agent, Event};
 use crate::assemble;
@@ -48,12 +48,17 @@ impl Agent {
     /// turn is running in the channel. `MessageRemoved` follows.
     pub fn delete_message(&self, ch: ChannelId, id: MessageId) -> Result<()> {
         let _turn = self.try_lock_channel(ch).ok_or(Error::Busy)?;
-        let m = message::get(&self.db(), id)?;
-        if m.channel != ch {
-            return Err(Error::Invalid("the message is in another channel".into()));
-        }
-        self.scrub(&m)?;
-        message::remove(&self.db(), id)?;
+        world::atomic(&self.db(), |conn| {
+            let m = message::get(conn, id)?;
+            if m.channel != ch {
+                return Err(world::Error::Invalid(
+                    "the message is in another channel".into(),
+                ));
+            }
+            self.scrub(conn, &m)?;
+            message::remove(conn, id)?;
+            Ok(())
+        })?;
         self.emit(Event::MessageRemoved(MessageRemoved {
             channel: view::channel_id(ch),
             message: view::message_id(id),
@@ -64,12 +69,11 @@ impl Agent {
 
     /// Take `m` out of what the model is shown: its entries in the current segment, or its
     /// line in that segment's opening block.
-    fn scrub(&self, m: &message::Message) -> Result<()> {
-        let conn = self.db();
-        let Some(seg) = log::current(&conn, m.channel)? else {
+    fn scrub(&self, conn: &world::Connection, m: &message::Message) -> world::Result<()> {
+        let Some(seg) = log::current(conn, m.channel)? else {
             return Ok(());
         };
-        let entries = log::entries(&conn, seg.id)?;
+        let entries = log::entries(conn, seg.id)?;
         let mut found = false;
         match &m.author {
             Actor::User => {
@@ -83,18 +87,14 @@ impl Agent {
                         .iter()
                         .any(|p| matches!(p, Part::Text(t) if t.contains(&tag)));
                     if carries {
-                        log::replace_entry(&conn, seg.id, e.seq, None)?;
+                        log::replace_entry(conn, seg.id, e.seq, None)?;
                         found = true;
                     }
                 }
             }
             _ => {
                 // The turn's entries lie between the message's start and the next message.
-                let until: i64 = conn.query_row(
-                    "SELECT coalesce(min(at), ?3) FROM message WHERE channel = ?1 AND id > ?2",
-                    (m.channel, m.id, i64::MAX),
-                    |r| r.get(0),
-                )?;
+                let until = message::next_at(conn, m)?.unwrap_or(i64::MAX);
                 let marks = assemble::closing_marks(&self.corpus.wording, true, true).list();
                 for e in entries
                     .iter()
@@ -116,7 +116,7 @@ impl Agent {
                     }
                     item.parts.retain(|p| !matches!(p, Part::Text(_)));
                     let bytes = (!item.parts.is_empty()).then(|| request::to_bytes(&item));
-                    log::replace_entry(&conn, seg.id, e.seq, bytes.as_deref())?;
+                    log::replace_entry(conn, seg.id, e.seq, bytes.as_deref())?;
                     found = true;
                 }
             }
@@ -124,7 +124,7 @@ impl Agent {
         if !found {
             let block = String::from_utf8_lossy(&seg.prefix_c).into_owned();
             if let Some(cut) = without_recent(&block, &m.text) {
-                log::replace_prefix_c(&conn, seg.id, cut.as_bytes())?;
+                log::replace_prefix_c(conn, seg.id, cut.as_bytes())?;
             }
         }
         Ok(())
@@ -145,7 +145,7 @@ impl Agent {
     /// the background.
     pub fn begin_regenerate(&self, ch: ChannelId, id: MessageId) -> Result<Regeneration> {
         let guard = self.try_lock_channel(ch).ok_or(Error::Busy)?;
-        let (m, before, kind) = {
+        let (m, before, kind, seeds, host) = {
             let conn = self.db();
             let m = message::get(&conn, id)?;
             let c = channel::get(&conn, ch)?;
@@ -153,18 +153,18 @@ impl Agent {
                 return Err(Error::Invalid("not a reply of this channel".into()));
             }
             if m.author == Actor::User
-                || api::meta::MessageMeta::of(m.attachment.as_ref()).service
+                || projection::meta::MessageMeta::of(m.attachment.as_ref()).service
                 || message::last(&conn, ch)?.is_none_or(|l| l.id != id)
             {
                 return Err(Error::NotRegenerable("regenerate_latest"));
             }
             let before = message::history(&conn, ch, Some(id), 1)?.pop();
-            (m, before, c.kind)
+            let seeds = seed::for_message(&conn, id)?;
+            let host = c.is_host_channel();
+            (m, before, c.kind, seeds, host)
         };
         // An opening carries the seed it was delivered for; its words answer no one.
-        let seeds = self.seeds_of(id)?;
         let answers = seeds.is_empty() && before.as_ref().is_some_and(|b| b.author == Actor::User);
-        let host = self.log_kind(&self.db(), ch)? == crate::session::LogKind::Host;
         let shape = match (host, kind, answers) {
             (true, _, _) => Shape::Host,
             (_, ChannelKind::Group, true) => Shape::Group,
@@ -202,11 +202,7 @@ impl Agent {
         let made = turn.message.filter(|_| result.is_ok());
         match made {
             Some(new) => {
-                let conn = self.db();
-                for s in &taken.seeds {
-                    conn.execute("UPDATE seed SET message = ?2 WHERE id = ?1", (s, new.0))?;
-                }
-                drop(conn);
+                seed::relink(&self.db(), &taken.seeds, new)?;
                 if let Actor::Person(p) = &taken.message.author {
                     self.replied(taken.message.channel, p)?;
                 }
@@ -223,15 +219,6 @@ impl Agent {
         }
     }
 
-    /// The seeds (planned openings) delivered as message `id`.
-    fn seeds_of(&self, id: MessageId) -> Result<Vec<i64>> {
-        let conn = self.db();
-        let mut stmt = conn.prepare("SELECT id FROM seed WHERE message = ?1")?;
-        Ok(stmt
-            .query_map([id], |r| r.get(0))?
-            .collect::<rusqlite::Result<_>>()?)
-    }
-
     /// Cut `m` and the log entries after the entry that asked for it out of the channel.
     fn take(
         &self,
@@ -241,9 +228,8 @@ impl Agent {
     ) -> Result<Taken> {
         let (seg, entries) = {
             let conn = self.db();
-            let seg = log::current(&conn, m.channel)?
-                .ok_or_else(|| Error::Invalid("nothing to answer".into()))?
-                .id;
+            let seg = log::current_id(&conn, m.channel)?
+                .ok_or_else(|| Error::Invalid("nothing to answer".into()))?;
             (seg, log::entries(&conn, seg)?)
         };
         // A wrap-up request an older build left behind is not the question; it goes with
@@ -258,12 +244,15 @@ impl Agent {
         let Some(asked) = asked else {
             return self.take_from_block(m, before, seg, seeds);
         };
-        let removed: Vec<log::Entry> = entries[asked + 1..].to_vec();
-        let conn = self.db();
-        if let Some(first) = removed.first() {
-            log::truncate(&conn, seg, first.seq)?;
-        }
-        message::remove(&conn, m.id)?;
+        let removed: Vec<log::Entry> = entries.into_iter().skip(asked + 1).collect();
+        world::atomic(&self.db(), |conn| {
+            check_latest(conn, m, seg)?;
+            if let Some(first) = removed.first() {
+                log::truncate(conn, seg, first.seq)?;
+            }
+            message::remove(conn, m.id)?;
+            Ok(())
+        })?;
         Ok(Taken {
             message: m.clone(),
             entries: removed,
@@ -287,14 +276,11 @@ impl Agent {
         let asked = before
             .filter(|b| b.author == Actor::User)
             .ok_or(Error::NotRegenerable("regenerate_question"))?;
-        let block = log::current(&self.db(), m.channel)?
-            .map(|s| s.prefix_c)
-            .unwrap_or_default();
+        let block = log::get(&self.db(), seg)?.prefix_c;
         let text = String::from_utf8_lossy(&block).into_owned();
         let cut = without_recent(&text, &m.text)
             .and_then(|t| without_recent(&t, &asked.text))
             .ok_or(Error::NotRegenerable("regenerate_question"))?;
-        log::replace_prefix_c(&self.db(), seg, cut.as_bytes())?;
         let posted = crate::flows::Posted {
             channel: m.channel,
             message: asked.id,
@@ -303,11 +289,16 @@ impl Agent {
             authorized: false,
             reply_to: asked.reply_to,
         };
-        if let Err(e) = self.user_entry_with(seg, &posted, &[], &[]) {
-            log::replace_prefix_c(&self.db(), seg, &block)?;
-            return Err(e);
-        }
-        message::remove(&self.db(), m.id)?;
+        let text = self.user_entry_text(seg, &posted, &[], &[])?;
+        let bytes = request::to_bytes(&request::user(&text, None));
+        let now = self.now().ms;
+        world::atomic(&self.db(), |conn| {
+            check_latest(conn, m, seg)?;
+            log::replace_prefix_c(conn, seg, cut.as_bytes())?;
+            log::append(conn, seg, Role::User, &bytes, now)?;
+            message::remove(conn, m.id)?;
+            Ok(())
+        })?;
         Ok(Taken {
             message: m.clone(),
             entries: Vec::new(),
@@ -322,36 +313,55 @@ impl Agent {
     fn put_back(&self, taken: Taken) -> Result<()> {
         let m = &taken.message;
         let conn = self.db();
-        if log::current(&conn, m.channel)?.is_some_and(|s| s.id == taken.segment) {
-            if let Some(block) = &taken.block {
-                log::truncate(&conn, taken.segment, 0)?;
-                log::replace_prefix_c(&conn, taken.segment, block)?;
+        let stored = world::atomic(&conn, |conn| {
+            if log::current_id(conn, m.channel)? == Some(taken.segment) {
+                if let Some(block) = &taken.block {
+                    log::truncate(conn, taken.segment, 0)?;
+                    log::replace_prefix_c(conn, taken.segment, block)?;
+                }
+                for e in &taken.entries {
+                    log::append(conn, taken.segment, e.role, &e.bytes, e.at)?;
+                }
             }
-            for e in &taken.entries {
-                log::append(&conn, taken.segment, e.role, &e.bytes, e.at)?;
+            let id = message::append(
+                conn,
+                m.channel,
+                &m.author,
+                &m.text,
+                m.tool_calls.as_ref(),
+                m.attachment.as_ref(),
+                m.at,
+            )?;
+            if let Some(r) = m.reply_to {
+                // Another process may have removed the quoted message during the turn.
+                match message::set_reply_to(conn, id, r) {
+                    Ok(()) | Err(world::Error::NotFound { .. }) => {}
+                    Err(e) => return Err(e),
+                }
             }
-        }
-        let id = message::append(
-            &conn,
-            m.channel,
-            &m.author,
-            &m.text,
-            m.tool_calls.as_ref(),
-            m.attachment.as_ref(),
-            m.at,
-        )?;
-        if let Some(r) = m.reply_to {
-            let _ = message::set_reply_to(&conn, id, r);
-        }
-        for s in &taken.seeds {
-            conn.execute("UPDATE seed SET message = ?2 WHERE id = ?1", (s, id.0))?;
-        }
-        let stored = message::get(&conn, id)?;
+            seed::relink(conn, &taken.seeds, id)?;
+            message::get(conn, id)
+        })?;
         let shown = view::message(&conn, &stored, self.now().offset_min);
         drop(conn);
         self.emit(Event::MessageAdded(MessageAdded { message: shown }));
         Ok(())
     }
+}
+
+/// A different process can post or roll over while we prepare a replacement.
+/// Recheck under the write lock before truncating anything.
+fn check_latest(
+    conn: &world::Connection,
+    m: &message::Message,
+    seg: SegmentId,
+) -> world::Result<()> {
+    if message::last(conn, m.channel)?.as_ref() != Some(m)
+        || log::current_id(conn, m.channel)? != Some(seg)
+    {
+        return Err(world::Error::Invalid("the conversation changed".into()));
+    }
+    Ok(())
 }
 
 /// Whether `entry` (the text of one reply step in the log) is the words of the message
@@ -394,6 +404,21 @@ fn without_recent(block: &str, text: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_replacement_rechecks_the_reply_and_log_before_cutting() {
+        let w = world::World::in_memory().unwrap();
+        let c = channel::direct(&w, &world::PersonId::from("ann")).unwrap();
+        let seg = log::open_segment(&w, c, [b"", b"", b""], "{}", None, "d", 0).unwrap();
+        let id = message::append(&w, c, &Actor::User, "one", None, None, 1).unwrap();
+        let m = message::get(&w, id).unwrap();
+        check_latest(&w, &m, seg).unwrap();
+        let next = log::open_segment(&w, c, [b"", b"", b""], "{}", None, "d", 2).unwrap();
+        assert!(check_latest(&w, &m, seg).is_err());
+        check_latest(&w, &m, next).unwrap();
+        message::append(&w, c, &Actor::User, "two", None, None, 3).unwrap();
+        assert!(check_latest(&w, &m, next).is_err());
+    }
 
     #[test]
     fn a_message_is_found_by_its_lines_not_by_closing_lines() {

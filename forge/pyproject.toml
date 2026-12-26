@@ -4,6 +4,7 @@ version = "1.2.0"
 description = "Offline forge: turn a collaborative wiki into a retrieval-grounded character corpus"
 requires-python = ">=3.15"
 license = "Apache-2.0"
+license-files = ["compiler/LICENSE"]
 authors = [{ name = "alkalimc" }]
 dependencies = [
     "httpx>=0.29.0",
@@ -38,8 +39,35 @@ dramatis-forge = "dramatis_forge.cli:app"
 requires = ["hatchling>=1.33.0"]
 build-backend = "hatchling.build"
 
+# Editable installs expose only the product package. Its __path__ includes the
+# pinned compiler checkout without placing spkc_compiler on sys.path.
+[tool.hatch.build]
+dev-mode-dirs = ["src"]
+
+[tool.hatch.build.hooks.custom]
+path = "hatch_build.py"
+compiler-version = "1.0.0"
+
+[tool.hatch.build.targets.sdist]
+only-include = [
+    "src/dramatis_forge", "compiler/spkc_compiler", "tests", "uv.lock", "hatch_build.py",
+]
+# This cross-check reads the full repository's Rust and TypeScript sources.
+exclude = ["/tests/test_wording_keys.py"]
+
+# Merge the shared modules under the product name for ordinary installs.
+# The product owns its entry points, version and host configuration.
 [tool.hatch.build.targets.wheel]
-packages = ["src/dramatis_forge"]
+only-include = ["src/dramatis_forge", "compiler/spkc_compiler"]
+exclude = [
+    "/compiler/spkc_compiler/__init__.py",
+    "/compiler/spkc_compiler/__main__.py",
+    "/compiler/spkc_compiler/host.py",
+]
+
+[tool.hatch.build.targets.wheel.sources]
+"src" = ""
+"compiler/spkc_compiler" = "dramatis_forge"
 
 [dependency-groups]
 dev = ["pytest>=9.2.0", "ruff>=0.17.8"]

@@ -1,0 +1,80 @@
+"""Negative tests for dependency changes that normal builds may accept."""
+
+import shutil
+import tempfile
+import unittest
+from pathlib import Path
+
+from check_architecture import ENGINE, check_edges, check_layers, check_workspace, toml
+
+
+class ArchitectureTest(unittest.TestCase):
+    def setUp(self):
+        self.workspace = toml(ENGINE / "Cargo.toml")["workspace"]
+
+    def test_platform_build_and_optional_dependencies_cannot_cross_boundaries(self):
+        for name, dep, group in [
+            ("api", "world", "dependencies"),
+            ("runtime", "rusqlite", "build-dependencies"),
+            ("agent", "plugin", "dependencies"),
+            ("llm", "reqwest", "dependencies"),
+            ("application", "agent", "dependencies"),
+        ]:
+            with self.subTest(name=name):
+                manifest = toml(ENGINE / "crates" / name / "Cargo.toml")
+                manifest["target"] = {
+                    "cfg(windows)": {
+                        group: {dep: {"workspace": True, "optional": True}}
+                    }
+                }
+                with self.assertRaisesRegex(ValueError, "production edges"):
+                    check_edges(manifest, self.workspace)
+
+    def test_indirect_system_adapter_and_cycle_are_rejected(self):
+        policy = self.workspace["metadata"]["boundaries"]
+        policy["model"].append("plugin")
+        with self.assertRaisesRegex(ValueError, "system adapters"):
+            check_layers(policy)
+        policy["plugin"].append("model")
+        with self.assertRaisesRegex(ValueError, "cycle"):
+            check_layers(policy)
+
+    def test_versions_and_aliases_cannot_bypass_workspace_even_in_tests(self):
+        manifest = toml(ENGINE / "crates/api/Cargo.toml")
+        for spec in [
+            "1",
+            {"path": "../world"},
+            {"workspace": True, "package": "world"},
+        ]:
+            with self.subTest(spec=spec):
+                manifest["dev-dependencies"] = {"serde": spec}
+                with self.assertRaisesRegex(ValueError, "must inherit"):
+                    check_edges(manifest, self.workspace)
+
+    def test_release_and_lock_drift_without_private_sources(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            engine = Path(tmp)
+            for pattern in ("Cargo.*", "bins/*/Cargo.toml", "crates/*/Cargo.toml"):
+                for src in ENGINE.glob(pattern):
+                    target = engine / src.relative_to(ENGINE)
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(src, target)
+            check_workspace(engine, True)
+            for name, token, replacement in [
+                ("Cargo.toml", 'version = "=', 'version = "^'),
+                ("Cargo.toml", 'path = "crates/api"', 'path = "crates/world"'),
+                ("Cargo.lock", 'name = "agent"', 'name = "other"'),
+            ]:
+                with self.subTest(name=name, token=token):
+                    file = engine / name
+                    original = file.read_text(encoding="utf-8")
+                    file.write_text(
+                        original.replace(token, replacement), encoding="utf-8"
+                    )
+                    with self.assertRaises(ValueError):
+                        check_workspace(engine, True)
+                    file.write_text(original, encoding="utf-8")
+            (engine / "crates/shadow").mkdir()
+            (engine / "crates/shadow/Cargo.toml").touch()
+            with self.assertRaisesRegex(ValueError, "Unregistered"):
+                check_workspace(engine, True)

@@ -13,11 +13,11 @@ name = "dramatis-migrate"
 path = "src/main.rs"
 
 [dependencies]
-folio = { path = "../../crates/folio" }
-world = { path = "../../crates/world" }
+folio.workspace = true
+world.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 serde_json.workspace = true
 rusqlite.workspace = true
 # Reads a password without echoing it.
-rpassword = "8.0.0"
+rpassword.workspace = true

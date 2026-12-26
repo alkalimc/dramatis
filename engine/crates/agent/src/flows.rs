@@ -28,13 +28,13 @@ use crate::assemble::{self, Member};
 use crate::diag;
 use crate::error::{Error, Result, timestamp};
 use crate::persona;
-use crate::picture;
 use crate::request::{self, Image};
 use crate::session::{LogKind, Turn};
 use crate::text::Names;
 use crate::view;
 use crate::wrapup_json;
 use llm::ToolChoice;
+use media::picture;
 
 /// Most characters of the user's earlier message that join the automatic search's query.
 const EARLIER_QUERY_CHARS: usize = 300;
@@ -102,7 +102,7 @@ impl Agent {
         image: Option<Image>,
         reply_to: Option<MessageId>,
     ) -> Result<Posted> {
-        let meta = api::meta::MessageMeta::default();
+        let meta = projection::meta::MessageMeta::default();
         self.post_with(channel, text, image, &meta, reply_to)
     }
 
@@ -115,7 +115,7 @@ impl Agent {
         let (stored, meta) = {
             let conn = self.db();
             let stored = message::get(&conn, id)?;
-            let meta = api::meta::MessageMeta::of(stored.attachment.as_ref());
+            let meta = projection::meta::MessageMeta::of(stored.attachment.as_ref());
             (stored, meta)
         };
         if meta.service {
@@ -127,16 +127,16 @@ impl Agent {
             .as_deref()
             .map_or_else(|| stored.author.clone(), Actor::parse);
         let text = api::cites::strip(&stored.text);
-        let kept = api::meta::MessageMeta {
+        let kept = projection::meta::MessageMeta {
             picture: meta.picture.clone(),
             picture_lost: meta.picture_lost,
-            ..api::meta::MessageMeta::default()
+            ..projection::meta::MessageMeta::default()
         };
         if matches!(to, Forward::Favorites) {
             let now = self.now();
             let conn = self.db();
             let fav = channel::favorites(&conn)?;
-            let saved = api::meta::MessageMeta {
+            let saved = projection::meta::MessageMeta {
                 cites: meta.cites.clone(),
                 confidence: meta.confidence,
                 // A copy of a copy still says when the words were first written.
@@ -172,9 +172,9 @@ impl Agent {
             .and_then(|hash| world::picture::get(&self.db(), hash).ok().flatten())
             .map(|(mime, bytes)| Image {
                 mime,
-                data_base64: api::media::base64_encode(&bytes),
+                data_base64: media::base64_encode(&bytes),
             });
-        let meta = api::meta::MessageMeta {
+        let meta = projection::meta::MessageMeta {
             forwarded_from: Some(origin.as_str().to_owned()),
             ..kept
         };
@@ -201,7 +201,7 @@ impl Agent {
         channel: ChannelId,
         text: &str,
         image: Option<Image>,
-        meta: &api::meta::MessageMeta,
+        meta: &projection::meta::MessageMeta,
         reply_to: Option<MessageId>,
     ) -> Result<Posted> {
         if text.trim().is_empty() && image.is_none() {
@@ -226,7 +226,7 @@ impl Agent {
         let id = world::atomic(&conn, |conn| {
             let mut meta = meta.clone();
             if let Some(i) = &image
-                && let Some(bytes) = api::media::base64_decode(&i.data_base64)
+                && let Some(bytes) = media::base64_decode(&i.data_base64)
             {
                 meta.picture = Some(world::picture::put(conn, &i.mime, &bytes)?);
             }
@@ -332,7 +332,7 @@ impl Agent {
         let _turn = self.try_lock_channel(ch).ok_or(Error::Busy)?;
         // A context line is the harness's, not something the user wrote.
         let stored = message::get(&self.db(), message)?;
-        if api::meta::MessageMeta::of(stored.attachment.as_ref()).service {
+        if projection::meta::MessageMeta::of(stored.attachment.as_ref()).service {
             return Err(Error::Invalid("not the user's own message".into()));
         }
         let out = world::rewind::rewind(&self.db(), ch, message)?;
@@ -412,18 +412,19 @@ impl Agent {
         // Plugin hook `prompt`: this turn's lines, after the cached prefix and before the
         // context line.
         let plugin_lines = self.plugin_lines(posted.channel, &posted.text).await;
-        self.user_entry_with(seg, posted, lines, &plugin_lines)
+        let text = self.user_entry_text(seg, posted, lines, &plugin_lines)?;
+        self.append_user(seg, &text, posted.image.as_ref())
     }
 
-    /// The same entry with the plugins' lines already gathered (none for a question asked
-    /// again on regenerate: it is the user's own turn once more, not a new one).
-    pub(crate) fn user_entry_with(
+    /// Compose the question separately so regeneration can commit the prefix,
+    /// log entry and message removal together without reacquiring the world lock.
+    pub(crate) fn user_entry_text(
         &self,
         seg: world::SegmentId,
         posted: &Posted,
         lines: &[String],
         plugin_lines: &[String],
-    ) -> Result<()> {
+    ) -> Result<String> {
         let before = message::history(&self.db(), posted.channel, Some(posted.message), 50)?;
         let since = before
             .iter()
@@ -441,8 +442,7 @@ impl Agent {
         parts.extend(lines.iter().map(String::as_str));
         parts.extend(plugin_lines.iter().map(String::as_str));
         parts.push(&context);
-        let text = assemble::entry(&parts);
-        self.append_user(seg, &text, posted.image.as_ref())
+        Ok(assemble::entry(&parts))
     }
 
     /// The sentence that says which earlier message a user turn answers.
@@ -550,7 +550,7 @@ impl Agent {
             .rev()
             .find(|m| {
                 m.author == Actor::User
-                    && !api::meta::MessageMeta::of(m.attachment.as_ref()).service
+                    && !projection::meta::MessageMeta::of(m.attachment.as_ref()).service
             })
             .map(|m| m.text.chars().take(EARLIER_QUERY_CHARS).collect::<String>());
         Ok(match earlier.as_deref().map(str::trim) {
@@ -803,7 +803,7 @@ impl Agent {
         left: &[PersonId],
     ) -> Result<()> {
         let _turn = self.lock_channel(ch).await;
-        let seg = world::log::current(&self.db(), ch)?.map(|s| s.id);
+        let seg = world::log::current_id(&self.db(), ch)?;
         let names = match seg {
             Some(s) => self.segment_names(s)?,
             None => self.names_now(&self.db())?,
@@ -853,7 +853,7 @@ impl Agent {
     pub async fn group_changed(&self, ch: ChannelId, what: api::port::GroupChange) -> Result<()> {
         use api::port::GroupChange::{Described, Renamed};
         let _turn = self.lock_channel(ch).await;
-        let seg = world::log::current(&self.db(), ch)?.map(|s| s.id);
+        let seg = world::log::current_id(&self.db(), ch)?;
         let names = match seg {
             Some(s) => self.segment_names(s)?,
             None => self.names_now(&self.db())?,
@@ -880,9 +880,9 @@ impl Agent {
 
     /// A line only the user sees, in the user's voice, marked as a service line.
     fn service_line(&self, ch: ChannelId, text: &str) -> Result<()> {
-        let meta = api::meta::MessageMeta {
+        let meta = projection::meta::MessageMeta {
             service: true,
-            ..api::meta::MessageMeta::default()
+            ..projection::meta::MessageMeta::default()
         };
         let attachment =
             serde_json::to_value(&meta).map_err(|e| world::Error::Invalid(e.to_string()))?;
@@ -1536,9 +1536,9 @@ impl Agent {
         if said {
             return Ok(());
         }
-        let meta = api::meta::MessageMeta {
+        let meta = projection::meta::MessageMeta {
             service: true,
-            ..api::meta::MessageMeta::default()
+            ..projection::meta::MessageMeta::default()
         };
         let now = self.now();
         self.append_user(seg, &text, None)?;
@@ -1626,10 +1626,10 @@ impl Agent {
             );
             return Ok(None);
         }
-        let Some(seg) = world::log::current(&self.db(), ch)? else {
+        let Some(seg) = world::log::current_id(&self.db(), ch)? else {
             return Ok(None);
         };
-        if world::log::entries(&self.db(), seg.id)?.is_empty() {
+        if world::log::span(&self.db(), seg)?.is_none() {
             return Ok(None);
         }
         if !self.decide(CallKind::UserInitiated)?.allowed() {
@@ -1640,10 +1640,10 @@ impl Agent {
             self.note_wrapup(ch, "wrapup skipped", "nobody to write it");
             return Ok(None);
         };
-        let names = self.segment_names(seg.id)?;
+        let names = self.segment_names(seg)?;
         // The full instruction is said once to a segment; a later wrap-up of the same
         // segment points back at it and keeps only what differs.
-        let key = match (summary, self.wrapup_asked(seg.id, &names)?) {
+        let key = match (summary, self.wrapup_asked(seg, &names)?) {
             (true, false) => "harness.wrapup.summary",
             (false, false) => "harness.wrapup",
             (true, true) => "harness.wrapup.again.summary",
@@ -1659,7 +1659,7 @@ impl Agent {
         if emulated {
             // The endpoint may not enforce the response schema, so the request text
             // shows the shape itself, built from the schema.
-            let tools = api::tools::shared_tools(&self.corpus.descriptions);
+            let tools = &self.corpus.shared_tools;
             if let Some(t) = tools.iter().find(|t| t.name == "wrapup") {
                 let shape = wrapup_json::example(&t.parameters);
                 let shape =
@@ -1672,10 +1672,14 @@ impl Agent {
         // Where the wrap-up leaves the segment going on, its request and answer are cut
         // off again afterwards: a later turn that saw its own last words as a JSON
         // document wrote one (the owner's openings that came back as the wrap-up).
-        let first = world::log::entries(&self.db(), seg.id)?
-            .last()
-            .map_or(0, |e| e.seq + 1);
-        self.append_user(seg.id, &line, None)?;
+        let bytes = request::to_bytes(&request::user(&line, None));
+        let first = world::log::append(
+            &self.db(),
+            seg,
+            world::log::Role::User,
+            &bytes,
+            self.now().ms,
+        )?;
         let done: Result<Option<Summary>> = async {
             let mut turn = Turn::new(ch, Actor::Person(author.clone()), Shape::Wrapup);
             turn.wrapup = true;
@@ -1691,7 +1695,7 @@ impl Agent {
                 results.push(request::tool_result_part(id, output));
             }
             if !results.is_empty() {
-                self.append(seg.id, &request::tool_results(results))?;
+                self.append(seg, &request::tool_results(results))?;
             }
             let Some(mut args) = turn.wrapped else {
                 self.note_wrapup(ch, "wrapup without a call", &reply.text());
@@ -1733,7 +1737,7 @@ impl Agent {
         }
         .await;
         if !summary {
-            world::log::truncate(&self.db(), seg.id, first)?;
+            world::log::truncate(&self.db(), seg, first)?;
         }
         done
     }
@@ -1920,7 +1924,7 @@ impl Agent {
             if !stale {
                 continue;
             }
-            if world::log::entries(&self.db(), seg.id)?.is_empty() {
+            if world::log::span(&self.db(), seg.id)?.is_none() {
                 self.open_segment(ch, None, None)?;
             } else {
                 self.roll(ch, None).await?;

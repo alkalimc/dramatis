@@ -6,14 +6,13 @@ use std::time::Duration;
 
 use futures::StreamExt;
 use futures::stream::BoxStream;
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::decode::{Decoder, Sse, decode_response};
 use crate::error::{Error, Result};
 use crate::render::{Rendered, auth_headers, render, render_stream, to_bytes};
-use crate::transport::{
-    Chunks, Http, HttpRequest, HttpResponse, Method, StreamResponse, Transport,
-};
+use crate::transport::{Chunks, HttpRequest, HttpResponse, Method, StreamResponse, Transport};
 use crate::types::{Endpoint, Event, Protocol, Request, Response};
 
 /// Bounded retries with exponential backoff on rate limits, server errors and network
@@ -53,7 +52,9 @@ impl Retry {
     }
 
     fn delay(&self, failed: u32) -> Duration {
-        (self.base * 2u32.saturating_pow(failed.saturating_sub(1))).min(Duration::from_secs(60))
+        self.base
+            .saturating_mul(2u32.saturating_pow(failed.saturating_sub(1)))
+            .min(Duration::from_secs(60))
     }
 }
 
@@ -77,10 +78,6 @@ impl Llm {
         }
     }
 
-    pub fn http() -> Result<Self> {
-        Ok(Self::new(Arc::new(Http::new()?), Retry::default()))
-    }
-
     fn request(&self, ep: &Endpoint, r: Rendered) -> HttpRequest {
         let mut headers = r.headers;
         headers.extend(auth_headers(ep));
@@ -92,52 +89,59 @@ impl Llm {
         }
     }
 
-    async fn send(&self, req: HttpRequest) -> Result<HttpResponse> {
-        let mut failed = 0;
-        loop {
-            let outcome = match self.transport.send(req.clone()).await {
-                Ok(r) if r.status >= 400 => {
-                    Err(Error::from_status(r.status, &r.body, r.retry_after))
-                }
-                other => other,
-            };
-            match outcome {
-                Err(e) if e.retryable() && failed + 1 < self.retry.attempts => {
-                    failed += 1;
+    /// Keep a copy only when the request could still be retried. A single attempt,
+    /// including a probe, can hand its entire body to the transport without a copy.
+    async fn attempt<T, F: Future<Output = Result<T>>>(
+        &self,
+        req: HttpRequest,
+        send: impl Fn(HttpRequest) -> F,
+    ) -> Result<T> {
+        for failed in 1..self.retry.attempts {
+            match send(req.clone()).await {
+                Err(e) if e.retryable() => {
                     tokio::time::sleep(self.retry.wait(failed, &e)).await;
                 }
                 other => return other,
             }
         }
+        send(req).await
+    }
+
+    async fn send(&self, req: HttpRequest) -> Result<HttpResponse> {
+        self.attempt(req, |request| async move {
+            let r = self.transport.send(request).await?;
+            if r.status >= 400 {
+                return Err(Error::from_status(r.status, &r.body, r.retry_after));
+            }
+            Ok(r)
+        })
+        .await
     }
 
     async fn open(&self, req: HttpRequest) -> Result<Chunks> {
-        let mut failed = 0;
-        loop {
-            let outcome = match self.transport.open(req.clone()).await {
-                Ok(StreamResponse {
-                    status,
-                    chunks,
-                    retry_after,
-                }) if status >= 400 => {
-                    let body: Vec<u8> = chunks
-                        .filter_map(|c| async move { c.ok() })
-                        .collect::<Vec<_>>()
-                        .await
-                        .concat();
-                    Err(Error::from_status(status, &body, retry_after))
-                }
-                Ok(r) => Ok(r.chunks),
-                Err(e) => Err(e),
-            };
-            match outcome {
-                Err(e) if e.retryable() && failed + 1 < self.retry.attempts => {
-                    failed += 1;
-                    tokio::time::sleep(self.retry.wait(failed, &e)).await;
-                }
-                other => return other,
+        self.attempt(req, |request| async move {
+            let StreamResponse {
+                status,
+                mut chunks,
+                retry_after,
+            } = self.transport.open(request).await?;
+            if status < 400 {
+                return Ok(chunks);
             }
-        }
+            // Only an error description is needed. A proxy can return an entire
+            // HTML page or even keep streaming after the failing status.
+            const MAX_ERROR_BYTES: usize = 64 * 1024;
+            let mut body = Vec::new();
+            while let Some(Ok(chunk)) = chunks.next().await {
+                let take = chunk.len().min(MAX_ERROR_BYTES - body.len());
+                body.extend_from_slice(&chunk[..take]);
+                if body.len() == MAX_ERROR_BYTES {
+                    break;
+                }
+            }
+            Err(Error::from_status(status, &body, retry_after))
+        })
+        .await
     }
 
     /// One request, one whole reply.
@@ -259,33 +263,7 @@ impl Llm {
         }
         let body = to_bytes(json!({"model": ep.model, "input": inputs}));
         let resp = self.send(self.json_post(ep, "embeddings", body)).await?;
-        let v: Value = serde_json::from_slice(&resp.body)
-            .map_err(|e| Error::Decode(format!("embeddings reply is not JSON: {e}")))?;
-        let mut rows: Vec<(u64, Vec<f32>)> = v["data"]
-            .as_array()
-            .ok_or_else(|| Error::Decode("embeddings reply has no data".into()))?
-            .iter()
-            .map(|d| {
-                let vec = d["embedding"]
-                    .as_array()
-                    .map(|a| {
-                        a.iter()
-                            .filter_map(|x| x.as_f64().map(|x| x as f32))
-                            .collect()
-                    })
-                    .ok_or_else(|| Error::Decode("embedding is not an array".into()))?;
-                Ok((d["index"].as_u64().unwrap_or(0), vec))
-            })
-            .collect::<Result<_>>()?;
-        rows.sort_by_key(|r| r.0);
-        if rows.len() != inputs.len() {
-            return Err(Error::Decode(format!(
-                "{} embeddings for {} inputs",
-                rows.len(),
-                inputs.len()
-            )));
-        }
-        Ok(rows.into_iter().map(|r| r.1).collect())
+        decode_embeddings(&resp.body, inputs.len())
     }
 
     fn json_post(&self, ep: &Endpoint, path: &str, body: Vec<u8>) -> HttpRequest {
@@ -300,10 +278,94 @@ impl Llm {
     }
 }
 
+/// Decode into floats directly. Dropping a malformed coordinate would silently
+/// change vector dimensions, and a repeated index would pair a vector with the
+/// wrong input. Endpoints omitting every index return rows in input order.
+fn decode_embeddings(body: &[u8], count: usize) -> Result<Vec<Vec<f32>>> {
+    #[derive(Deserialize)]
+    struct Reply {
+        data: Vec<Row>,
+    }
+    #[derive(Deserialize)]
+    struct Row {
+        index: Option<usize>,
+        embedding: Vec<f32>,
+    }
+
+    let Reply { data } = serde_json::from_slice(body)
+        .map_err(|e| Error::Decode(format!("invalid embeddings reply: {e}")))?;
+    if data.len() != count {
+        return Err(Error::Decode(format!(
+            "{} embeddings for {count} inputs",
+            data.len()
+        )));
+    }
+    let dimensions = data.first().map_or(0, |r| r.embedding.len());
+    let indexed = data.first().is_some_and(|r| r.index.is_some());
+    let mut result: Vec<Vec<f32>> = vec![Vec::new(); count];
+    for (position, row) in data.into_iter().enumerate() {
+        if dimensions == 0
+            || row.embedding.len() != dimensions
+            || !row.embedding.iter().all(|value| value.is_finite())
+        {
+            return Err(Error::Decode(format!(
+                "invalid embedding at position {position}"
+            )));
+        }
+        let index = row.index.unwrap_or(position);
+        if row.index.is_some() != indexed || index >= count || !result[index].is_empty() {
+            return Err(Error::Decode(format!(
+                "invalid embedding index at position {position}"
+            )));
+        }
+        result[index] = row.embedding;
+    }
+    Ok(result)
+}
+
 struct StreamState {
     chunks: Chunks,
     sse: Sse,
     decoder: Decoder,
     pending: VecDeque<Event>,
     ended: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn backoff_is_bounded_even_if_configured_with_a_large_duration() {
+        let retry = Retry {
+            attempts: 10,
+            base: Duration::MAX,
+        };
+        assert_eq!(retry.delay(2), Duration::from_secs(60));
+        assert_eq!(Retry::default().delay(u32::MAX), Duration::from_secs(60));
+    }
+
+    #[test]
+    fn embedding_order_can_be_implicit_but_never_ambiguous() {
+        let ordered = br#"{"data":[{"embedding":[3.5]},{"embedding":[-1]}]}"#;
+        assert_eq!(
+            decode_embeddings(ordered, 2).unwrap(),
+            [vec![3.5], vec![-1.0]]
+        );
+        for data in [
+            r#"[{"index":1,"embedding":[1]},{"index":1,"embedding":[2]}]"#,
+            r#"[{"index":0,"embedding":[1]},{"index":2,"embedding":[2]}]"#,
+            r#"[{"index":0,"embedding":[1]},{"embedding":[2]}]"#,
+            r#"[{"embedding":[1,"x"]},{"embedding":[2]}]"#,
+            r#"[{"embedding":[1e50]},{"embedding":[2]}]"#,
+            r#"[{"embedding":[1,2]},{"embedding":[2]}]"#,
+            r#"[{"embedding":[]},{"embedding":[]}]"#,
+        ] {
+            let body = format!(r#"{{"data":{data}}}"#);
+            assert!(
+                matches!(decode_embeddings(body.as_bytes(), 2), Err(Error::Decode(_))),
+                "{data}"
+            );
+        }
+    }
 }

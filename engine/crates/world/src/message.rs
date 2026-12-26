@@ -225,6 +225,16 @@ pub fn discard(conn: &Connection, id: MessageId) -> Result<()> {
     Ok(())
 }
 
+/// Earliest timestamp among messages following this one in its channel.
+/// Used to bound the entries that could have produced a reply.
+pub fn next_at(conn: &Connection, message: &Message) -> Result<Option<i64>> {
+    Ok(conn.query_row(
+        "SELECT min(at) FROM message WHERE channel = ?1 AND id > ?2",
+        (message.channel, message.id),
+        |r| r.get(0),
+    )?)
+}
+
 pub fn get(conn: &Connection, id: MessageId) -> Result<Message> {
     conn.query_row(
         &format!("SELECT {COLUMNS} FROM message WHERE id = ?1"),
@@ -408,6 +418,8 @@ mod tests {
         assert_eq!(history(&w, c, Some(r), 10).unwrap()[0].id, m);
         assert_eq!(since(&w, c, Some(m)).unwrap().len(), 1);
         assert_eq!(last_user_message_at(&w).unwrap(), Some(10));
+        assert_eq!(next_at(&w, &get(&w, m).unwrap()).unwrap(), Some(12));
+        assert_eq!(next_at(&w, &get(&w, r).unwrap()).unwrap(), None);
     }
 
     #[test]

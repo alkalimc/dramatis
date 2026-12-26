@@ -2,7 +2,7 @@
 //!
 //! The UI and the engine share one process; the UI reaches the engine only through the
 //! commands in [`commands`] and hears from it only through [`events`]. Those types exist
-//! once, here: the TypeScript side (`ui/src/api/gen.ts`) is generated from them, and CI
+//! once, here: the TypeScript side (`frontend/ui/src/api/gen.ts`) is generated from them, and CI
 //! fails if the committed file differs from a fresh export.
 //!
 //! No user-visible sentence is composed on this side. Errors are codes, activities and
@@ -12,32 +12,23 @@
 //! Also here, because both the app and the offline tools read them: the tool schemas the
 //! model sees ([`tools`]) and the endpoints file ([`endpoints`]).
 
+/// Application identity shared by front ends and prompt fingerprints.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
+
 pub mod cites;
 pub mod commands;
-pub mod convert;
-pub mod corpus;
-pub mod display;
 pub mod endpoints;
-pub mod engine;
 pub mod error;
 pub mod events;
-pub mod home;
-mod lock;
-pub mod media;
-pub mod meta;
-pub mod params;
 pub mod port;
-pub mod relocate;
-pub mod saves;
 pub mod tools;
 pub mod types;
-pub mod update;
 pub mod views;
 
 use std::sync::{Arc, RwLock};
 
 pub use commands::{Api, COMMANDS, Stub};
-pub use engine::{Engine, Ports};
 pub use error::{ApiError, ApiResult};
 pub use events::EVENTS;
 

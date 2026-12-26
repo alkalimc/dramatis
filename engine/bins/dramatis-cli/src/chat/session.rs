@@ -6,6 +6,7 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::Instant;
 
+use api::Api;
 use api::error::{ApiError, ApiResult};
 use api::types::{Author, ChannelId, FactId, MessageId, Mode, PersonId, Target, Tier, Timestamp};
 use api::views::{
@@ -13,7 +14,7 @@ use api::views::{
     FactView, ForwardTo, InterfaceLanguage, Passage, PlanMark, QuietHours, RosterRow, SaveInfo,
     Settings, StorageKind, StorageUsage, VersionChange, VersionStamp,
 };
-use api::{Api, Engine};
+use application::Engine;
 use runtime::{AgentBridge, Call};
 
 use super::command::{Command, PasswordAct, Save, StorageAct, parse};
@@ -159,7 +160,7 @@ fn now_ms() -> i64 {
 
 /// A path as typed in a shell: a leading `~/` is the home directory.
 fn expand(path: &str) -> String {
-    api::home::expand_tilde(path).display().to_string()
+    application::home::expand_tilde(path).display().to_string()
 }
 
 /// A passage's heading: its header, else its page.

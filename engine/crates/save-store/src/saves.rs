@@ -1,0 +1,643 @@
+//! Saves on disk: `$DRAMATIS_HOME/saves/<name>.sqlite`, one world each. Everything here
+//! works on files and knows nothing of which save a process has open; the engine adds
+//! that rule (the open save is not deleted, and a switch needs the agent idle).
+
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+use world::clock::Now;
+
+use crate::home::Home;
+use crate::update;
+use api::error::{ApiError, ApiResult};
+use api::views::{SaveInfo, SaveState, VersionChange, VersionStamp};
+use projection::convert::{self, world_err};
+
+/// Longest save name, in characters.
+const NAME_MAX: usize = 48;
+
+fn io(e: impl std::fmt::Display) -> ApiError {
+    ApiError::Io {
+        detail: e.to_string(),
+    }
+}
+
+fn invalid(field: &str) -> ApiError {
+    ApiError::Invalid {
+        field: field.into(),
+    }
+}
+
+/// A name that is safe as a file name on every platform and reads as a name: no path
+/// separators, no leading dot or edge spaces, no control characters.
+pub fn valid_name(name: &str) -> bool {
+    let n = name.chars().count();
+    (1..=NAME_MAX).contains(&n)
+        && name == name.trim()
+        && !name.starts_with('.')
+        && !name
+            .chars()
+            .any(|c| c.is_control() || "/\\:*?\"<>|".contains(c))
+}
+
+fn check_name(name: &str) -> ApiResult<()> {
+    if valid_name(name) {
+        Ok(())
+    } else {
+        Err(invalid("name"))
+    }
+}
+
+/// The save called `name`, which must exist.
+pub fn path_of(home: &Home, name: &str) -> ApiResult<PathBuf> {
+    check_name(name)?;
+    let path = home.save_path(name);
+    if path.is_file() {
+        Ok(path)
+    } else {
+        Err(ApiError::NotFound)
+    }
+}
+
+/// Whether a save of this name exists, ignoring case: two saves differing only by case
+/// would be one on a case-insensitive file system.
+fn taken(home: &Home, name: &str) -> bool {
+    let want = name.to_lowercase();
+    names(home).iter().any(|n| n.to_lowercase() == want)
+}
+
+fn names(home: &Home) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(home.saves()) else {
+        return Vec::new();
+    };
+    entries
+        .filter_map(Result::ok)
+        .filter_map(|e| {
+            let name = e.file_name().into_string().ok()?;
+            let stem = name.strip_suffix(".sqlite")?;
+            (valid_name(stem) && e.path().is_file()).then(|| stem.to_owned())
+        })
+        .collect()
+}
+
+fn ms(t: SystemTime) -> Option<i64> {
+    t.duration_since(SystemTime::UNIX_EPOCH)
+        .ok()
+        .map(|d| d.as_millis() as i64)
+}
+
+/// A path as a shell takes it, quoted only when it has to be.
+fn shell_word(path: &Path) -> String {
+    let text = path.display().to_string();
+    let plain = !text.is_empty()
+        && text.chars().all(|c| {
+            c.is_ascii_alphanumeric() || "_-./:@%+=,~".contains(c) || (cfg!(windows) && c == '\\')
+        });
+    if plain {
+        text
+    } else if cfg!(windows) {
+        format!("\"{text}\"")
+    } else {
+        format!("'{}'", text.replace('\'', "'\\''"))
+    }
+}
+
+/// The exact command that brings the save at `path` up to this build's format. The tool
+/// keeps the original beside it as `<file>.bak`.
+pub fn migrate_command(path: &Path) -> String {
+    format!("dramatis-migrate {} --in-place", shell_word(path))
+}
+
+/// A world error met while opening the save at `path`: the refusals of a save in another
+/// format name the command to run.
+pub fn open_err(path: &Path, e: world::Error) -> ApiError {
+    match e {
+        world::Error::Old { .. } => ApiError::NeedsMigration {
+            command: migrate_command(path),
+        },
+        other => world_err(other),
+    }
+}
+
+/// What a file says about itself, and whether this build can open it. `key`: the password
+/// entered for it, if any.
+pub fn inspect(path: &Path, key: Option<&str>) -> (Option<VersionStamp>, SaveState) {
+    use world::meta::Fit;
+    match world::meta::peek(path, key) {
+        Ok(stamp) => {
+            let state = match stamp.fit() {
+                Fit::Empty | Fit::Current => SaveState::Ready,
+                Fit::Old => SaveState::NeedsMigration,
+                Fit::Newer => SaveState::Newer,
+            };
+            (Some(stamp_view(stamp)), state)
+        }
+        Err(world::Error::Locked) if world::cipher::is_encrypted(path) => (None, SaveState::Locked),
+        Err(_) => (None, SaveState::Unreadable),
+    }
+}
+
+/// Every save, the most recently played first. A write-ahead log newer than the file
+/// counts: a save last opened by an older build keeps its play there until a checkpoint.
+/// `password` gives the password entered for a save, which lets an encrypted one be read.
+pub fn list(
+    home: &Home,
+    current: &str,
+    now: Now,
+    password: impl Fn(&str) -> Option<String>,
+) -> Vec<SaveInfo> {
+    let mut rows: Vec<(Option<i64>, SaveInfo)> = names(home)
+        .into_iter()
+        .map(|name| {
+            let path = home.save_path(&name);
+            let modified = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+            let wal = PathBuf::from(format!("{}-wal", path.display()));
+            let at = [modified(&path), modified(&wal)]
+                .into_iter()
+                .flatten()
+                .max()
+                .and_then(ms);
+            let size = std::fs::metadata(&path).map_or(0, |m| m.len());
+            let encrypted = world::cipher::is_encrypted(&path);
+            let key = password(&name).filter(|_| encrypted);
+            let (stamp, state) = inspect(&path, key.as_deref());
+            let info = SaveInfo {
+                current: name == current,
+                encrypted,
+                size_kb: u32::try_from(size.div_ceil(1024)).unwrap_or(u32::MAX),
+                played_at: at.map(|a| convert::ts(a, now.offset_min)),
+                command: (state == SaveState::NeedsMigration).then(|| migrate_command(&path)),
+                name,
+                stamp,
+                state,
+            };
+            (at, info)
+        })
+        .collect();
+    rows.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.name.cmp(&b.1.name)));
+    rows.into_iter().map(|(_, info)| info).collect()
+}
+
+/// How the versions a save recorded differ from the running ones. A file with no schema
+/// yet (empty) has nothing to differ. A save of another schema is told by that alone. The
+/// pack is compared only when a corpus is open.
+pub fn changes(saved: &VersionStamp, running: &VersionStamp) -> Vec<VersionChange> {
+    let mut out = Vec::new();
+    if saved.schema == 0 {
+        return out;
+    }
+    // A save of another format cannot be loaded, so its versions are not the question.
+    if saved.schema < running.schema {
+        return vec![VersionChange::NeedsMigration];
+    }
+    if saved.schema > running.schema {
+        return vec![VersionChange::NewerSchema];
+    }
+    match (saved.app.as_deref(), running.app.as_deref()) {
+        (None, _) => out.push(VersionChange::Unrecorded),
+        (Some(then), Some(now)) if then != now => out.push(if update::is_newer(then, now) {
+            VersionChange::NewerApp
+        } else if update::is_newer(now, then) {
+            VersionChange::OlderApp
+        } else {
+            VersionChange::OtherApp
+        }),
+        _ => {}
+    }
+    if let (Some(pack), Some(now)) = (&saved.pack, &running.pack) {
+        if pack != now {
+            out.push(VersionChange::OtherPack);
+        } else if saved.pack_version != running.pack_version {
+            out.push(VersionChange::OtherPackVersion);
+        }
+    }
+    out
+}
+
+/// The record of a world database's stamp as the seam shows it.
+pub fn stamp_view(s: world::meta::Stamp) -> VersionStamp {
+    VersionStamp {
+        app: s.app,
+        pack: s.pack,
+        pack_version: s.pack_version,
+        schema: u32::try_from(s.schema).unwrap_or(0),
+    }
+}
+
+/// A path next to `final_path` to build a file in before it takes its name, so a save
+/// never exists half-written.
+fn staging(final_path: &Path) -> PathBuf {
+    PathBuf::from(format!(
+        "{}.part-{}",
+        final_path.display(),
+        std::process::id()
+    ))
+}
+
+/// Remove a database file and the side files SQLite keeps beside it.
+fn remove_files(path: &Path) {
+    for suffix in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+    }
+}
+
+/// An empty save.
+pub fn create(home: &Home, name: &str) -> ApiResult<()> {
+    check_name(name)?;
+    if taken(home, name) {
+        return Err(ApiError::Exists);
+    }
+    let path = home.save_path(name);
+    let part = staging(&path);
+    let built = world::World::open(&part).map(drop).map_err(world_err);
+    if built.is_ok() {
+        std::fs::rename(&part, &path).map_err(io)?;
+    }
+    remove_files(&part);
+    built
+}
+
+/// A consistent copy of `from` as a new save `to`, under the same `key` (its password).
+pub fn copy(home: &Home, from: &str, to: &str, key: Option<&str>) -> ApiResult<()> {
+    let src = path_of(home, from)?;
+    check_name(to)?;
+    if taken(home, to) {
+        return Err(ApiError::Exists);
+    }
+    let dest = home.save_path(to);
+    let part = staging(&dest);
+    let copied = world::copy_file(&src, &part, key).map_err(world_err);
+    if copied.is_ok() {
+        std::fs::rename(&part, &dest).map_err(io)?;
+    }
+    remove_files(&part);
+    copied
+}
+
+/// A consistent copy of the save `name` of `home` as the save of the same name in `dest`,
+/// under the same `key`. `dest` must not have it.
+pub fn copy_into(home: &Home, name: &str, dest: &Home, key: Option<&str>) -> ApiResult<()> {
+    let src = path_of(home, name)?;
+    if taken(dest, name) {
+        return Err(ApiError::Exists);
+    }
+    std::fs::create_dir_all(dest.saves()).map_err(io)?;
+    let target = dest.save_path(name);
+    let part = staging(&target);
+    let copied = world::copy_file(&src, &part, key).map_err(world_err);
+    if copied.is_ok() {
+        std::fs::rename(&part, &target).map_err(io)?;
+    }
+    remove_files(&part);
+    copied
+}
+
+/// The names of the saves in `home`.
+pub fn all_names(home: &Home) -> Vec<String> {
+    names(home)
+}
+
+/// Give a save another name (its files move together).
+pub fn rename(home: &Home, from: &str, to: &str) -> ApiResult<()> {
+    let src = path_of(home, from)?;
+    check_name(to)?;
+    let dest = home.save_path(to);
+    // Changing only the case of a name is allowed when it is the same save: another save
+    // that differs from `to` only by case is in the way, and so is a file that `dest`
+    // names which is not this one (they are the same file on a case-insensitive disk).
+    let want = to.to_lowercase();
+    let other = names(home)
+        .iter()
+        .any(|n| n != from && n.to_lowercase() == want);
+    if from != to && (other || (dest.exists() && !same_file(&src, &dest))) {
+        return Err(ApiError::Exists);
+    }
+    std::fs::rename(&src, &dest).map_err(io)?;
+    for suffix in ["-wal", "-shm"] {
+        let side = PathBuf::from(format!("{}{suffix}", src.display()));
+        if side.exists() {
+            std::fs::rename(&side, format!("{}{suffix}", dest.display())).map_err(io)?;
+        }
+    }
+    Ok(())
+}
+
+/// Whether two paths are one file on disk (resolved paths agree, which on a
+/// case-insensitive disk is how two spellings of a name meet).
+fn same_file(a: &Path, b: &Path) -> bool {
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    }
+}
+
+/// Delete a save for good.
+pub fn delete(home: &Home, name: &str) -> ApiResult<()> {
+    remove_files(&path_of(home, name)?);
+    Ok(())
+}
+
+/// Write a consistent single-file copy of the save to `dest`, replacing a file there. An
+/// encrypted save stays encrypted under the same password (`key`).
+pub fn export(home: &Home, name: &str, dest: &Path, key: Option<&str>) -> ApiResult<()> {
+    let src = path_of(home, name)?;
+    if dest.is_dir() || dest.file_name().is_none() {
+        return Err(invalid("path"));
+    }
+    let part = staging(dest);
+    let _ = std::fs::remove_file(&part);
+    let copied = world::copy_file(&src, &part, key).map_err(world_err);
+    if copied.is_ok() {
+        std::fs::rename(&part, dest).map_err(io)?;
+    }
+    remove_files(&part);
+    copied
+}
+
+/// Bring a world database from `file` in as a new save; it must be at this build's schema.
+/// `name` defaults to the file's name without its extension. An encrypted file needs its
+/// `password` and keeps it. Returns the name used.
+pub fn import(
+    home: &Home,
+    file: &Path,
+    name: Option<&str>,
+    password: Option<&str>,
+) -> ApiResult<String> {
+    let name = match name {
+        Some(n) => n.to_owned(),
+        None => file
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or_default()
+            .to_owned(),
+    };
+    check_name(&name)?;
+    if taken(home, &name) {
+        return Err(ApiError::Exists);
+    }
+    if !file.is_file() {
+        return Err(ApiError::NotFound);
+    }
+    world::check_file(file, password).map_err(|e| match e {
+        world::Error::Invalid(_) => invalid("file"),
+        world::Error::TooNew { .. } => ApiError::NewerSave,
+        old @ world::Error::Old { .. } => open_err(file, old),
+        // A file that is not even a database reads as locked: ask for the password, and a
+        // wrong one then says so.
+        other => world_err(other),
+    })?;
+    let dest = home.save_path(&name);
+    let part = staging(&dest);
+    let built = world::copy_file(file, &part, password)
+        .and_then(|()| world::World::open_with(&part, password).map(drop))
+        .map_err(world_err);
+    if built.is_ok() {
+        std::fs::rename(&part, &dest).map_err(io)?;
+    }
+    remove_files(&part);
+    built.map(|()| name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn home(tag: &str) -> Home {
+        let root =
+            std::env::temp_dir().join(format!("dramatis-saves-{}-{tag}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let home = Home::new(root);
+        home.create().unwrap();
+        create(&home, "default").unwrap();
+        home
+    }
+
+    fn done(home: &Home) {
+        std::fs::remove_dir_all(home.root()).unwrap();
+    }
+
+    fn marker(home: &Home, name: &str, value: &str) {
+        let w = world::World::open(home.save_path(name)).unwrap();
+        w.execute(
+            "INSERT OR REPLACE INTO settings VALUES ('user.name', ?1)",
+            [format!("\"{value}\"")],
+        )
+        .unwrap();
+    }
+
+    fn marked(home: &Home, name: &str) -> Option<String> {
+        let w = world::World::open(home.save_path(name)).unwrap();
+        w.query_row(
+            "SELECT value FROM settings WHERE key = 'user.name'",
+            [],
+            |r| r.get(0),
+        )
+        .ok()
+    }
+
+    fn at() -> Now {
+        Now {
+            ms: 0,
+            offset_min: 0,
+        }
+    }
+
+    fn stamp(app: Option<&str>, pack: Option<(&str, &str)>) -> VersionStamp {
+        VersionStamp {
+            app: app.map(Into::into),
+            pack: pack.map(|p| p.0.into()),
+            pack_version: pack.map(|p| p.1.into()),
+            schema: 8,
+        }
+    }
+
+    #[test]
+    fn versions_that_differ_are_named() {
+        use VersionChange::*;
+        let run = stamp(Some("1.2.0"), Some(("pk", "1.2.0")));
+        assert!(changes(&run, &run).is_empty());
+        assert_eq!(changes(&stamp(None, None), &run), [Unrecorded]);
+        assert_eq!(
+            changes(&stamp(Some("1.3.0"), Some(("pk", "1.2.0"))), &run),
+            [NewerApp]
+        );
+        assert_eq!(
+            changes(&stamp(Some("1.1.0"), Some(("pk", "1.2.0"))), &run),
+            [OlderApp]
+        );
+        assert_eq!(
+            changes(&stamp(Some("dev"), Some(("pk", "1.2.0"))), &run),
+            [OtherApp]
+        );
+        assert_eq!(
+            changes(&stamp(Some("1.2.0"), Some(("pk", "1.1.0"))), &run),
+            [OtherPackVersion]
+        );
+        assert_eq!(
+            changes(&stamp(Some("1.2.0"), Some(("zz", "1.2.0"))), &run),
+            [OtherPack]
+        );
+        assert_eq!(
+            changes(&stamp(Some("1.1.0"), Some(("zz", "9"))), &run),
+            [OlderApp, OtherPack]
+        );
+        // No pack recorded yet, or no corpus open: nothing to compare there.
+        assert!(changes(&stamp(Some("1.2.0"), None), &run).is_empty());
+        assert!(changes(&run, &stamp(Some("1.2.0"), None)).is_empty());
+        // A file with no schema is new, not different.
+        let empty = VersionStamp::default();
+        assert!(changes(&empty, &run).is_empty());
+    }
+
+    #[test]
+    fn a_save_of_another_schema_is_told_by_that_alone() {
+        let run = stamp(Some("1.2.0"), Some(("pk", "1.2.0")));
+        let at = |schema| VersionStamp {
+            schema,
+            ..stamp(Some("0.1.0"), Some(("zz", "9")))
+        };
+        assert_eq!(changes(&at(7), &run), [VersionChange::NeedsMigration]);
+        assert_eq!(changes(&at(9), &run), [VersionChange::NewerSchema]);
+    }
+
+    #[test]
+    fn the_migration_command_names_the_tool_and_the_quoted_path() {
+        let plain = migrate_command(Path::new("/h/saves/default.sqlite"));
+        assert_eq!(plain, "dramatis-migrate /h/saves/default.sqlite --in-place");
+        let spaced = migrate_command(Path::new("/h/my saves/it's.sqlite"));
+        if cfg!(windows) {
+            assert!(spaced.contains('"'));
+        } else {
+            assert_eq!(
+                spaced,
+                "dramatis-migrate '/h/my saves/it'\\''s.sqlite' --in-place"
+            );
+        }
+    }
+
+    #[test]
+    fn names_are_file_safe() {
+        for ok in ["default", "story 2", "café", "a.b", "x-y_z"] {
+            assert!(valid_name(ok), "{ok}");
+        }
+        for bad in [
+            "",
+            " a",
+            "a ",
+            ".hidden",
+            "a/b",
+            "a\\b",
+            "a:b",
+            "a\nb",
+            &"x".repeat(49),
+        ] {
+            assert!(!valid_name(bad), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_case_only_rename_never_overwrites_another_save() {
+        let h = home("case");
+        create(&h, "Beta").unwrap();
+        // A second file differing only by case can exist only on a case-sensitive disk.
+        let both = !h.save_path("beta").exists();
+        if both {
+            std::fs::copy(h.save_path("Beta"), h.save_path("beta")).unwrap();
+        }
+        marker(&h, "Beta", "first");
+        if both {
+            assert_eq!(rename(&h, "Beta", "beta"), Err(ApiError::Exists));
+            assert_ne!(marked(&h, "beta").as_deref(), Some("\"first\""));
+        } else {
+            // One file under two spellings: the rename is just a new spelling.
+            rename(&h, "Beta", "beta").unwrap();
+            assert_eq!(marked(&h, "beta").as_deref(), Some("\"first\""));
+        }
+        done(&h);
+    }
+
+    #[test]
+    fn create_copy_rename_delete() {
+        let h = home("ops");
+        create(&h, "one").unwrap();
+        assert_eq!(create(&h, "ONE"), Err(ApiError::Exists));
+        assert_eq!(create(&h, "../x"), Err(invalid("name")));
+        marker(&h, "one", "Doc");
+        copy(&h, "one", "two", None).unwrap();
+        assert_eq!(copy(&h, "one", "two", None), Err(ApiError::Exists));
+        assert_eq!(copy(&h, "nope", "three", None), Err(ApiError::NotFound));
+        assert_eq!(marked(&h, "two").as_deref(), Some("\"Doc\""));
+        // The copy is its own world.
+        marker(&h, "two", "Other");
+        assert_eq!(marked(&h, "one").as_deref(), Some("\"Doc\""));
+
+        rename(&h, "two", "second").unwrap();
+        assert_eq!(rename(&h, "one", "second"), Err(ApiError::Exists));
+        assert_eq!(path_of(&h, "two"), Err(ApiError::NotFound));
+        assert_eq!(marked(&h, "second").as_deref(), Some("\"Other\""));
+        rename(&h, "one", "One").unwrap();
+
+        let all: Vec<_> = list(&h, "One", at(), |_| None)
+            .into_iter()
+            .map(|s| (s.name, s.current))
+            .collect();
+        assert_eq!(all.len(), 3);
+        assert!(all.contains(&("One".into(), true)));
+        assert!(all.contains(&("default".into(), false)));
+
+        delete(&h, "second").unwrap();
+        assert_eq!(delete(&h, "second"), Err(ApiError::NotFound));
+        assert_eq!(list(&h, "One", at(), |_| None).len(), 2);
+        done(&h);
+    }
+
+    #[test]
+    fn export_replaces_and_import_validates() {
+        let h = home("io");
+        create(&h, "one").unwrap();
+        marker(&h, "one", "Doc");
+        let out = h.root().join("out.sqlite");
+        std::fs::write(&out, b"old").unwrap();
+        export(&h, "one", &out, None).unwrap();
+        assert!(!h.root().join("out.sqlite.part").exists());
+        assert_eq!(export(&h, "one", h.root(), None), Err(invalid("path")));
+
+        assert_eq!(import(&h, &out, None, None).unwrap(), "out");
+        assert_eq!(marked(&h, "out").as_deref(), Some("\"Doc\""));
+        assert_eq!(import(&h, &out, Some("out"), None), Err(ApiError::Exists));
+        assert_eq!(import(&h, &out, Some("renamed"), None).unwrap(), "renamed");
+
+        let junk = h.root().join("junk.sqlite");
+        std::fs::write(&junk, b"not a database").unwrap();
+        assert_eq!(import(&h, &junk, None, None), Err(invalid("file")));
+        assert_eq!(
+            import(&h, &h.root().join("absent.db"), Some("x"), None),
+            Err(ApiError::NotFound)
+        );
+        // A file of another format is not imported; an earlier release's is pointed at the tool.
+        for (schema, want) in [
+            (
+                3,
+                ApiError::NeedsMigration {
+                    command: migrate_command(&out),
+                },
+            ),
+            (world::SCHEMA_VERSION + 1, ApiError::NewerSave),
+        ] {
+            let c = rusqlite::Connection::open(&out).unwrap();
+            c.pragma_update(None, "user_version", schema).unwrap();
+            drop(c);
+            assert_eq!(import(&h, &out, Some("odd"), None), Err(want));
+        }
+        assert!(!h.save_path("odd").exists());
+        // Nothing half-built is left behind.
+        let left: Vec<_> = std::fs::read_dir(h.saves())
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.contains("part"))
+            .collect();
+        assert!(left.is_empty(), "{left:?}");
+        done(&h);
+    }
+}

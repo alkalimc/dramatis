@@ -5,7 +5,7 @@
 //! Startup opens the corpus from `$DRAMATIS_FOLIO`, else the one chosen in the
 //! window, else the newest `.folio` in `$DRAMATIS_HOME` (default `~/.dramatis`), else the window asks for a file and the home
 //! remembers the choice. Debug builds load the UI from the Vite dev server (`devUrl`); builds
-//! with the `custom-protocol` feature (what `tauri build` enables) embed `ui/dist`, which
+//! with the `custom-protocol` feature (what `tauri build` enables) embed `frontend/ui/dist`, which
 //! must be built first. See the README's "Desktop app" section. A debug build also sends a
 //! sample notification at startup when `$DRAMATIS_NOTIFY_TEST` is set (see `banner::preview`).
 

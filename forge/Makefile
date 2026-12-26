@@ -8,7 +8,7 @@ CARGO ?= cargo
 #: Where `contract` writes the toy folio the engine's contract tests open.
 CONTRACT_FOLIO := $(CURDIR)/.contract/toy.folio
 
-.PHONY: install sync build test lint contract clean
+.PHONY: install sync build test lint check-wheel contract clean
 
 install:
 	uv sync --locked --all-extras --inexact
@@ -22,7 +22,8 @@ sync:  ; $(CLI) sync
 build: ; $(CLI) build
 
 test: ; $(PY) -m pytest -p no:cacheprovider
-lint: ; $(PY) -m ruff check --no-cache src tests
+check-wheel: ; $(PY) -I tests/check_wheel.py
+lint: ; $(PY) -m ruff check --no-cache hatch_build.py src compiler/spkc_compiler tests
 
 # Forge → engine contract: build the toy test pack's folio, then open and search it from Rust.
 contract:

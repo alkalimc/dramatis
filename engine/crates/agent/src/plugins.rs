@@ -1,4 +1,4 @@
-//! The engine's side of plugins (`plugin` crate, `docs/plugins.md`): the hook points the
+//! The engine's side of plugins (`plugin-api` contract, `docs/plugins.md`): the hook points the
 //! flows call. Nothing here can fail a turn. A plugin that errors, times out or answers
 //! nonsense contributes nothing, and the turn goes on as if it were not installed.
 //!
@@ -14,7 +14,7 @@ use std::sync::Arc;
 use api::tools::ToolSpec;
 use api::types::Author;
 use api::views::Message;
-use plugin::{Audience, Fail, Host};
+use plugin_api::{Audience, Hook, Hooks, MESSAGE_CHARS, ToolError, clip};
 use serde_json::{Value, json};
 use world::{ChannelId, channel};
 
@@ -22,9 +22,13 @@ use crate::agent::Agent;
 use crate::error::Result;
 use crate::session::{LogKind, Turn};
 
-/// Run blocking work on its own thread so the executor's workers never wait on a pipe.
+/// Reuse Tokio's blocking pool during normal turns. A host using a different executor
+/// still gets an isolated thread for the blocking request.
 /// `None`: the thread could not be started, or the work panicked.
 pub(crate) async fn off<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+        return runtime.spawn_blocking(work).await.ok();
+    }
     let (tx, rx) = futures::channel::oneshot::channel();
     std::thread::Builder::new()
         .spawn(move || {
@@ -43,9 +47,13 @@ fn audience(kind: LogKind) -> Audience {
 
 impl Agent {
     /// Wire the plugin host in; called once, before the agent is shared.
-    pub fn with_plugins(mut self, host: Arc<Host>) -> Self {
+    pub fn with_plugins(mut self, host: Arc<dyn Hooks>) -> Self {
         self.plugins = Some(host);
         self
+    }
+
+    fn listener(&self, hook: Hook) -> Option<&Arc<dyn Hooks>> {
+        self.plugins.as_ref().filter(|host| host.interested(hook))
     }
 
     /// Hook `tool`: the specs of enabled plugins' tools for a session of this kind, to
@@ -86,11 +94,11 @@ impl Agent {
 
     /// Hook `prompt`: lines for the entry of a turn the user started.
     pub(crate) async fn plugin_lines(&self, ch: ChannelId, user_text: &str) -> Vec<String> {
-        let Some(host) = self.plugins.clone() else {
+        let Some(host) = self.listener(Hook::Prompt).cloned() else {
             return Vec::new();
         };
         let mut params = self.plugin_context(ch);
-        params["text"] = Value::String(plugin::host::clip(user_text, plugin::host::MESSAGE_CHARS));
+        params["text"] = Value::String(clip(user_text, MESSAGE_CHARS));
         off(move || host.prompt_lines(&params))
             .await
             .unwrap_or_default()
@@ -104,7 +112,7 @@ impl Agent {
         args: &str,
         output: String,
     ) -> String {
-        let Some(host) = self.plugins.clone() else {
+        let Some(host) = self.listener(Hook::ToolResult).cloned() else {
             return output;
         };
         let context = self.plugin_context(turn.channel);
@@ -119,6 +127,7 @@ impl Agent {
     pub(crate) async fn plugin_dispatch(
         &self,
         turn: &Turn,
+        kind: LogKind,
         name: &str,
         arguments: &str,
         names: &crate::text::Names,
@@ -136,10 +145,10 @@ impl Agent {
         };
         let context = self.plugin_context(turn.channel);
         let (name, arguments) = (name.to_owned(), arguments.to_owned());
-        let out = off(move || host.call_tool(&name, &arguments, &context)).await;
+        let out = off(move || host.call_tool(audience(kind), &name, &arguments, &context)).await;
         Ok(match out {
             Some(Ok(text)) => text,
-            Some(Err(Fail::Plugin(why))) => w.fill(
+            Some(Err(ToolError::Refused(why))) => w.fill(
                 "harness.error.refused",
                 names,
                 &[("detail", &why), ("id", &why)],
@@ -150,7 +159,9 @@ impl Agent {
 
     /// Hook `message`: a message was posted. Queued; never waits.
     pub(crate) fn plugin_message(&self, m: &Message) {
-        let Some(host) = &self.plugins else { return };
+        let Some(host) = self.listener(Hook::Message) else {
+            return;
+        };
         let author = match &m.author {
             Author::User => json!({"kind": "user"}),
             Author::Host => json!({"kind": "host"}),
@@ -160,9 +171,28 @@ impl Agent {
             "id": m.id.0,
             "channel": m.channel.0,
             "author": author,
-            "text": plugin::host::clip(&m.text, plugin::host::MESSAGE_CHARS),
+            "text": clip(&m.text, MESSAGE_CHARS),
             "service": m.service,
             "at": m.at.0,
         }));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::off;
+
+    #[test]
+    fn alternate_executor_can_run_blocking_hooks() {
+        let caller = std::thread::current().id();
+        let worker = futures::executor::block_on(off(|| std::thread::current().id()));
+        assert_ne!(caller, worker.unwrap());
+    }
+
+    #[tokio::test]
+    async fn blocking_hooks_leave_the_runtime_worker_free() {
+        let caller = std::thread::current().id();
+        let worker = off(|| std::thread::current().id()).await;
+        assert_ne!(caller, worker.unwrap());
     }
 }

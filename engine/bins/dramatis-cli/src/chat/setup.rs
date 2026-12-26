@@ -8,11 +8,12 @@
 use std::path::PathBuf;
 
 use anyhow::Result;
+use api::Api;
 use api::endpoints::WireApi;
 use api::error::ApiError;
-use api::home::Home;
 use api::views::{EndpointSetup, InterfaceLanguage, MonthDay};
-use api::{Api, Engine};
+use application::Engine;
+use application::home::Home;
 
 use super::show::Names;
 
@@ -83,7 +84,7 @@ pub fn corpus(home: &Home, ask: &mut dyn Ask) -> Result<Option<PathBuf>> {
         if typed.is_empty() {
             return Ok(None);
         }
-        match api::corpus::choose(&typed) {
+        match application::corpus::choose(&typed) {
             Ok(path) => {
                 home.set_chosen_corpus(&path)?;
                 return Ok(Some(path));
@@ -378,12 +379,12 @@ pub(super) async fn avatar_step(engine: &Engine, names: &Names, ask: &mut dyn As
     let Ok(bytes) = std::fs::read(&typed) else {
         return ask.say(&names.text("cli.first.avatar.unreadable"));
     };
-    let Some(ext) = api::media::image_ext(&bytes) else {
+    let Some(ext) = media::image_ext(&bytes) else {
         return ask.say(&names.text("cli.first.avatar.invalid"));
     };
     let image = api::views::ImagePart {
-        mime: api::media::image_mime(ext).to_owned(),
-        data_base64: api::media::base64_encode(&bytes),
+        mime: media::image_mime(ext).to_owned(),
+        data_base64: media::base64_encode(&bytes),
     };
     match engine.set_user_avatar(Some(image)).await {
         Ok(_) => {}
