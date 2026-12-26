@@ -7,8 +7,8 @@ use std::path::PathBuf;
 
 #[test]
 fn export_bindings() {
-    let path =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../frontend/ui/src/api/gen.ts");
+    let path = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("run with cargo test"))
+        .join("../../../frontend/ui/src/api/gen.ts");
     api::export_bindings(&path).expect("export TypeScript bindings");
     let first = std::fs::read_to_string(&path).unwrap();
     api::export_bindings(&path).unwrap();

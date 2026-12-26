@@ -41,7 +41,8 @@ fn with_example(
 ) -> (Env, Arc<plugin::Host>, tempdir::Dir) {
     let dir = tempdir::Dir::new();
     let plugins = dir.0.join("plugins");
-    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../examples/plugins/dice");
+    let src = Path::new(&std::env::var_os("CARGO_MANIFEST_DIR").expect("run with cargo test"))
+        .join("../../../examples/plugins/dice");
     copy_dir(&src, &plugins.join("dice"));
     let manifest = plugins.join("dice/plugin.toml");
     let text = std::fs::read_to_string(&manifest).unwrap();

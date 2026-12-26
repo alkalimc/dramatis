@@ -8,11 +8,9 @@ use llm::*;
 use serde_json::{Value, json};
 
 fn fixture(name: &str) -> Vec<u8> {
-    std::fs::read(format!(
-        "{}/tests/fixtures/{name}",
-        env!("CARGO_MANIFEST_DIR")
-    ))
-    .unwrap()
+    // Cargo sets the package working directory for each test invocation.
+    // A compiled-in path may refer to a different (or removed) checkout.
+    std::fs::read(std::path::Path::new("tests/fixtures").join(name)).unwrap()
 }
 
 fn endpoint(protocol: Protocol) -> Endpoint {

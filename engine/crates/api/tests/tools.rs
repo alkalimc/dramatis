@@ -32,7 +32,8 @@ fn render() -> String {
 
 #[test]
 fn tool_schemas_match_snapshot() {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/tools.snapshot.json");
+    let path = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("run with cargo test"))
+        .join("tests/tools.snapshot.json");
     let now = render();
     assert_eq!(
         now,

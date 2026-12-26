@@ -38,7 +38,8 @@ fn copy_dir(from: &Path, to: &Path) {
 }
 
 fn example(dir: &Path, py: &str) {
-    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../examples/plugins/dice");
+    let src = Path::new(&std::env::var_os("CARGO_MANIFEST_DIR").expect("run with cargo test"))
+        .join("../../../examples/plugins/dice");
     let dst = dir.join("dice");
     copy_dir(&src, &dst);
     let manifest = std::fs::read_to_string(dst.join("plugin.toml")).unwrap();
