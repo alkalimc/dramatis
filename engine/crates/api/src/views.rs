@@ -109,7 +109,7 @@ pub struct PluginInfo {
     pub name: String,
     pub version: String,
     pub description: String,
-    /// The hooks it takes: `prompt`, `tool_result`, `message`.
+    /// Hook names declared by the plugin.
     pub hooks: Vec<String>,
     /// The tools it adds, by the names the model sees.
     pub tools: Vec<String>,
