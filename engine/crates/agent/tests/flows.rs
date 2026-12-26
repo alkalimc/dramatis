@@ -3762,6 +3762,24 @@ async fn one_named_person_is_a_talk_offer_never_a_group() {
 // ---- the tool set: retrieval over two messages, ids, reading, reminders, group limits ----
 
 #[tokio::test]
+async fn a_new_question_does_not_inherit_the_previous_topic() {
+    let e = env(WireApi::Responses);
+    let ch = direct(&e, "ann");
+    e.agent.post(ch, "forge blade steel", None).unwrap();
+    e.fake.push([say("a")]);
+    e.agent
+        .send(ch, "asteroids orbit distant planets silently", None)
+        .await
+        .unwrap();
+    let entry = list(&e.fake.json()[0]).last().unwrap().to_string();
+    assert!(
+        !entry.contains("hammered the blade at the forge"),
+        "{entry}"
+    );
+    assert!(entry.contains("Nothing came back for this."), "{entry}");
+}
+
+#[tokio::test]
 async fn a_follow_up_is_searched_with_the_message_before_it() {
     let e = env(WireApi::Responses);
     let ch = direct(&e, "ann");

@@ -160,6 +160,9 @@ pub struct Agent {
 
 impl Agent {
     pub fn new(parts: Parts) -> Result<Self> {
+        // The library and chat hold separate connections. Both can use the
+        // same immutable retrieval cache, including after a save switch.
+        parts.index.warm_in_background();
         let folio = parts.index.folio();
         let manifest = folio.manifest();
         let wording = Wording::new(&manifest.wording);

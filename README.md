@@ -139,6 +139,8 @@ export DRAMATIS_FOLIO=/path/to/mywiki.folio
 ./engine/target/release/dramatis-cli bench
 ```
 
+Search defaults to local Auto ranking. On normalized Jieba corpora it combines word and overlapping bigram matches for Chinese questions, while preserving alias filters and title navigation. Chat and the library share an in-memory cache built in the background. During warm-up they can still search the original FTS5 index. The standalone search command prepares the cache on demand, which can add several seconds. Use `search "query terms" --mode lexical` for the FTS5 baseline.
+
 ## Saves and version upgrades
 
 Each save is a SQLite file in `$DRAMATIS_HOME/saves/`. SQLCipher encryption is optional. Keep the password safe because it cannot be recovered. The save contains messages, memories, relationships, events, settings and session data. The engine can rebuild prompt caches from the current corpus and conversation history.

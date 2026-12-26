@@ -320,8 +320,14 @@ impl Corpus {
     /// Run against the retrieval index, building it first if nobody has yet.
     pub fn with_index<R>(&self, f: impl FnOnce(&Index) -> index::Result<R>) -> ApiResult<R> {
         let slot = self.index.get_or_init(|| {
-            Index::open(&self.path, self.retrieve.clone())
-                .map(Mutex::new)
+            // Lists render hits only. The reader asks for context via get(id, around).
+            let mut params = self.retrieve.clone();
+            params.neighbours = 0;
+            Index::open(&self.path, params)
+                .map(|index| {
+                    index.warm_in_background();
+                    Mutex::new(index)
+                })
                 .map_err(|e| e.to_string())
         });
         let index = slot.as_ref().map_err(|detail| ApiError::Io {

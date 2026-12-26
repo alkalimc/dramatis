@@ -535,16 +535,19 @@ impl Agent {
         }))
     }
 
-    /// What the automatic search looks for: the user's latest message with the user's one
-    /// before it in this channel (`before` is the latest one's id), so a follow-up such as
-    /// "and him?" still finds what the thread is about. The earlier message is cut short so
-    /// it cannot outweigh the latest.
+    /// Use the latest message alone once it supplies enough retrieval terms.
+    /// Short follow-ups such as "and him?" can borrow the preceding user turn.
     pub(crate) fn retrieval_query(
         &self,
         ch: ChannelId,
         latest: &str,
         before: Option<MessageId>,
     ) -> Result<String> {
+        // Repeated tokens should not make a short follow-up look self-contained.
+        let terms = self.ix().segmenter().segment_for_query(latest);
+        if terms.iter().collect::<HashSet<_>>().len() >= 5 {
+            return Ok(latest.to_owned());
+        }
         let earlier = message::history(&self.db(), ch, before, 16)?
             .into_iter()
             .rev()

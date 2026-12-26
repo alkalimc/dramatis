@@ -109,7 +109,7 @@ pub struct Retrieve {
 
 impl Default for Retrieve {
     fn default() -> Self {
-        Self { low_hits: 3 }
+        Self { low_hits: 5 }
     }
 }
 
