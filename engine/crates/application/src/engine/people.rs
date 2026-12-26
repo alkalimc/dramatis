@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet};
 use world::{bond, channel};
 
 use super::{ActiveSave, Engine, io};
+use crate::corpus::Portrait;
 use api::error::{ApiError, ApiResult};
 use api::events::{ModeChanged, RosterChanged};
 use api::port::Event;
@@ -338,18 +339,27 @@ impl ActiveSave<'_> {
     }
 }
 
+impl Portrait {
+    fn key(&self) -> media::CacheKey {
+        match self.crop {
+            Some(square) => media::CacheKey::avatar_square(&self.url, square),
+            None => media::CacheKey::avatar(&self.url),
+        }
+    }
+}
+
 impl Engine {
-    /// The portrait from the cache, else fetched by page title from the source site.
+    /// The portrait from the cache, else fetched from the source site.
     /// Offline, or no pattern in the corpus: `None`, and the UI draws a letter block.
     pub(crate) async fn avatar_impl(&self, person: &PersonId) -> ApiResult<Option<MediaFile>> {
         let c = self.corpus()?;
         let p = c.person(&person.0).ok_or(ApiError::NotFound)?;
-        self.cached_avatar(c.avatar_url(&p.primary_page)).await
+        self.cached_avatar(c.portrait(p)).await
     }
 
     /// The host's picture: the corpus's `host_avatar_url`, cached like a person's.
     pub(crate) async fn host_avatar_impl(&self) -> ApiResult<Option<MediaFile>> {
-        self.cached_avatar(self.corpus.as_ref().and_then(|c| c.host_avatar_url()))
+        self.cached_avatar(self.corpus.as_ref().and_then(|c| c.host_portrait()))
             .await
     }
 
@@ -357,25 +367,30 @@ impl Engine {
     /// callers (a system notification) that must not touch the network.
     pub fn cached_person_avatar(&self, person: &str) -> Option<std::path::PathBuf> {
         let corpus = self.corpus.as_ref()?;
-        let page = &corpus.person(person)?.primary_page;
-        self.cached_avatar_file(corpus.avatar_url(page))
+        self.cached_avatar_file(corpus.portrait(corpus.person(person)?))
     }
 
     /// The host's picture only if it is already in the cache.
     pub fn cached_host_avatar(&self) -> Option<std::path::PathBuf> {
-        self.cached_avatar_file(self.corpus.as_ref()?.host_avatar_url())
+        self.cached_avatar_file(self.corpus.as_ref()?.host_portrait())
     }
 
-    pub(super) fn cached_avatar_file(&self, url: Option<String>) -> Option<std::path::PathBuf> {
-        self.media.get(&media::CacheKey::avatar(&url?))
+    pub(super) fn cached_avatar_file(
+        &self,
+        portrait: Option<Portrait>,
+    ) -> Option<std::path::PathBuf> {
+        self.media.get(&portrait?.key())
     }
 
     /// A missing URL must not pick up a previous corpus's cached portrait.
-    pub(super) async fn cached_avatar(&self, url: Option<String>) -> ApiResult<Option<MediaFile>> {
-        let Some(url) = url else {
+    pub(super) async fn cached_avatar(
+        &self,
+        portrait: Option<Portrait>,
+    ) -> ApiResult<Option<MediaFile>> {
+        let Some(portrait) = portrait else {
             return Ok(None);
         };
-        let key = media::CacheKey::avatar(&url);
+        let key = portrait.key();
         let file = |path: std::path::PathBuf| MediaFile {
             path: path.to_string_lossy().into_owned(),
         };
@@ -389,11 +404,22 @@ impl Engine {
         if let Some(path) = self.media.get(&key) {
             return Ok(Some(file(path)));
         }
-        let Ok(Some(bytes)) = self.ports.net.get(&url).await else {
+        let Ok(Some(bytes)) = self.ports.net.get(&portrait.url).await else {
             return Ok(None);
         };
-        let Ok(ext) = media::picture::validated_extension(&bytes) else {
-            return Ok(None);
+        let (ext, bytes) = match portrait.crop {
+            Some(square) => {
+                let Ok(png) = media::picture::avatar_square(&bytes, square) else {
+                    return Ok(None);
+                };
+                ("png", png)
+            }
+            None => {
+                let Ok(ext) = media::picture::validated_extension(&bytes) else {
+                    return Ok(None);
+                };
+                (ext, bytes)
+            }
         };
         let path = self.media.put(&key, ext, &bytes).map_err(io)?;
         Ok(Some(file(path)))

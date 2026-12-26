@@ -113,6 +113,18 @@ impl FileStamp {
 
 const REOPEN: &str = "The corpus file changed. Reopen the corpus before continuing.";
 
+#[derive(Clone, serde::Deserialize)]
+pub(crate) struct Portrait {
+    pub url: String,
+    pub crop: Option<[u32; 3]>,
+}
+
+impl Portrait {
+    fn plain(url: String) -> Self {
+        Self { url, crop: None }
+    }
+}
+
 pub struct Corpus {
     file_stamp: BuildStamp,
     pub(crate) manifest: Manifest,
@@ -128,6 +140,7 @@ pub struct Corpus {
     coldstart: Vec<(String, String)>,
     revision_url_pattern: String,
     avatar_url_pattern: String,
+    portraits: HashMap<String, Portrait>,
     player_avatar_pattern: String,
     host_avatar_pattern: String,
 }
@@ -242,9 +255,29 @@ impl Corpus {
             .manifest_string("host_avatar_url")?
             .unwrap_or_default();
 
-        let extensions = folio
-            .extensions()
-            .unwrap_or_default()
+        let extensions = folio.extensions().unwrap_or_default();
+        let mut portraits = HashMap::new();
+        if let Some(ext) = extensions
+            .get("sermo-avatars")
+            .filter(|e| e.version.get() == 1)
+        {
+            for (id, record) in &ext.persons {
+                if let Ok(portrait) = serde_json::from_value::<Portrait>(record.clone().into())
+                    && by_id.contains_key(id)
+                    && portrait.url.starts_with("https://")
+                    && !portrait
+                        .url
+                        .chars()
+                        .any(|c| c.is_control() || c.is_whitespace())
+                    && portrait
+                        .crop
+                        .is_none_or(|[_, _, side]| (1..=2048).contains(&side))
+                {
+                    portraits.insert(id.clone(), portrait);
+                }
+            }
+        }
+        let extensions = extensions
             .into_iter()
             .map(|(k, e)| (k, e.version.get()))
             .collect();
@@ -272,6 +305,7 @@ impl Corpus {
             coldstart,
             revision_url_pattern,
             avatar_url_pattern,
+            portraits,
             player_avatar_pattern,
             host_avatar_pattern,
         })
@@ -377,28 +411,36 @@ impl Corpus {
             .replace("{page}", &page.replace(' ', "_"))
     }
 
-    /// Where a person's avatar lives on the source site, from the optional manifest key
-    /// `avatar_url_pattern`; `None` without one. `{page}` stands for the page title (spaces
+    /// Use a direct portrait when provided, otherwise expand the optional manifest
+    /// `avatar_url_pattern`. `{page}` stands for the page title (spaces
     /// as underscores). MediaWiki upload hosts store a file under a path built from the md5
     /// of its name, so `{md5_1}` and `{md5_2}` stand for the first one and two hex digits of
     /// that hash, taken over the last path segment once `{page}` is filled in. The segment is
     /// percent-encoded after hashing.
-    pub(crate) fn avatar_url(&self, page: &str) -> Option<String> {
-        (!self.avatar_url_pattern.is_empty()).then(|| expand_avatar(&self.avatar_url_pattern, page))
+    pub(crate) fn portrait(&self, person: &Person) -> Option<Portrait> {
+        self.portraits.get(&person.id).cloned().or_else(|| {
+            (!self.avatar_url_pattern.is_empty()).then(|| {
+                Portrait::plain(expand_avatar(
+                    &self.avatar_url_pattern,
+                    &person.primary_page,
+                ))
+            })
+        })
     }
 
     /// Where the player's default picture lives, from the optional manifest key
     /// `player_avatar_url`: a full URL in the same form as `avatar_url_pattern` (the hash
     /// placeholders work; there is no page title). `None` without one.
-    pub(crate) fn player_avatar_url(&self) -> Option<String> {
+    pub(crate) fn player_portrait(&self) -> Option<Portrait> {
         (!self.player_avatar_pattern.is_empty())
-            .then(|| expand_avatar(&self.player_avatar_pattern, ""))
+            .then(|| Portrait::plain(expand_avatar(&self.player_avatar_pattern, "")))
     }
 
     /// Where the host's picture lives, from the optional manifest key `host_avatar_url`, in
     /// the same form as `player_avatar_url`. `None` without one.
-    pub(crate) fn host_avatar_url(&self) -> Option<String> {
-        (!self.host_avatar_pattern.is_empty()).then(|| expand_avatar(&self.host_avatar_pattern, ""))
+    pub(crate) fn host_portrait(&self) -> Option<Portrait> {
+        (!self.host_avatar_pattern.is_empty())
+            .then(|| Portrait::plain(expand_avatar(&self.host_avatar_pattern, "")))
     }
 
     /// The first line of a person's profile text, if the corpus has a profile unit for them.

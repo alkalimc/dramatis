@@ -1210,6 +1210,52 @@ async fn avatars_are_fetched_once_and_degrade_offline() {
 }
 
 #[tokio::test]
+async fn portrait_overrides_are_scoped_by_person_version_and_crop() {
+    fn images(version: u16) -> TempFolio {
+        let ext = serde_json::json!({"sermo-avatars": {
+            "version": version, "defaults": {}, "persons": {
+                "amy": {"url": "https://cdn.example/card.png", "crop": [0, 0, 1]},
+                "kal": {"url": "https://cdn.example/kal.png"},
+                "bad": {"url": "https://cdn.example/card.png", "crop": [0, 0, 0]},
+                "unsafe": {"url": "file:///local"}
+            }
+        }});
+        let mut b = Builder::new()
+            .manifest("avatar_url_pattern", r#""https://img.example/{page}.png""#)
+            .manifest("extensions", &ext.to_string());
+        for who in ["amy", "kal", "bad", "unsafe", "other"] {
+            b.person(who, None);
+        }
+        b.finish()
+    }
+    let net = Arc::new(Net(
+        Some(media::base64_decode(PNG_1X1).unwrap()),
+        Mutex::new(0),
+    ));
+    let r = rig_over(images(1), net.clone(), "");
+    let e = &r.engine;
+    let card = "https://cdn.example/card.png";
+    let file = e.avatar(id("amy")).await.unwrap().unwrap();
+    let key = media::CacheKey::avatar_square(card, [0, 0, 1]);
+    assert_eq!(e.media.get(&key), Some(file.path.clone().into()));
+    assert_eq!(e.cached_person_avatar("amy"), e.media.get(&key));
+    assert_eq!(e.avatar(id("amy")).await.unwrap(), Some(file));
+    assert_eq!(*net.1.lock().unwrap(), 1);
+    assert!(e.media.get(&media::CacheKey::avatar(card)).is_none());
+    assert_ne!(key, media::CacheKey::avatar_square(card, [1, 0, 1]));
+    let url = |engine: &Engine, who: &str| {
+        let c = engine.corpus().unwrap();
+        c.portrait(c.person(who).unwrap()).unwrap().url
+    };
+    assert_eq!(url(e, "kal"), "https://cdn.example/kal.png");
+    for who in ["bad", "unsafe", "other"] {
+        assert_eq!(url(e, who), format!("https://img.example/{who}.png"));
+    }
+    let newer = rig_over(images(2), net, "");
+    assert_eq!(url(&newer.engine, "amy"), "https://img.example/amy.png");
+}
+
+#[tokio::test]
 async fn a_truncated_host_avatar_is_retried_before_the_first_cache_hit() {
     struct RetryNet(Mutex<u32>);
 

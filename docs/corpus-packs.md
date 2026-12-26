@@ -138,6 +138,7 @@ cargo run --locked --manifest-path engine/Cargo.toml --release -p sermo-cli -- c
 - `source_url`, `history_url`: `{page}` is replaced with the page title.
 - `revision_url`: `{page}` and `{revid}` are replaced.
 - `avatar_url`: `{page}` (spaces replaced by `_`), plus `{md5_1}` and `{md5_2}` for MediaWiki hashed upload directories (first 1 and 2 hex digits of the MD5 of the final filename segment, e.g. `https://media.example.org/{md5_1}/{md5_2}/Avatar_{page}.png`). `player_avatar_url` and `host_avatar_url` support `{md5_1}`/`{md5_2}` without `{page}`.
+- For content-addressed uploads or rectangular portraits, set `extensions={"sermo-avatars": Extension(1, persons={"Alice": {"url": "https://media.example.org/card.png", "crop": [20, 20, 160]}})}`. Each roster ID may supply a direct HTTPS URL and an optional square crop in source pixels `[left, top, side]` (side 1–2048). The client caches the crop as a PNG for both chat and notifications. Omit `crop` to keep the original. People without a valid override and clients without this extension use `avatar_url`. Builds require only the metadata. First display needs access to the image host.
 
 ### Enumerating pages (`SeedSet` and `Wiki`)
 

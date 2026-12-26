@@ -115,7 +115,7 @@ impl Engine {
         let user = match user {
             Some((_, bytes)) => Some(Face::Bytes(bytes)),
             None => self
-                .cached_avatar_file(self.corpus.as_ref().and_then(|c| c.player_avatar_url()))
+                .cached_avatar_file(self.corpus.as_ref().and_then(|c| c.player_portrait()))
                 .map(Face::File),
         };
         Some(GroupFaces {
@@ -145,7 +145,7 @@ impl Engine {
                 path: format!("data:{mime};base64,{}", media::base64_encode(&bytes)),
             }));
         }
-        self.cached_avatar(self.corpus.as_ref().and_then(|c| c.player_avatar_url()))
+        self.cached_avatar(self.corpus.as_ref().and_then(|c| c.player_portrait()))
             .await
     }
 }

@@ -80,6 +80,13 @@ impl CacheKey {
         }
     }
 
+    pub fn avatar_square(url: &str, [x, y, side]: [u32; 3]) -> Self {
+        Self {
+            bucket: Bucket::Avatar,
+            stem: stem(&["avatar-square-v1", url, &format!("{x},{y},{side}")]),
+        }
+    }
+
     pub fn speech(profile: &Profile, model: &str, voice: Option<&str>, text: &str) -> Self {
         Self {
             bucket: Bucket::Speech,

@@ -57,6 +57,25 @@ pub fn validated_extension(bytes: &[u8]) -> Result<&'static str, ReadError> {
     checked(bytes).map(|(ext, _)| ext)
 }
 
+/// Crop a square before the UI and notifications apply their masks.
+/// Decode with the usual limits and keep transparent edges.
+pub fn avatar_square(bytes: &[u8], [x, y, side]: [u32; 3]) -> Result<Vec<u8>, ReadError> {
+    let (_, image) = checked(bytes)?;
+    if side == 0
+        || side > 2048
+        || side > image.width().saturating_sub(x)
+        || side > image.height().saturating_sub(y)
+    {
+        return Err(ReadError::Invalid);
+    }
+    let mut out = Cursor::new(Vec::new());
+    image
+        .crop_imm(x, y, side, side)
+        .write_to(&mut out, ImageFormat::Png)
+        .map_err(|_| ReadError::Invalid)?;
+    Ok(out.into_inner())
+}
+
 /// Read at most one byte beyond the limit even if a chosen file grows.
 pub fn read(path: &Path) -> Result<(&'static str, Vec<u8>), ReadError> {
     let metadata = path.metadata().map_err(|_| ReadError::Read)?;
@@ -231,6 +250,28 @@ mod tests {
         let bytes = crate::base64_decode(&image.data_base64).unwrap();
         let img = decode(&bytes).unwrap();
         (img.width(), img.height())
+    }
+
+    #[test]
+    fn avatar_crop_preserves_alpha_and_rejects_out_of_bounds_squares() {
+        let source = RgbaImage::from_fn(3, 5, |x, y| image::Rgba([x as u8, y as u8, 0, 77]));
+        let mut bytes = Vec::new();
+        source
+            .write_to(&mut Cursor::new(&mut bytes), ImageFormat::Png)
+            .unwrap();
+        let png = avatar_square(&bytes, [1, 2, 2]).unwrap();
+        let result = decode(&png).unwrap().to_rgba8();
+        assert_eq!(result.dimensions(), (2, 2));
+        assert_eq!(result.get_pixel(1, 1), source.get_pixel(2, 3));
+        for square in [
+            [0, 0, 0],
+            [0, 4, 2],
+            [2, 0, 2],
+            [u32::MAX, 0, 1],
+            [0, 0, u32::MAX],
+        ] {
+            assert_eq!(avatar_square(&bytes, square), Err(ReadError::Invalid));
+        }
     }
 
     #[test]
