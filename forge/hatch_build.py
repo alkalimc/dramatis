@@ -9,16 +9,16 @@ from hatchling.builders.hooks.plugin.interface import BuildHookInterface
 class CompilerSources(BuildHookInterface):
     def initialize(self, version, build_data):
         compiler = Path(self.root) / "compiler"
-        if not (compiler / "spkc_compiler" / "cli.py").is_file() or not (
+        if not (compiler / "origo_compiler" / "cli.py").is_file() or not (
             compiler / "LICENSE"
         ).is_file():
             raise FileNotFoundError(
-                "Missing Forge compiler source. From the Dramatis repository run "
+                "Missing Forge compiler source. From the Sermo repository run "
                 "'git submodule update --init -- forge/compiler'."
             )
 
         # Read metadata without running compiler code in the build environment.
-        source = compiler / "spkc_compiler" / "__init__.py"
+        source = compiler / "origo_compiler" / "__init__.py"
         versions = [
             ast.literal_eval(stmt.value)
             for stmt in ast.parse(source.read_text(encoding="utf-8")).body

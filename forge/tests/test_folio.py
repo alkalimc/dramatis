@@ -13,11 +13,11 @@ import pytest
 
 from conftest import KNOWN_TERM, build
 
-from dramatis_forge import corpus, segment
-from dramatis_forge.archive import Archive
-from dramatis_forge.folio import FOLIO_FORMAT_VERSION, Folio
-from dramatis_forge.pack import PersonSource
-from dramatis_forge.params import Params
+from sermo_forge import corpus, segment
+from sermo_forge.archive import Archive
+from sermo_forge.folio import FOLIO_FORMAT_VERSION, Folio
+from sermo_forge.pack import PersonSource
+from sermo_forge.params import Params
 
 
 def manifest(path: Path) -> dict:
@@ -193,11 +193,11 @@ def test_bigram_segmenter_on_cjk_placeholders():
 
 
 def test_contract_folio(built):
-    """Always checks the shape; with DRAMATIS_CONTRACT_OUT set, also exports the folio
+    """Always checks the shape; with SERMO_CONTRACT_OUT set, also exports the folio
     for the engine's contract tests (`engine/crates/{folio,index}/tests/contract.rs`)."""
     m = manifest(built.folio)
     assert {"format_version", "requires", "segmenter", "stopwords", "chunk_count"} <= set(m)
-    out = os.environ.get("DRAMATIS_CONTRACT_OUT")
+    out = os.environ.get("SERMO_CONTRACT_OUT")
     if out:
         target = Path(out)
         target.parent.mkdir(parents=True, exist_ok=True)

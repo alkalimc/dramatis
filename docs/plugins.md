@@ -2,7 +2,7 @@
 
 [Client setup](../README.md) · [Development](development.md) · [Corpus packs](corpus-packs.md)
 
-A plugin is an external program that `dramatis` starts on demand and talks to over UTF-8 JSON lines (`stdin` / `stdout`). A plugin can:
+A plugin is an external program that `sermo` starts on demand and talks to over UTF-8 JSON lines (`stdin` / `stdout`). A plugin can:
 
 - append context lines to a user-started turn (`prompt`),
 - expose custom tools to the host, to character sessions, or to both (`tool`),
@@ -13,15 +13,15 @@ The host runs plugins as child processes under your account. Enable only program
 
 ## Quickstart
 
-Copy the working reference plugin (`examples/plugins/dice/`) into `$DRAMATIS_HOME/plugins/` (default `~/.dramatis/plugins/`):
+Copy the working reference plugin (`examples/plugins/dice/`) into `$SERMO_HOME/plugins/` (default `~/.sermo/plugins/`):
 
 ```sh
-mkdir -p ~/.dramatis/plugins
-cp -r examples/plugins/dice ~/.dramatis/plugins/dice
+mkdir -p ~/.sermo/plugins
+cp -r examples/plugins/dice ~/.sermo/plugins/dice
 # On Windows, edit plugin.toml so command = ["python", "dice.py"]
 ```
 
-Plugins start **disabled**. Enable `dice` in **Settings → Plugins** in the desktop app, or create `~/.dramatis/plugins/enabled.toml` if you only use the terminal client:
+Plugins start **disabled**. Enable `dice` in **Settings → Plugins** in the desktop app, or create `~/.sermo/plugins/enabled.toml` if you only use the terminal client:
 
 ```toml
 enabled = ["dice"]
@@ -36,7 +36,7 @@ Any language that can read lines from `stdin` and flush lines to `stdout` works:
 1. Read one UTF-8 line from `stdin` and parse it as JSON. Exit cleanly when `stdin` closes.
 2. If the object has **no `id`**, it is a notification (`message`) — handle it and write nothing back.
 3. Otherwise dispatch on `method` (`initialize`, `prompt`, `tool`, `tool_result`), write `{"id": <id>, "result": ...}\n` (or `{"id": <id>, "error": {"message": "..."}}\n`), and **flush `stdout` immediately**.
-4. Send all diagnostics to `stderr` (`$DRAMATIS_HOME/logs/plugin-<name>.log`), never `stdout`.
+4. Send all diagnostics to `stderr` (`$SERMO_HOME/logs/plugin-<name>.log`), never `stdout`.
 
 ## Protocol overview
 
@@ -52,7 +52,7 @@ The host rejects requests over **48 KiB** before sending them. Replies over **64
 
 ## Directory layout and manifest (`plugin.toml`)
 
-Each plugin lives in `$DRAMATIS_HOME/plugins/<name>/` (dot-prefixed folders are ignored; directory changes are rescanned every second):
+Each plugin lives in `$SERMO_HOME/plugins/<name>/` (dot-prefixed folders are ignored; directory changes are rescanned every second):
 
 ```text
 plugins/
@@ -102,7 +102,7 @@ The four-second limit applies independently to each `prompt` invocation and each
 Immediately after spawning, the engine sends `initialize` and waits up to **3 seconds**:
 
 ```json
-{"id": 1, "method": "initialize", "params": {"protocol": 1, "app": "dramatis", "version": "1.2.0", "plugin": "dice"}}
+{"id": 1, "method": "initialize", "params": {"protocol": 1, "app": "sermo", "version": "1.2.0", "plugin": "dice"}}
 {"id": 1, "result": {}}
 ```
 
@@ -134,7 +134,7 @@ Notifications omit `id` and must not be answered:
 The child process starts with a cleared environment containing only:
 
 - System essentials: `PATH`, `PATHEXT`, `SystemRoot`, `SYSTEMROOT`, `TEMP`, `TMP`, `TMPDIR`, `LANG`, `LC_ALL`
-- Plugin metadata: `DRAMATIS_PLUGIN_DIR` (absolute path to the plugin folder) and `DRAMATIS_PLUGIN_NAME`
+- Plugin metadata: `SERMO_PLUGIN_DIR` (absolute path to the plugin folder) and `SERMO_PLUGIN_NAME`
 
 User variables (`HOME`, `USERPROFILE`, `PYTHONPATH`, `VIRTUAL_ENV`, `APPDATA`, etc.) are **not** inherited.
 
@@ -211,15 +211,15 @@ The Cargo workspace requires `engine/core`. The [portable checks](development.md
 ## Practical tips and debugging
 
 - **Unbuffered UTF-8 stdio**: buffered `stdout` is the #1 cause of timeouts. Always flush after writing each line. In Python, call `sys.stdin.reconfigure(encoding="utf-8")` and `sys.stdout.reconfigure(encoding="utf-8")` at startup so Windows does not default to a legacy code page.
-- **Virtual environments & local binaries**: because `HOME` and `VIRTUAL_ENV` are stripped, point `command` directly at a relative interpreter inside your plugin directory (e.g. `[".venv/bin/python", "main.py"]` on Unix or `[".venv/Scripts/python.exe", "main.py"]` on Windows) and resolve data files through `os.environ["DRAMATIS_PLUGIN_DIR"]`.
+- **Virtual environments & local binaries**: because `HOME` and `VIRTUAL_ENV` are stripped, point `command` directly at a relative interpreter inside your plugin directory (e.g. `[".venv/bin/python", "main.py"]` on Unix or `[".venv/Scripts/python.exe", "main.py"]` on Windows) and resolve data files through `os.environ["SERMO_PLUGIN_DIR"]`.
 - **Windows commands**: Python is usually `python` rather than `python3` on `PATH`; child processes launch with `CREATE_NO_WINDOW` so no console window flashes.
 - **Smoke-test from a shell**: pipe lines directly into your script before enabling it in the app:
 
   ```sh
   printf '%s\n%s\n' \
-    '{"id":1,"method":"initialize","params":{"protocol":1,"app":"dramatis","version":"1.2.0","plugin":"dice"}}' \
+    '{"id":1,"method":"initialize","params":{"protocol":1,"app":"sermo","version":"1.2.0","plugin":"dice"}}' \
     '{"id":2,"method":"tool","params":{"tool":"roll","arguments":{"sides":6,"count":2},"context":{"channel":{"id":1,"kind":"direct"},"persons":["ann"]}}}' \
     | python3 examples/plugins/dice/dice.py
   ```
 
-- **Logs and reference tests**: check `$DRAMATIS_HOME/logs/plugin-<name>.log` (reset on each process start). For edge cases, read `examples/plugins/dice/` alongside the integration suites in `engine/crates/plugin/tests/hooks.rs` and `engine/crates/agent/tests/plugins.rs`.
+- **Logs and reference tests**: check `$SERMO_HOME/logs/plugin-<name>.log` (reset on each process start). For edge cases, read `examples/plugins/dice/` alongside the integration suites in `engine/crates/plugin/tests/hooks.rs` and `engine/crates/agent/tests/plugins.rs`.

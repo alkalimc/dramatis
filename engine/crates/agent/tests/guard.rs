@@ -18,7 +18,7 @@ const WRAPUP_JSON: &str = r#"{"facts":[],"hurt":{},"summary":""}"#;
 const PLAIN: &str = "Cooler water works better, and a little patience.";
 
 fn diagnostics(e: &Env) -> String {
-    std::fs::read_to_string(e._dir.0.join("logs/dramatis.log")).unwrap_or_default()
+    std::fs::read_to_string(e._dir.0.join("logs/sermo.log")).unwrap_or_default()
 }
 
 fn meter(e: &Env) -> usize {

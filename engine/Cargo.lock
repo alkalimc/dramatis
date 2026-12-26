@@ -1172,7 +1172,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "dramatis"
+name = "sermo"
 version = "1.2.0"
 dependencies = [
  "api",
@@ -1196,7 +1196,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "dramatis-cli"
+name = "sermo-cli"
 version = "1.2.0"
 dependencies = [
  "agent",
@@ -1222,7 +1222,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "dramatis-migrate"
+name = "sermo-migrate"
 version = "1.2.0"
 dependencies = [
  "anyhow",

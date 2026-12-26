@@ -162,7 +162,7 @@ fn failure(e: &Error) -> ActivityFailure {
 }
 
 fn cache_key(segment: SegmentId) -> String {
-    format!("dramatis-{segment}")
+    format!("sermo-{segment}")
 }
 
 /// Weekday keys of the corpus wording, Monday first.

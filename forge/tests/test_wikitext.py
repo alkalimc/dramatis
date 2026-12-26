@@ -5,8 +5,8 @@ from __future__ import annotations
 
 import pytest
 
-from dramatis_forge.pack import InlineRules
-from dramatis_forge.wikitext import (
+from sermo_forge.pack import InlineRules
+from sermo_forge.wikitext import (
     Cleaner,
     find_header,
     header_rows,
@@ -169,7 +169,7 @@ HIDDEN_ROW_TABLE = """{|
 
 def test_a_comment_closing_on_a_row_marker_does_not_glue_rows():
     """The closer of a hidden row often shares a line with the next live row's marker."""
-    from dramatis_forge.wikitext import iter_tables, table_grid, table_rows
+    from sermo_forge.wikitext import iter_tables, table_grid, table_rows
     [table] = list(iter_tables(HIDDEN_ROW_TABLE))
     assert table_rows(table) == [["Ann", "Anne Smith"], ["Cy", "Cyrus Hale"]]
     rows = [[c.text for c in row] for row in table_grid(table)]
@@ -180,7 +180,7 @@ def test_a_commented_out_heading_is_not_a_section(clean):
     body = "intro text that is long enough to keep\n== Shown ==\nvisible words that are long enough\n<!-- == Hidden ==\nsecret words that readers never see on the page -->\n"
     paths = [s["path"] for s in clean.split_sections(body)]
     assert ("Hidden",) not in paths and ("Shown",) in paths
-    from dramatis_forge.wikitext import top_sections
+    from sermo_forge.wikitext import top_sections
     assert list(top_sections("== A ==\nx\n<!-- == B ==\ny -->")) == ["A"]
 
 

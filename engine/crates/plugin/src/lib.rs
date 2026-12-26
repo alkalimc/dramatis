@@ -1,6 +1,6 @@
 //! Plugins: separate programs that add to a conversation through a small JSON protocol.
 //!
-//! A plugin is a folder `$DRAMATIS_HOME/plugins/<name>/` with a `plugin.toml` ([`manifest`])
+//! A plugin is a folder `$SERMO_HOME/plugins/<name>/` with a `plugin.toml` ([`manifest`])
 //! and whatever it runs. It is off until the user turns it on (the list is
 //! `plugins/enabled.toml`). Enabled, it is started on first use as a child process and
 //! spoken to in lines of JSON over its stdin and stdout ([`process`]). The hooks

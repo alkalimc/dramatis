@@ -441,10 +441,28 @@ impl Engine {
         let Some(c) = &self.corpus else {
             return Wording::default();
         };
-        let entries = match self.home.interface_language().unwrap_or_default() {
+        let mut entries = match self.home.interface_language().unwrap_or_default() {
             InterfaceLanguage::Corpus => c.manifest.wording.clone(),
             InterfaceLanguage::English => english_entries(&c.manifest.wording),
         };
+        // Older archives include the former client name. Update only UI labels
+        // in the returned copy, never corpus text, character names or prompts.
+        for key in ["menu.app", "cli.about.title", "cli.banner"] {
+            if let Some(label) = entries.get_mut(key) {
+                if label == "Dramatis" {
+                    *label = "Sermo".into();
+                } else if label.starts_with("Dramatis {version}")
+                    || label.starts_with("dramatis {version}")
+                {
+                    label.replace_range(.."Dramatis".len(), "Sermo");
+                }
+            }
+        }
+        for key in ["location.source.fixed", "error.invalid.home"] {
+            if let Some(hint) = entries.get_mut(key) {
+                *hint = hint.replace("DRAMATIS_HOME", "SERMO_HOME");
+            }
+        }
         Wording {
             entries,
             scene_marker: SceneMarker {

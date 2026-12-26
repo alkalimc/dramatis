@@ -26,27 +26,27 @@ The Rust workspace lives under `engine/`. Product libraries are in `crates/`, th
 
 | Change | Owner and boundary |
 | --- | --- |
-| Client contract | `api` defines commands, events, views, errors, endpoint configuration, tool schemas and service traits. The desktop library in `bins/dramatis` owns all Tauri bindings and the replaceable command handle. It derives handlers, event registration and dispatch from the same declarations as the Rust trait and event enum. |
+| Client contract | `api` defines commands, events, views, errors, endpoint configuration, tool schemas and service traits. The desktop library in `bins/sermo` owns all Tauri bindings and the replaceable command handle. It derives handlers, event registration and dispatch from the same declarations as the Rust trait and event enum. |
 | Command execution | `application::Engine` implements `api::Api`, selects the active corpus and save, and dispatches through injected ports. Database queries belong in `world` or `folio`. |
-| Files and saves | `save-store` handles the home directory, save files, cross-process leases, relocation and update settings. `dramatis-migrate` owns historical conversion steps. |
+| Files and saves | `save-store` handles the home directory, save files, cross-process leases, relocation and update settings. `sermo-migrate` owns historical conversion steps. |
 | World state | `world` owns the save schema, visibility rules, time, messages, memories, conversation logs and usage queries. List queries read related rows in batches from one snapshot. |
 | Client data | `projection` converts IDs, errors and domain values into API types. Its `messages` feature adds message metadata, retrieval and media dependencies. `media` handles image processing and the bounded local cache. |
 | Conversation | `agent` schedules turns per channel, chooses tools, manages budgets and records usage. `prompt` loads personas, assembles cached prefixes and turn text, and checks replies. |
 | Task lifetime | `agent-bridge` implements `AgentPort`, constructs the agent lazily and tracks background jobs. The application receives a command port. Clients receive only task controls and metering. A save transition holds an `AgentPause` guard until both connections have switched. A cancelled caller releases its reservation only after the blocking task finishes opening the database. |
 | Models and network | `model` resolves a profile and exposes credential access. `llm` handles wire formats, streaming and retries over `Transport`. `model-service` supplies HTTP, proxy configuration and the system keychain. |
 | Extensions | `plugin-api` separates settings management from conversation hooks. `plugin` owns manifest discovery, child processes, time limits and protocol validation. |
-| Startup | `runtime::Runtime::open` assembles the engine, bridge, system services, plugin host and shared event sink. `dramatis` owns desktop integration. `dramatis-cli` owns terminal interaction and visibility checks. |
+| Startup | `runtime::Runtime::open` assembles the engine, bridge, system services, plugin host and shared event sink. `sermo` owns desktop integration. `sermo-cli` owns terminal interaction and visibility checks. |
 | Corpus and retrieval | `folio` reads the compiled corpus. `index` searches it, `eval` scores results and `retrieval-cli` implements inspection, search, evaluation, calibration and benchmarks. |
 
 For example, the desktop and terminal clients both call `send_message`. The engine forwards the request through `AgentPort`. The bridge posts the message and schedules the reply. The agent builds the model request using `prompt`, executes tools and records the result. Both the engine and agent emit events through the same tracked `Sink`, so a later database refresh can skip messages already delivered to this client.
 
-Each client opens its own runtime in its own process. Both use the same Rust implementation and save format. The desktop adapts the API and events through Tauri in `engine/bins/dramatis/src/lib.rs`. The terminal calls the API directly in `engine/bins/dramatis-cli/src/chat/session.rs`. Its full-screen, line editor and scripted modes share the session, including confirmations, interruption and usage reporting. The terminal reads its session meter through the agent bridge.
+Each client opens its own runtime in its own process. Both use the same Rust implementation and save format. The desktop adapts the API and events through Tauri in `engine/bins/sermo/src/lib.rs`. The terminal calls the API directly in `engine/bins/sermo-cli/src/chat/session.rs`. Its full-screen, line editor and scripted modes share the session, including confirmations, interruption and usage reporting. The terminal reads its session meter through the agent bridge.
 
-The full-screen adapter in `chat/session/panel.rs` builds a view of the current channel and translates selections into session operations. `chat/tui/` owns terminal I/O, drafts, keyboard and mouse input, layout and colors. `chat/show.rs` routes streamed events to the visible conversation so arrivals elsewhere keep their unread badges. Keep domain rules in the shared engine. Run `cargo test --locked -p dramatis-cli` from `engine/` to exercise the scripted engine and in-memory terminal.
+The full-screen adapter in `chat/session/panel.rs` builds a view of the current channel and translates selections into session operations. `chat/tui/` owns terminal I/O, drafts, keyboard and mouse input, layout and colors. `chat/show.rs` routes streamed events to the visible conversation so arrivals elsewhere keep their unread badges. Keep domain rules in the shared engine. Run `cargo test --locked -p sermo-cli` from `engine/` to exercise the scripted engine and in-memory terminal.
 
 ### Forge and UI
 
-- The Python wrapper in `forge/` exposes `dramatis_forge`. The product owns the entry points, model clients, persona generator and wording keys under `forge/src/dramatis_forge/`. Use `host.py` for distribution settings and `product_commands.py` to register product-specific commands. Shared parsing, build, schema and reporting code lives in `forge/compiler/spkc_compiler/`. Editable installs search the pinned source tree. Wheels package these modules under `dramatis_forge`. Packs import the product namespace in both cases.
+- The Python wrapper in `forge/` exposes `sermo_forge`. The product owns the entry points, model clients, persona generator and wording keys under `forge/src/sermo_forge/`. Use `host.py` for distribution settings and `product_commands.py` to register product-specific commands. Shared parsing, build, schema and reporting code lives in `forge/compiler/origo_compiler/`. Editable installs search the pinned source tree. Wheels package these modules under `sermo_forge`. Packs import the product namespace in both cases.
 - The React app lives in `frontend/ui/`. See `frontend/ui/README.md` for browser fixtures and `frontend/docs/chat-ui-handoff.md` for interaction contracts. `src/api/bootstrap.ts` loads the active host. `src/store/core.ts` owns subscriptions independently of React, `src/store/history.ts` coalesces requests per channel and save, `src/store/actions.ts` issues commands, `src/store/events.ts` owns subscriptions and `src/store/reducer.ts` updates state. For an isolated browser session use `pnpm dev` from the UI directory.
 
 ### Save transitions
@@ -84,7 +84,7 @@ The full check requires a clean working tree inside each submodule and a matchin
 | --- | --- |
 | Product crates | `engine/Cargo.toml` sets release `1.2.0`. Product crates inherit it and local library references pair their path with `=1.2.0`. |
 | Shared retrieval crates | Each package in `engine/core/` declares `1.1.0`. Workspace references use `=1.1.0` and the corresponding local path. |
-| Forge | The project version and `dramatis_forge.__version__` match the product. The Hatch hook enforces `compiler-version = "1.0.0"` from `forge/pyproject.toml` and checks that compiler sources and their licence are present. |
+| Forge | The project version and `sermo_forge.__version__` match the product. The Hatch hook enforces `compiler-version = "1.0.0"` from `forge/pyproject.toml` and checks that compiler sources and their licence are present. |
 | UI | `frontend/ui/package.json` tracks the product release. It also selects the pnpm version. The UI repository owns `pnpm-lock.yaml`. |
 
 Declare every Rust dependency once in `[workspace.dependencies]` with its exact `=major.minor.patch` version (including prerelease suffixes). Consumers inherit the version with `workspace = true` and select features locally. Keep the Specta packages together. Review the release notes, update the pins, run `cargo update -p <package> --precise <version>` from `engine/` and review the lockfile. CI uses Rust 1.100.1.
@@ -109,8 +109,8 @@ For Rust checks on a host without a desktop webview, omit only the desktop binar
 
 ```sh
 cargo fmt --manifest-path engine/Cargo.toml --all --check
-cargo clippy --locked --manifest-path engine/Cargo.toml --workspace --exclude dramatis --all-targets -- -D warnings
-cargo test --locked --manifest-path engine/Cargo.toml --workspace --exclude dramatis
+cargo clippy --locked --manifest-path engine/Cargo.toml --workspace --exclude sermo --all-targets -- -D warnings
+cargo test --locked --manifest-path engine/Cargo.toml --workspace --exclude sermo
 ```
 
 For the full desktop checks, build the web resources first. Use the macOS developer tools or the Windows MSVC toolchain with WebView2 and a full Perl installation.
@@ -133,14 +133,14 @@ git -C frontend diff --exit-code -- ui/src/api/gen.ts
 The desktop binding test exports twice into a temporary directory and compares the result with `frontend/ui/src/api/gen.ts`. Normal tests leave the UI checkout untouched.
 
 ```sh
-cargo test --locked --manifest-path engine/Cargo.toml -p dramatis --test bindings
+cargo test --locked --manifest-path engine/Cargo.toml -p sermo --test bindings
 git -C frontend diff --exit-code -- ui/src/api/gen.ts
 ```
 
 After reviewing an interface change, explicitly regenerate, inspect the UI diff and update its mock and tests.
 
 ```sh
-DRAMATIS_UPDATE_BINDINGS=1 cargo test --locked --manifest-path engine/Cargo.toml -p dramatis --test bindings
+SERMO_UPDATE_BINDINGS=1 cargo test --locked --manifest-path engine/Cargo.toml -p sermo --test bindings
 git -C frontend diff -- ui/src/api/gen.ts
 ```
 
@@ -149,22 +149,22 @@ For intentional tool or wording changes regenerate the tool snapshot first, then
 ```sh
 UPDATE_SNAPSHOTS=1 cargo test --locked --manifest-path engine/Cargo.toml -p api --test tools
 (cd forge && UPDATE_SNAPSHOTS=1 .venv/bin/python -m pytest -q tests/test_wording_keys.py)
-git diff -- engine/crates/api/tests/tools.snapshot.json forge/src/dramatis_forge/wording_keys.txt
+git diff -- engine/crates/api/tests/tools.snapshot.json forge/src/sermo_forge/wording_keys.txt
 ```
 
 ## macOS code signing
 
-A stable signing identity can reduce repeated Keychain prompts across local builds. In Keychain Access, use Certificate Assistant to create a local **Code Signing** certificate. The example assumes a certificate named `dramatis` and a completed frontend build. Verify the identity before signing.
+A stable signing identity can reduce repeated Keychain prompts across local builds. In Keychain Access, use Certificate Assistant to create a local **Code Signing** certificate. The example assumes a certificate named `sermo` and a completed frontend build. Verify the identity before signing. For an existing installation, substitute the original signing identity. The CLI signing identifier and desktop bundle identifier stay stable across the rename.
 
 ```sh
 security find-identity -p codesigning
-cargo build --locked --manifest-path engine/Cargo.toml --release -p dramatis-cli
-codesign --force --sign dramatis --identifier dramatis.cli engine/target/release/dramatis-cli
+cargo build --locked --manifest-path engine/Cargo.toml --release -p sermo-cli
+codesign --force --sign sermo --identifier dramatis.cli engine/target/release/sermo-cli
 (
-  cd engine/bins/dramatis
+  cd engine/bins/sermo
   ../../../frontend/ui/node_modules/.bin/tauri build --bundles app
 )
-codesign --force --deep --sign dramatis engine/target/release/bundle/macos/dramatis.app
+codesign --force --deep --sign sermo engine/target/release/bundle/macos/Sermo.app
 ```
 
-The desktop host loads `frontend/ui/dist` using `engine/bins/dramatis/tauri.conf.json`. Rebuild the UI after changing it. For custom icons, run `tauri icon` with your source image and pass the updated bundle configuration to `tauri build`.
+The desktop host loads `frontend/ui/dist` using `engine/bins/sermo/tauri.conf.json`. Rebuild the UI after changing it. For custom icons, run `tauri icon` with your source image and pass the updated bundle configuration to `tauri build`.

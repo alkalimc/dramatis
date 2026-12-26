@@ -18,8 +18,7 @@ fn python() -> Option<&'static str> {
 
 /// A fresh plugins folder under the system temp dir.
 fn home(tag: &str) -> PathBuf {
-    let dir =
-        std::env::temp_dir().join(format!("dramatis-plugin-test-{}-{tag}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("sermo-plugin-test-{}-{tag}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     dir
@@ -295,10 +294,10 @@ fn plugins_get_a_minimal_environment() {
     };
     // Seed only a child test process. Mutating the environment of the parallel
     // test runner can race with unrelated plugin launches.
-    if std::env::var_os("DRAMATIS_TEST_SECRET").is_none() {
+    if std::env::var_os("SERMO_TEST_SECRET").is_none() {
         let status = Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "plugins_get_a_minimal_environment"])
-            .env("DRAMATIS_TEST_SECRET", "test-only")
+            .env("SERMO_TEST_SECRET", "test-only")
             .status()
             .unwrap();
         assert!(status.success());
@@ -312,13 +311,13 @@ fn plugins_get_a_minimal_environment() {
         "[\"prompt\"]",
         2000,
         &serve(
-            "import os\nprint(json.dumps({'id': req['id'], 'result': {'lines': [','.join(sorted(k for k in os.environ if k.startswith('DRAMATIS_')))]}}), flush=True)",
+            "import os\nprint(json.dumps({'id': req['id'], 'result': {'lines': [','.join(sorted(k for k in os.environ if k.startswith('SERMO_')))]}}), flush=True)",
         ),
     );
     let h = host(&dir);
     h.set_enabled("env", true).unwrap();
     let lines = h.prompt_lines(&json!({}));
-    assert_eq!(lines, vec!["DRAMATIS_PLUGIN_DIR,DRAMATIS_PLUGIN_NAME"]);
+    assert_eq!(lines, vec!["SERMO_PLUGIN_DIR,SERMO_PLUGIN_NAME"]);
 }
 
 #[test]

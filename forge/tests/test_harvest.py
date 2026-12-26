@@ -6,8 +6,8 @@ from __future__ import annotations
 import pytest
 from conftest import sync
 
-from dramatis_forge import harvest
-from dramatis_forge.archive import Archive
+from sermo_forge import harvest
+from sermo_forge.archive import Archive
 
 
 def meta(paths, key):
@@ -115,7 +115,7 @@ def test_the_revision_check_is_quiet_when_nothing_moved(wiki, pack, paths):
 def test_the_discovered_set_is_what_the_last_run_found(wiki, pack, paths):
     from dataclasses import replace
 
-    from dramatis_forge.pack import Followup, SeedSet
+    from sermo_forge.pack import Followup, SeedSet
 
     hook = Followup(of_seed="story", seed="body",
                     discover=lambda title, text: [f"{title}/body"] if "[body]" in text else [])
@@ -140,7 +140,7 @@ def test_the_discovered_set_is_what_the_last_run_found(wiki, pack, paths):
 def test_only_throttling_and_server_errors_are_retried():
     import httpx
 
-    from dramatis_forge import wiki
+    from sermo_forge import wiki
 
     def status(code):
         return httpx.HTTPStatusError("x", request=httpx.Request("GET", "http://x"),

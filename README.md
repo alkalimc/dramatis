@@ -1,23 +1,35 @@
-# dramatis
+# Sermo · Character chat and memory
 
-Build a character chat app from a MediaWiki site. The Python forge syncs revisions and compiles a portable SQLite `.folio`. The desktop and terminal clients share the Rust engine, saves and settings. Domain rules and character prompts come from an external corpus pack.
+Talk to characters one-to-one or in groups. Each speaker draws on their own source material and the memories they can see. Open a cited passage to read the original, or browse the library locally without a model. The desktop and terminal clients share saves, settings and a Rust engine.
+
+Sermo Forge uses the Origo compiler to turn MediaWiki revisions into a portable SQLite `.folio`. Corpus packs supply the site rules and character prompts. Conversations and relationships stay in separate saves.
+
+The name comes from Latin *sermō*, conversation. In [Virgil’s *Aeneid* 1.748–756](https://dcc.dickinson.edu/vergil-aeneid/vergil-aeneid-i-723-756), Dido spends the night in conversation and asks her guest to tell his story from the beginning.
 
 | Start here | What you need |
 | --- | --- |
-| [Inspect a corpus](#corpus-inspection--evaluation-dramatis-cli) | A `.folio` and the terminal binary. Lexical search runs locally. |
+| [Inspect a corpus](#corpus-inspection--evaluation-sermo-cli) | A `.folio` and the terminal binary. Lexical search runs locally. |
 | [Chat on desktop or in a terminal](#running-the-clients) | A corpus and a [configured endpoint](#endpoints-and-api-keys) |
 | [Compile a corpus](#building-corpora-forge) | A [corpus pack](docs/corpus-packs.md) and the forge |
 | [Write a plugin](docs/plugins.md) | An executable that speaks JSON Lines |
 | [Build from source](#source-checkout) | Git access to the pinned sources and the relevant toolchains |
 | [Develop and test](docs/development.md) | Module ownership, dependency checks and contract tests |
 
+## Upgrading from Dramatis
+
+The current commands are `sermo-cli`, `sermo-migrate` and `sermo-forge`. The desktop app is Sermo. Existing releases and their packaged executables keep their original names.
+
+New installations default to `~/.sermo`. If only `~/.dramatis` exists, Sermo uses it in place. The desktop and terminal clients also check the previous configuration directory for the home pointer when the new directory is absent. No files are moved. Existing keychain entries keep the `dramatis` service name and the app keeps its bundle identifier. The `.folio` and save formats are unchanged by the rename.
+
+Use `SERMO_HOME`, `SERMO_CONFIG` and `SERMO_FOLIO` for new setups. The corresponding `DRAMATIS_` settings remain fallbacks. For a relocated home, pass `--endpoints` to Forge or set `SERMO_HOME` explicitly. Update external packs to import `sermo_forge`.
+
 ## Source checkout
 
 If you already have a client binary and a corpus, go straight to [running the clients](#running-the-clients). For development, clone the product with its three source submodules.
 
 ```sh
-git clone --recurse-submodules https://github.com/alkalimc/dramatis.git
-cd dramatis
+git clone --recurse-submodules https://github.com/alkalimc/sermo-chat.git
+cd sermo-chat
 ```
 
 For an existing clone, run these commands at the product root after switching revisions. Check for local edits inside the submodules first.
@@ -29,9 +41,9 @@ git submodule status --recursive
 
 | Source repository | Location | Used by |
 | --- | --- | --- |
-| [spkc-core](https://github.com/alkalimc/spkc-core) | `engine/core` | Rust workspace, including the clients and migration tool |
-| [spkc-compiler](https://github.com/alkalimc/spkc-compiler) | `forge/compiler` | Forge development, installation and packaging |
-| [dramatis-ui](https://github.com/alkalimc/dramatis-ui) | `frontend` | Desktop resources, browser preview and cross-language checks |
+| [origo-engine](https://github.com/alkalimc/origo-engine) | `engine/core` | Rust workspace, including the clients and migration tool |
+| [origo-compiler](https://github.com/alkalimc/origo-compiler) | `forge/compiler` | Forge development, installation and packaging |
+| [sermo-ui](https://github.com/alkalimc/sermo-ui) | `frontend` | Desktop resources, browser preview and cross-language checks |
 
 Git records the exact commits in the product tree. Each private source repository requires read access until it becomes public. The same checkout commands work after publication. A ZIP of the product repository alone omits submodule contents. Builds use source directly and need no prebuilt project libraries. Without access to the submodules you can still run the [portable checks](docs/development.md#portable-checks).
 
@@ -46,7 +58,7 @@ On macOS, run `brew bundle` at the product root. On other platforms, install the
 
 ## Endpoints and API keys
 
-The desktop app, `dramatis-cli` and `forge persona` share `$DRAMATIS_HOME/endpoints.toml` (default `~/.dramatis/endpoints.toml`). Store each profile's API key in **Settings → Endpoints**. The client writes it to the OS keychain under service `dramatis` and account `profile.<name>`. Leave keys out of the TOML file.
+The desktop app, `sermo-cli` and `forge persona` share `$SERMO_HOME/endpoints.toml` (default `~/.sermo/endpoints.toml`). Store each profile's API key in **Settings → Endpoints**. The client writes it to the OS keychain under service `dramatis` and account `profile.<name>`. Leave keys out of the TOML file.
 
 ```toml
 [[profile]]
@@ -78,9 +90,9 @@ persona = { profile = "example", model = "model-a" }    # required for `forge pe
 
 ## Running the clients
 
-Each client starts its own instance of the [shared runtime](docs/development.md#module-ownership). Both can open the same save. Some operations such as changing a save password require exclusive access. The home directory contains `saves/`, `endpoints.toml`, `network.toml` and `plugins/`. Set `DRAMATIS_HOME` to override the folder selected in the app or the default `~/.dramatis`.
+Each client starts its own instance of the [shared runtime](docs/development.md#module-ownership). Both can open the same save. Some operations such as changing a save password require exclusive access. The home directory contains `saves/`, `endpoints.toml`, `network.toml` and `plugins/`. Set `SERMO_HOME` to override the folder selected in the app or the default `~/.sermo`.
 
-For chat, the CLI checks `--folio` first. Both clients then look for `DRAMATIS_FOLIO`, the path saved in `<home>/corpus_path` and finally the newest `*.folio` in the home directory. For inspection and evaluation pass `--folio` or set `DRAMATIS_FOLIO` explicitly.
+For chat, the CLI checks `--folio` first. Both clients then look for `SERMO_FOLIO`, the path saved in `<home>/corpus_path` and finally the newest `*.folio` in the home directory. For inspection and evaluation pass `--folio` or set `SERMO_FOLIO` explicitly.
 
 ### Desktop app
 
@@ -95,19 +107,19 @@ pnpm dev
 Open [the browser preview](http://127.0.0.1:5173/?view=direct&theme=dark) for sample conversations held in memory. To use the desktop host, leave Vite running and open a second terminal at the product root.
 
 ```sh
-cargo run --locked --manifest-path engine/Cargo.toml -p dramatis
+cargo run --locked --manifest-path engine/Cargo.toml -p sermo
 ```
 
 The desktop client supports direct and group chats, a host channel, dossiers, source passages, images, optional read-aloud and save management. **Settings → About** controls the optional daily GitHub release check. Updates are installed manually. See [development and signing](docs/development.md) to build a bundle and [pack wording](docs/corpus-packs.md#fast-wording-refresh-forge-wording) to preview translations.
 
-### Terminal client (`dramatis-cli`)
+### Terminal client (`sermo-cli`)
 
-From the product root, run one of the following commands. Set `DRAMATIS_FOLIO` explicitly for a fresh session.
+From the product root, run one of the following commands. Set `SERMO_FOLIO` explicitly for a fresh session.
 
 ```sh
-cargo run --locked --manifest-path engine/Cargo.toml --release -p dramatis-cli -- chat
-cargo run --locked --manifest-path engine/Cargo.toml --release -p dramatis-cli -- chat --library
-cargo run --locked --manifest-path engine/Cargo.toml --release -p dramatis-cli -- chat --fresh
+cargo run --locked --manifest-path engine/Cargo.toml --release -p sermo-cli -- chat
+cargo run --locked --manifest-path engine/Cargo.toml --release -p sermo-cli -- chat --library
+cargo run --locked --manifest-path engine/Cargo.toml --release -p sermo-cli -- chat --fresh
 ```
 
 Pass a person's ID, name or alias after `chat` to open their channel. `--library` skips model calls. `--fresh` creates a temporary home with copies of the endpoint, network and parameter settings and removes it on normal exit. Use `--home` for a persistent alternate directory. Use `--user` to set your display name and `--plain` to disable line editing for piped input.
@@ -140,31 +152,31 @@ When both input and output are terminals, `chat` opens a full-screen messenger. 
 
 The timeline shows the last 60 messages. Use `/history [n]` to request more. Drafts and input history stay in memory per conversation and are cleared when changing saves. The familiar scrolling editor is available with `chat --line` and uses **Alt+Enter** to send. Piped input and `--plain` read one line per command or message.
 
-### Corpus inspection & evaluation (`dramatis-cli`)
+### Corpus inspection & evaluation (`sermo-cli`)
 
 Set the paths to your corpus and evaluation suite. Run from the product root.
 
 ```sh
-cargo build --locked --manifest-path engine/Cargo.toml --release -p dramatis-cli
-export DRAMATIS_FOLIO=/path/to/mywiki.folio
-./engine/target/release/dramatis-cli inspect
-./engine/target/release/dramatis-cli search "query terms" --top-k 6
-./engine/target/release/dramatis-cli evaluate --suite /path/to/evals/structural.queries.jsonl
-./engine/target/release/dramatis-cli bench
+cargo build --locked --manifest-path engine/Cargo.toml --release -p sermo-cli
+export SERMO_FOLIO=/path/to/mywiki.folio
+./engine/target/release/sermo-cli inspect
+./engine/target/release/sermo-cli search "query terms" --top-k 6
+./engine/target/release/sermo-cli evaluate --suite /path/to/evals/structural.queries.jsonl
+./engine/target/release/sermo-cli bench
 ```
 
 Search defaults to local Auto ranking. On normalized Jieba corpora it combines word and overlapping bigram matches for Chinese questions, while preserving alias filters and title navigation. Chat and the library share an in-memory cache built in the background. During warm-up they can still search the original FTS5 index. The standalone search command prepares the cache on demand, which can add several seconds. Use `search "query terms" --mode lexical` for the FTS5 baseline.
 
 ## Saves and version upgrades
 
-Each save is a SQLite file in `$DRAMATIS_HOME/saves/`. SQLCipher encryption is optional. Keep the password safe because it cannot be recovered. The save contains messages, memories, relationships, events, settings and session data. The engine can rebuild prompt caches from the current corpus and conversation history.
+Each save is a SQLite file in `$SERMO_HOME/saves/`. SQLCipher encryption is optional. Keep the password safe because it cannot be recovered. The save contains messages, memories, relationships, events, settings and session data. The engine can rebuild prompt caches from the current corpus and conversation history.
 
 Close both clients before migrating saves from earlier releases (1.0.0 through 1.1.1). Preview the conversion with `--dry-run` and review the summary first. The second command writes a separate `.v2.sqlite` file by default.
 
 ```sh
 save=/path/to/my-save.sqlite
-cargo run --locked --manifest-path engine/Cargo.toml --release -p dramatis-migrate -- "$save" --dry-run
-cargo run --locked --manifest-path engine/Cargo.toml --release -p dramatis-migrate -- "$save"
+cargo run --locked --manifest-path engine/Cargo.toml --release -p sermo-migrate -- "$save" --dry-run
+cargo run --locked --manifest-path engine/Cargo.toml --release -p sermo-migrate -- "$save"
 ```
 
 Use `--out` for a specific destination. For an in-place conversion, `--in-place` retains the original with a `.bak` suffix. Add `--folio` to stamp the current pack name and version. Encrypted saves prompt for their password and remain encrypted.
@@ -176,20 +188,20 @@ The checkout includes the host and pins the shared compiler. From the product ro
 ```sh
 cd forge
 make install
-export DRAMATIS_PACKS=/path/to/rules       # directory containing packs/mywiki/
-export DRAMATIS_PACK=mywiki
+export SERMO_PACKS=/path/to/rules       # directory containing packs/mywiki/
+export SERMO_PACK=mywiki
 ./forge sync --dry-run
 ./forge sync                              # fetch changes and build the corpus
 ```
 
-Forge looks for an existing `dramatis-artifacts/` directory in the workspace. If it finds none, it writes to `dramatis-artifacts/<pack>/` next to the product checkout. Override this location with `--home` or `DRAMATIS_FORGE_HOME`.
+Forge looks for an existing `sermo-artifacts/` directory in the workspace. If it finds none, it writes to `sermo-artifacts/<pack>/` next to the product checkout. Override this location with `--home` or `SERMO_FORGE_HOME`.
 
 1. Review `samples/INDEX.md` for changes, guard results, markup leaks and sample pages. Compare counts with `./forge baseline show` before accepting them with `./forge baseline accept`.
 2. Run `./forge build` for offline changes to parser rules. Use `./forge wording` to update wording, credits, holidays and the host avatar in place while preserving personas.
 3. For packs with personas, use `./forge persona --stale` to review changed source units offline. `./forge persona --probe` samples five subjects and `./forge persona` runs the full batch. Both can incur charges at the configured `persona` endpoint. The generator caches raw replies under `persona/raw/` and can restore unchanged personas after a rebuild.
 4. Inspect the available reports with `./forge report --help`.
 
-## Extending dramatis
+## Extending Sermo
 
 - **Write a corpus pack** using the [pack guide](docs/corpus-packs.md) and the [toy pack](forge/tests/toypack/packs/toy/__init__.py).
 - **Write a plugin** using the [plugin guide](docs/plugins.md) and the [dice example](examples/plugins/dice/). Plugins can add tools, prompt lines, output filters or message observers in any language.

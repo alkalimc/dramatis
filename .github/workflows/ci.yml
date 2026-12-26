@@ -24,7 +24,7 @@ jobs:
       - id: sources
         name: Check public source availability
         run: |
-          for repo in spkc-core spkc-compiler dramatis-ui; do
+          for repo in origo-engine origo-compiler sermo-ui; do
             code=$(curl --silent --show-error --retry 3 -o /dev/null -w '%{http_code}' "https://api.github.com/repos/alkalimc/$repo")
             case "$code" in
               200) ;;
@@ -93,9 +93,9 @@ jobs:
       - run: python3 check_architecture.py
       - run: cargo fmt --all --check
       # The desktop app needs a system webview. Test it on macOS and Windows.
-      - run: cargo clippy --locked --workspace --exclude dramatis --all-targets -- -D warnings
-      - run: cargo test --locked --workspace --exclude dramatis
-      - run: cargo doc --locked --workspace --exclude dramatis --no-deps
+      - run: cargo clippy --locked --workspace --exclude sermo --all-targets -- -D warnings
+      - run: cargo test --locked --workspace --exclude sermo
+      - run: cargo doc --locked --workspace --exclude sermo --no-deps
         env:
           RUSTDOCFLAGS: "-D warnings"
 
@@ -122,7 +122,7 @@ jobs:
         run: |
           uv sync --locked --all-extras
       # Builds the toy pack's folio, then runs both Rust contract tests against it with
-      # DRAMATIS_REQUIRE_CONTRACT=1, so a missing folio fails instead of skipping.
+      # SERMO_REQUIRE_CONTRACT=1, so a missing folio fails instead of skipping.
       - name: Contract
         working-directory: forge
         run: make contract
@@ -176,8 +176,8 @@ jobs:
         with:
           workspaces: engine
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
-      - run: cargo build --locked -p dramatis
-      - run: cargo test --locked -p save-store -p dramatis --lib --bins
+      - run: cargo build --locked -p sermo
+      - run: cargo test --locked -p save-store -p sermo --lib --bins
 
   # The UI's types are generated from the api crate; a stale commit fails here.
   api-types:
@@ -197,5 +197,5 @@ jobs:
           workspaces: engine
       - name: Compare generated TypeScript with the pinned UI
         working-directory: engine
-        run: cargo test --locked -p dramatis --test bindings
+        run: cargo test --locked -p sermo --test bindings
       - run: git -C frontend diff --exit-code -- ui/src/api/gen.ts

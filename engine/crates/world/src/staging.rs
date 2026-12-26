@@ -18,7 +18,7 @@ impl<'a> StagedDatabase<'a> {
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or_else(|| Path::new("."));
         let directory = tempfile::Builder::new()
-            .prefix(".dramatis-")
+            .prefix(".sermo-")
             .tempdir_in(parent)?;
         Ok(Self {
             destination,

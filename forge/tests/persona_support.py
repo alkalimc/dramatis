@@ -16,7 +16,7 @@ from pathlib import Path
 import httpx
 import pytest
 
-from dramatis_forge.folio import Folio
+from sermo_forge.folio import Folio
 from llm_support import sse_of
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "persona"

@@ -16,10 +16,10 @@ for entry in (HERE.parent / "src", HERE / "toypack"):
     if str(entry) not in sys.path:
         sys.path.insert(0, str(entry))
 
-from dramatis_forge import corpus, harvest, normalize  # noqa: E402
-from dramatis_forge.archive import Archive  # noqa: E402
-from dramatis_forge.config import Paths  # noqa: E402
-from dramatis_forge.pack import load_pack  # noqa: E402
+from sermo_forge import corpus, harvest, normalize  # noqa: E402
+from sermo_forge.archive import Archive  # noqa: E402
+from sermo_forge.config import Paths  # noqa: E402
+from sermo_forge.pack import load_pack  # noqa: E402
 
 #: A term that occurs in exactly one line of the toy corpus; the contract tests search for it.
 KNOWN_TERM = "zephyrine"

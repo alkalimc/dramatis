@@ -1,7 +1,7 @@
 [project]
-name = "dramatis-forge"
+name = "sermo-forge"
 version = "1.2.0"
-description = "Offline forge: turn a collaborative wiki into a retrieval-grounded character corpus"
+description = "Sermo Forge builds character corpora and prompt packs from MediaWiki revisions"
 requires-python = ">=3.15"
 license = "Apache-2.0"
 license-files = ["compiler/LICENSE"]
@@ -20,8 +20,8 @@ dependencies = [
 
 [project.urls]
 Author = "https://github.com/alkalimc"
-Homepage = "https://github.com/alkalimc/dramatis"
-Repository = "https://github.com/alkalimc/dramatis"
+Homepage = "https://github.com/alkalimc/sermo-chat"
+Repository = "https://github.com/alkalimc/sermo-chat"
 
 [project.optional-dependencies]
 # Word segmentation for CJK text on the lexical path. Optional because the build falls
@@ -33,14 +33,14 @@ zh = ["jieba>=0.42.1"]
 tokens = ["tiktoken>=0.14.0", "tokenizers>=1.0.1"]
 
 [project.scripts]
-dramatis-forge = "dramatis_forge.cli:app"
+sermo-forge = "sermo_forge.cli:app"
 
 [build-system]
 requires = ["hatchling>=1.33.0"]
 build-backend = "hatchling.build"
 
 # Editable installs expose only the product package. Its __path__ includes the
-# pinned compiler checkout without placing spkc_compiler on sys.path.
+# pinned compiler checkout without placing origo_compiler on sys.path.
 [tool.hatch.build]
 dev-mode-dirs = ["src"]
 
@@ -50,7 +50,7 @@ compiler-version = "1.0.0"
 
 [tool.hatch.build.targets.sdist]
 only-include = [
-    "src/dramatis_forge", "compiler/spkc_compiler", "tests", "uv.lock", "hatch_build.py",
+    "src/sermo_forge", "compiler/origo_compiler", "tests", "uv.lock", "hatch_build.py",
 ]
 # This cross-check reads the full repository's Rust and TypeScript sources.
 exclude = ["/tests/test_wording_keys.py"]
@@ -58,16 +58,16 @@ exclude = ["/tests/test_wording_keys.py"]
 # Merge the shared modules under the product name for ordinary installs.
 # The product owns its entry points, version and host configuration.
 [tool.hatch.build.targets.wheel]
-only-include = ["src/dramatis_forge", "compiler/spkc_compiler"]
+only-include = ["src/sermo_forge", "compiler/origo_compiler"]
 exclude = [
-    "/compiler/spkc_compiler/__init__.py",
-    "/compiler/spkc_compiler/__main__.py",
-    "/compiler/spkc_compiler/host.py",
+    "/compiler/origo_compiler/__init__.py",
+    "/compiler/origo_compiler/__main__.py",
+    "/compiler/origo_compiler/host.py",
 ]
 
 [tool.hatch.build.targets.wheel.sources]
 "src" = ""
-"compiler/spkc_compiler" = "dramatis_forge"
+"compiler/origo_compiler" = "sermo_forge"
 
 [dependency-groups]
 dev = ["pytest>=9.2.0", "ruff>=0.17.8"]

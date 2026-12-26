@@ -25,20 +25,20 @@ from persona_support import (
     recorded,
 )
 
-from dramatis_forge.config import Paths
-from dramatis_forge.persona import generator as generator_mod
-from dramatis_forge.persona.client import CallError, Client, parse_output, usage_of
-from dramatis_forge.persona.command import UsageError, execute
-from dramatis_forge.persona.endpoints import (
+from sermo_forge.config import Paths
+from sermo_forge.persona import generator as generator_mod
+from sermo_forge.persona.client import CallError, Client, parse_output, usage_of
+from sermo_forge.persona.command import UsageError, execute
+from sermo_forge.persona.endpoints import (
     Endpoints,
     EndpointsError,
     default_path,
     persona_target,
 )
-from dramatis_forge.persona.gates import META, PRESCRIPTIVE, STRUCTURE, Lexicons, check
-from dramatis_forge.persona.generator import DEFAULT, Correction, Generator, HostSource
-from dramatis_forge.persona import stale as stale_mod
-from dramatis_forge.persona.material import (
+from sermo_forge.persona.gates import META, PRESCRIPTIVE, STRUCTURE, Lexicons, check
+from sermo_forge.persona.generator import DEFAULT, Correction, Generator, HostSource
+from sermo_forge.persona import stale as stale_mod
+from sermo_forge.persona.material import (
     Example,
     estimate_tokens,
     for_host,
@@ -46,9 +46,9 @@ from dramatis_forge.persona.material import (
     select_examples,
     speech_units,
 )
-from dramatis_forge.persona.params import Persona
-from dramatis_forge.persona.store import RawCache
-from dramatis_forge.persona.run import (
+from sermo_forge.persona.params import Persona
+from sermo_forge.persona.store import RawCache
+from sermo_forge.persona.run import (
     FAILED,
     RESTORED,
     RESUMED,
@@ -86,7 +86,7 @@ def endpoints_file(tmp_path: Path):
 
 @pytest.fixture
 def toy():
-    from dramatis_forge.pack import load_pack
+    from sermo_forge.pack import load_pack
     return load_pack("toy")
 
 
@@ -142,8 +142,8 @@ def test_endpoints_reject_what_the_engine_rejects(text, message):
         Endpoints.from_toml(text)
 
 
-def test_endpoints_path_follows_dramatis_home(monkeypatch, tmp_path):
-    monkeypatch.setenv("DRAMATIS_HOME", str(tmp_path))
+def test_endpoints_path_follows_sermo_home(monkeypatch, tmp_path):
+    monkeypatch.setenv("SERMO_HOME", str(tmp_path))
     assert default_path() == tmp_path / "endpoints.toml"
     with pytest.raises(EndpointsError) as exc:
         Endpoints.load()
@@ -887,8 +887,8 @@ def test_the_cli_lists_stale_personas_without_a_key(toy, paths, endpoints_file, 
     from rich.console import Console
     from typer.testing import CliRunner
 
-    from dramatis_forge.persona import cli
-    from dramatis_forge.persona import generator as gen_mod
+    from sermo_forge.persona import cli
+    from sermo_forge.persona import generator as gen_mod
 
     monkeypatch.setattr(gen_mod, "load", lambda _pack: GEN)
     ep = FakeEndpoint(recorded("responses_ok.json"))

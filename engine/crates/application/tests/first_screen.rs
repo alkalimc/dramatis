@@ -2,7 +2,7 @@
 //! corpus, then ask for the status, the waiting panel and the roster.
 //!
 //! The synthetic corpus is sized like a real one (thousands of people, tens of thousands
-//! of units). Point `DRAMATIS_BENCH_FOLIO` at a real corpus to time that one as well; run
+//! of units). Point `SERMO_BENCH_FOLIO` at a real corpus to time that one as well; run
 //! with `--release --nocapture` for the number that matters.
 
 use std::path::Path;
@@ -17,7 +17,7 @@ const PEOPLE: usize = 2500;
 const UNITS: usize = 30_000;
 
 fn home(tag: &str) -> Home {
-    let dir = std::env::temp_dir().join(format!("dramatis-first-{tag}-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("sermo-first-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     Home::new(dir)
 }
@@ -95,7 +95,7 @@ async fn synthetic_corpus_first_screen() {
 
 #[tokio::test]
 async fn real_corpus_first_screen() {
-    let Some(path) = std::env::var_os("DRAMATIS_BENCH_FOLIO") else {
+    let Some(path) = std::env::var_os("SERMO_BENCH_FOLIO") else {
         return;
     };
     let took = first_screen(Path::new(&path), "real").await;

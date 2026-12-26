@@ -41,7 +41,7 @@ pub fn check_target(from: &Home, typed: &str) -> ApiResult<PathBuf> {
     }
     std::fs::create_dir_all(&path).map_err(|_| invalid())?;
     // A folder that cannot be written is no home.
-    let probe = path.join(format!(".dramatis-write-{}", std::process::id()));
+    let probe = path.join(format!(".sermo-write-{}", std::process::id()));
     std::fs::write(&probe, b"").map_err(|_| invalid())?;
     let _ = std::fs::remove_file(&probe);
     let new = std::fs::canonicalize(&path).map_err(|_| invalid())?;
@@ -134,7 +134,7 @@ mod tests {
     use super::*;
 
     fn scratch(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("dramatis-move-{tag}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("sermo-move-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir

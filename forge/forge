@@ -8,9 +8,9 @@
 #    succeeds and is then invisible to imports. PYTHONPATH is not subject to that.
 #
 # 2. This repository ships no pack. The framework is mechanism; the rules that drive it
-#    are supplied from outside and are not public. Point DRAMATIS_PACKS at the directory
+#    are supplied from outside and are not public. Point SERMO_PACKS at the directory
 #    *containing* a `packs/` tree, or set PYTHONPATH yourself.
 here=$(cd "$(dirname "$0")" && pwd)
-packs=${DRAMATIS_PACKS:-}
+packs=${SERMO_PACKS:-}
 PYTHONPATH="$here/src${packs:+:$packs}${PYTHONPATH:+:$PYTHONPATH}" \
-  exec "$here/.venv/bin/python" -m dramatis_forge "$@"
+  exec "$here/.venv/bin/python" -m sermo_forge "$@"

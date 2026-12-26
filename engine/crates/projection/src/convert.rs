@@ -232,7 +232,7 @@ pub fn world_err(e: world::Error) -> ApiError {
         world::Error::NotFound { .. } => ApiError::NotFound,
         world::Error::Locked => ApiError::Locked,
         world::Error::Old { .. } => ApiError::NeedsMigration {
-            command: "dramatis-migrate <save> --in-place".into(),
+            command: "sermo-migrate <save> --in-place".into(),
         },
         world::Error::TooNew { .. } => ApiError::NewerSave,
         world::Error::Disabled(p) => ApiError::Disabled {

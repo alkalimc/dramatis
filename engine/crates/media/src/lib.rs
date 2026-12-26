@@ -1,4 +1,4 @@
-//! The bounded local media cache: avatars and read-aloud audio under `$DRAMATIS_HOME/media/`.
+//! The bounded local media cache: avatars and read-aloud audio under `$SERMO_HOME/media/`.
 //!
 //! Nothing here is ever archived or distributed; every file can be fetched or synthesised
 //! again, so eviction is plain least-recently-used by modification time, which a hit
@@ -199,7 +199,7 @@ mod tests {
 
     #[test]
     fn least_recently_used_goes_first() {
-        let root = std::env::temp_dir().join(format!("dramatis-media-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("sermo-media-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let cache = MediaCache::new(&root, 25);
         let old = SystemTime::now() - std::time::Duration::from_secs(60);
@@ -223,7 +223,7 @@ mod tests {
 
     #[test]
     fn usage_counts_and_clear_empties_one_directory() {
-        let root = std::env::temp_dir().join(format!("dramatis-usage-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("sermo-usage-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let cache = MediaCache::new(&root, u64::MAX);
         cache.put("tts", "a", "mp3", &[1; 10]).unwrap();

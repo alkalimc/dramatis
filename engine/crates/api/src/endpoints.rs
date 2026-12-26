@@ -1,4 +1,4 @@
-//! Endpoint profiles and roles: the shape of `$DRAMATIS_HOME/endpoints.toml`.
+//! Endpoint profiles and roles: the shape of `$SERMO_HOME/endpoints.toml`.
 //!
 //! The user adds **profiles** (an OpenAI-style or an Anthropic-style endpoint) and points
 //! each **role** at one model of one profile. The file holds no secret: a profile's API key lives only in the

@@ -26,7 +26,7 @@ pub fn voice_key(person: &PersonId) -> String {
     format!("{VOICE_PREFIX}{person}")
 }
 
-/// Whether this build reads `key`. `dramatis-migrate` drops the rest from a save it
+/// Whether this build reads `key`. `sermo-migrate` drops the rest from a save it
 /// brings up to date, so a key added above is also listed here (a test checks it).
 pub fn is_known(key: &str) -> bool {
     key.starts_with(VOICE_PREFIX)

@@ -20,9 +20,9 @@ members = [
     "crates/agent",
     "crates/agent-bridge",
     "crates/runtime",
-    "bins/dramatis-cli",
-    "bins/dramatis-migrate",
-    "bins/dramatis",
+    "bins/sermo-cli",
+    "bins/sermo-migrate",
+    "bins/sermo",
 ]
 
 [workspace.package]
@@ -31,7 +31,7 @@ edition = "2024"
 rust-version = "1.100"
 license = "Apache-2.0"
 authors = ["alkalimc (https://github.com/alkalimc)"]
-repository = "https://github.com/alkalimc/dramatis"
+repository = "https://github.com/alkalimc/sermo-chat"
 
 [workspace.dependencies]
 # Local source dependencies are checked against their release versions.
@@ -141,9 +141,9 @@ prompt = ["api", "folio", "index", "serde_json", "world"]
 agent = ["api", "folio", "futures", "index", "llm", "media", "model", "plugin-api", "projection", "prompt", "serde", "serde_json", "thiserror", "tokio", "world"]
 agent-bridge = ["agent", "api", "async-trait", "index", "llm", "model", "plugin-api", "projection", "tokio", "world"]
 runtime = ["agent-bridge", "api", "application", "llm", "model", "model-service", "plugin"]
-dramatis-cli = ["anyhow", "api", "application", "clap", "media", "ratatui", "retrieval-cli", "rpassword", "runtime", "rustyline", "serde_json", "tokio", "unicode-segmentation", "unicode-width", "world"]
-dramatis-migrate = ["anyhow", "clap", "folio", "rpassword", "rusqlite", "serde_json", "world"]
-dramatis = ["api", "application", "image", "mac-notification-sys", "media", "runtime", "serde", "serde_json", "specta", "specta-typescript", "tauri", "tauri-build", "tauri-plugin-dialog", "tauri-plugin-notification", "tauri-specta", "tauri-winrt-notification", "tokio"]
+sermo-cli = ["anyhow", "api", "application", "clap", "media", "ratatui", "retrieval-cli", "rpassword", "runtime", "rustyline", "serde_json", "tokio", "unicode-segmentation", "unicode-width", "world"]
+sermo-migrate = ["anyhow", "clap", "folio", "rpassword", "rusqlite", "serde_json", "world"]
+sermo = ["api", "application", "image", "mac-notification-sys", "media", "runtime", "serde", "serde_json", "specta", "specta-typescript", "tauri", "tauri-build", "tauri-plugin-dialog", "tauri-plugin-notification", "tauri-specta", "tauri-winrt-notification", "tokio"]
 
 # Only dependencies added exclusively for tests. Features may also be enabled
 # on a production edge by a test. Keep the portable crates independent.
@@ -156,5 +156,5 @@ save-store = ["rusqlite", "tempfile"]
 application = ["plugin", "rusqlite"]
 agent = ["async-trait", "image", "model-service", "plugin"]
 agent-bridge = ["folio"]
-dramatis-cli = ["agent", "async-trait", "folio", "futures", "llm"]
-dramatis = ["tempfile"]
+sermo-cli = ["agent", "async-trait", "folio", "futures", "llm"]
+sermo = ["tempfile"]

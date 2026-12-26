@@ -45,7 +45,7 @@ pub use types::*;
 pub const SCHEMA: &str = include_str!("../schema.sql");
 
 /// The one schema version this build opens. A save at another version is refused, not
-/// migrated: bringing an older save up to date is the job of `dramatis-migrate`, which
+/// migrated: bringing an older save up to date is the job of `sermo-migrate`, which
 /// keeps the steps from every released layout to this one. Raising this number means
 /// editing `schema.sql` and adding the step to that tool.
 pub const SCHEMA_VERSION: i64 = 10;
@@ -67,9 +67,9 @@ pub enum Error {
     TooNew { found: i64, supported: i64 },
 
     /// Written by an earlier release. Refused rather than opened: this build reads only its
-    /// own layout, and `dramatis-migrate` brings an older save up to it.
+    /// own layout, and `sermo-migrate` brings an older save up to it.
     #[error(
-        "world database schema {found} is older than this build ({supported}): it needs migration, run dramatis-migrate"
+        "world database schema {found} is older than this build ({supported}): it needs migration, run sermo-migrate"
     )]
     Old { found: i64, supported: i64 },
 
@@ -474,7 +474,7 @@ mod tests {
             supported: SCHEMA_VERSION,
         }
         .to_string();
-        assert!(text.contains("dramatis-migrate"));
+        assert!(text.contains("sermo-migrate"));
     }
 
     #[test]

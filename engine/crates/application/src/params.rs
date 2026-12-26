@@ -1,5 +1,5 @@
 //! Every estimated value the app reads, composed from each crate's own group and loaded
-//! from an optional `$DRAMATIS_HOME/params.toml` laid out like the register's dotted names
+//! from an optional `$SERMO_HOME/params.toml` laid out like the register's dotted names
 //! (`[retrieve.confidence] high_top1 = 9.5`). Missing keys keep the defaults.
 
 use serde::Deserialize;

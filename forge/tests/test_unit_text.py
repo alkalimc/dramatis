@@ -6,9 +6,9 @@ from dataclasses import replace
 
 import pytest
 
-from dramatis_forge import chunk, corpus, normalize
-from dramatis_forge.archive import Archive
-from dramatis_forge.records import Choice, Line, Scene, Voice
+from sermo_forge import chunk, corpus, normalize
+from sermo_forge.archive import Archive
+from sermo_forge.records import Choice, Line, Scene, Voice
 
 
 @pytest.fixture

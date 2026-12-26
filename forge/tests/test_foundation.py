@@ -6,13 +6,13 @@ from dataclasses import replace
 
 import pytest
 
-from dramatis_forge import chunk, corpus
-from dramatis_forge.archive import Archive
-from dramatis_forge.guards import LOW
-from dramatis_forge.identity import resolve
-from dramatis_forge.pack import IdentityEvidence
-from dramatis_forge.params import Params
-from dramatis_forge.records import Dossier, Line, Voice
+from sermo_forge import chunk, corpus
+from sermo_forge.archive import Archive
+from sermo_forge.guards import LOW
+from sermo_forge.identity import resolve
+from sermo_forge.pack import IdentityEvidence
+from sermo_forge.params import Params
+from sermo_forge.records import Dossier, Line, Voice
 
 
 def test_pages_the_pack_excludes_leave_the_roster_with_their_forms(pack):
@@ -102,8 +102,8 @@ def test_a_text_every_person_shares_is_stored_once_and_owned_by_nobody(tmp_path,
 
 
 def test_markup_left_in_a_unit_is_a_high_finding(tmp_path, pack):
-    from dramatis_forge import corpus
-    from dramatis_forge.records import Lore
+    from sermo_forge import corpus
+    from sermo_forge.records import Lore
     with Archive(tmp_path / "t.archive") as a:
         insert(a, [Lore(page="P", path=("S",), text="Fine words. --> hidden tail", revid=1)])
         rep = corpus.run(a, pack, tmp_path / "t.folio", segmenter="bigram")
@@ -129,7 +129,7 @@ def test_a_unit_that_is_half_full_ends_before_a_change_of_scene():
 
 
 def test_choices_and_lines_are_one_sequence_and_replies_are_introduced(tmp_path, pack):
-    from dramatis_forge.records import Choice, Line, Scene
+    from sermo_forge.records import Choice, Line, Scene
     policy = replace(pack.chunking, separators={"mark": "[{}]", "quote": "<{}>"},
                      labels={"options": "reply", "reply": "said", "branch": "if", "merge": "all"})
     big = replace(pack.chunking.templates[1], target=12, max_span=18)
@@ -152,7 +152,7 @@ def test_choices_and_lines_are_one_sequence_and_replies_are_introduced(tmp_path,
 
 
 def test_a_unit_that_starts_inside_a_reply_still_says_which(tmp_path, pack):
-    from dramatis_forge.records import Choice, Line, Scene
+    from sermo_forge.records import Choice, Line, Scene
     policy = replace(pack.chunking, separators={"mark": "[{}]", "quote": "<{}>"},
                      labels={"branch": "if"})
     template = replace(pack.chunking.templates[1], target=2, max_span=2)
@@ -168,8 +168,8 @@ def test_a_unit_that_starts_inside_a_reply_still_says_which(tmp_path, pack):
 
 
 def test_speakers_resolve_by_page_then_portrait_then_alias(tmp_path, pack):
-    from dramatis_forge.records import Alias
-    from dramatis_forge.speakers import Speakers
+    from sermo_forge.records import Alias
+    from sermo_forge.speakers import Speakers
     ident = replace(pack.identity, portrait_key=lambda w: w.strip() or None)
     p = replace(pack, identity=ident, chunking=replace(pack.chunking, generic_speakers=("???",)))
     with Archive(tmp_path / "t.archive") as a:
@@ -207,7 +207,7 @@ def test_slot_names_are_reworded_and_interface_words_are_caught(pack):
 
 
 def test_a_skipped_slot_makes_no_unit_and_is_counted(tmp_path, pack):
-    from dramatis_forge import corpus
+    from sermo_forge import corpus
     policy = replace(
         pack.chunking, voice_skip=("TITLE",),
         headers={**pack.chunking.headers, "voice": "[voice] {person} · {name}{variant}"},
@@ -226,8 +226,8 @@ def test_a_skipped_slot_makes_no_unit_and_is_counted(tmp_path, pack):
 
 
 def test_every_rendering_of_a_term_is_an_alias_for_it():
-    from dramatis_forge.normalize import TERM_ALIAS, term_aliases
-    from dramatis_forge.records import Term
+    from sermo_forge.normalize import TERM_ALIAS, term_aliases
+    from sermo_forge.records import Term
     got = term_aliases([
         Term(page="g", term="Home", translations={"en": "Homeland/Home Town", "de": "Heim\nHome"}),
         Term(page="g", term="Ann", translations={"en": "Annie"}),
@@ -238,8 +238,8 @@ def test_every_rendering_of_a_term_is_an_alias_for_it():
 
 
 def test_an_archived_kind_nothing_reads_is_a_high_finding(tmp_path, pack):
-    from dramatis_forge import corpus
-    from dramatis_forge.records import Letter
+    from sermo_forge import corpus
+    from sermo_forge.records import Letter
     with Archive(tmp_path / "t.archive") as a:
         insert(a, [Letter(page="m", body="Dear reader.", sender="Ann")])
         rep = corpus.CorpusReport()
@@ -249,8 +249,8 @@ def test_an_archived_kind_nothing_reads_is_a_high_finding(tmp_path, pack):
 
 
 def test_a_declared_name_outranks_a_portrait_and_a_skipped_section_makes_no_unit(tmp_path, pack):
-    from dramatis_forge.records import Alias
-    from dramatis_forge.speakers import Speakers
+    from sermo_forge.records import Alias
+    from sermo_forge.speakers import Speakers
     ident = replace(pack.identity, portrait_key=lambda w: w.strip() or None)
     p = replace(pack, identity=ident)
     with Archive(tmp_path / "t.archive") as a:
@@ -277,7 +277,7 @@ def test_a_declared_name_outranks_a_portrait_and_a_skipped_section_makes_no_unit
 
 
 def test_placeholders_and_unresolved_labels_are_nobodys(tmp_path, pack):
-    from dramatis_forge.speakers import Speakers
+    from sermo_forge.speakers import Speakers
     ident = replace(pack.identity, portrait_key=lambda w: w.strip() or None)
     policy = replace(pack.chunking, generic_speakers=("???",))
     p = replace(pack, identity=ident, chunking=policy)
@@ -295,7 +295,7 @@ def test_placeholders_and_unresolved_labels_are_nobodys(tmp_path, pack):
 
 
 def test_a_label_the_pack_pins_names_its_person_and_becomes_an_alias(tmp_path, pack):
-    from dramatis_forge.speakers import Speakers
+    from sermo_forge.speakers import Speakers
     # A person speaking under another's name with a question mark, too few portraits to tell.
     policy = replace(pack.chunking, speaker_persons={"Bob?": "Ann"})
     p = replace(pack, chunking=policy)
@@ -312,8 +312,8 @@ def test_a_label_the_pack_pins_names_its_person_and_becomes_an_alias(tmp_path, p
 
 
 def test_a_real_name_segment_names_its_only_person(tmp_path, pack):
-    from dramatis_forge.records import Alias
-    from dramatis_forge.speakers import Speakers
+    from sermo_forge.records import Alias
+    from sermo_forge.speakers import Speakers
     with Archive(tmp_path / "t.archive") as a:
         a.write_identity({"Ann": [("Ann", "canonical", 0)], "Bob": [("Bob", "canonical", 0)],
                           "Cy": [("Cy", "canonical", 0)]})
@@ -336,7 +336,7 @@ def test_a_real_name_segment_names_its_only_person(tmp_path, pack):
 
 
 def _loose_speakers(tmp_path, pack, script_keys):
-    from dramatis_forge.speakers import Speakers
+    from sermo_forge.speakers import Speakers
     ident = replace(pack.identity, portrait_key=lambda w: w.strip() or None,
                     portrait_loose=lambda k: k.split("_")[0])
     p = replace(pack, identity=ident)
@@ -371,9 +371,9 @@ def test_a_reply_id_no_choice_offers_is_counted_as_unresolved(pack):
 
 
 def test_term_aliases_land_on_the_canonical_name_and_conflicts_are_reported():
-    from dramatis_forge.guards import Ledger
-    from dramatis_forge.normalize import check_aliases, term_aliases
-    from dramatis_forge.records import Alias, Term
+    from sermo_forge.guards import Ledger
+    from sermo_forge.normalize import check_aliases, term_aliases
+    from sermo_forge.records import Alias, Term
     redirects = {"Edge": "EdgeTool", "Isles": "Isles (region)"}
     terms = [Term(page="g", term="Edge", translations={"en": "EdgeTool/Blade"}),
              Term(page="g", term="Isles", translations={"en": "Isle", "note": "A place. Long."}),

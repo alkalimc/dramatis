@@ -4,7 +4,7 @@
 use serde::{Deserialize, Serialize};
 
 pub use api::{REPOSITORY, VERSION};
-pub const LATEST_URL: &str = "https://api.github.com/repos/alkalimc/dramatis/releases/latest";
+pub const LATEST_URL: &str = "https://api.github.com/repos/alkalimc/sermo-chat/releases/latest";
 /// How long a result stands before an automatic check asks again.
 pub const INTERVAL_MS: i64 = 24 * 60 * 60 * 1000;
 
@@ -85,19 +85,19 @@ mod tests {
     #[test]
     fn a_release_reply_gives_version_and_page() {
         let body = br#"{"url":"x","tag_name":"v1.2.3","name":"1.2.3","draft":false,
-            "html_url":"https://github.com/alkalimc/dramatis/releases/tag/v1.2.3","assets":[]}"#;
+            "html_url":"https://github.com/alkalimc/sermo-chat/releases/tag/v1.2.3","assets":[]}"#;
         assert_eq!(
             parse_release(body),
             Ok((
                 "1.2.3".into(),
-                "https://github.com/alkalimc/dramatis/releases/tag/v1.2.3".into()
+                "https://github.com/alkalimc/sermo-chat/releases/tag/v1.2.3".into()
             ))
         );
         // A page outside the project is not passed on.
         let body = br#"{"tag_name":"v1.2.3","html_url":"https://evil.example/x"}"#;
         assert_eq!(
             parse_release(body).unwrap().1,
-            "https://github.com/alkalimc/dramatis/releases/latest"
+            "https://github.com/alkalimc/sermo-chat/releases/latest"
         );
         assert!(parse_release(br#"{"tag_name":"nightly"}"#).is_err());
         assert!(parse_release(br#"{"message":"Not Found"}"#).is_err());

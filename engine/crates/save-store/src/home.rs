@@ -1,10 +1,10 @@
-//! The home directory (default `~/.dramatis`): everything the app keeps on this machine.
+//! The home directory (default `~/.sermo`): everything the app keeps on this machine.
 //!
-//! Where it is, in order: `$DRAMATIS_HOME`; else the folder the user chose in the app,
+//! Where it is, in order: `$SERMO_HOME`; else the folder the user chose in the app,
 //! written as a one-line pointer file `home` in the platform's per-user config folder
-//! ([`config_dir`]: `~/Library/Application Support/dramatis` on macOS, `%APPDATA%\dramatis`
-//! on Windows, `$XDG_CONFIG_HOME/dramatis` or `~/.config/dramatis` elsewhere); else
-//! `~/.dramatis`. The pointer cannot live in the home, which is what it locates.
+//! ([`config_dir`]: `~/Library/Application Support/sermo` on macOS, `%APPDATA%\sermo`
+//! on Windows, `$XDG_CONFIG_HOME/sermo` or `~/.config/sermo` elsewhere); else
+//! `~/.sermo`. The pointer cannot live in the home, which is what it locates.
 //!
 //! ```text
 //! endpoints.toml   profiles and roles (no secrets; keys live in the keychain)
@@ -20,7 +20,7 @@
 //! media/           avatars and read-aloud audio: a bounded cache, never archived
 //! plugins/         optional: one folder per plugin (`plugin.toml`), and `enabled.toml`, the ones turned on
 //! prompts/         optional local overrides, `<subject>.yaml` = { slot: body }
-//! <pack>.folio     the corpus, unless `DRAMATIS_FOLIO` points elsewhere
+//! <pack>.folio     the corpus, unless `SERMO_FOLIO` points elsewhere
 //! ```
 
 use std::io;
@@ -29,14 +29,31 @@ use std::path::{Path, PathBuf};
 use crate::update::Checked;
 use api::views::{InterfaceLanguage, NetworkSetting};
 
+fn configured(key: &str) -> Option<std::ffi::OsString> {
+    std::env::var_os(key)
+        .or_else(|| std::env::var_os(key.replacen("SERMO_", "DRAMATIS_", 1)))
+        .filter(|v| !v.is_empty())
+}
+
+// Reuse the old location in place. Moving it here would break existing
+// installations, saved paths and locks held by other clients.
+fn compatible_dir(current: PathBuf, previous: &str) -> PathBuf {
+    let legacy = current.with_file_name(previous);
+    if !current.exists() && legacy.is_dir() {
+        legacy
+    } else {
+        current
+    }
+}
+
 /// Overrides the home directory.
-pub const HOME_ENV: &str = "DRAMATIS_HOME";
+pub const HOME_ENV: &str = "SERMO_HOME";
 /// The save a fresh home starts with.
 pub const DEFAULT_SAVE: &str = "default";
 /// Overrides which corpus is opened.
-pub const FOLIO_ENV: &str = "DRAMATIS_FOLIO";
+pub const FOLIO_ENV: &str = "SERMO_FOLIO";
 /// Overrides the folder that holds the pointer to a chosen home (portable setups, tests).
-pub const CONFIG_ENV: &str = "DRAMATIS_CONFIG";
+pub const CONFIG_ENV: &str = "SERMO_CONFIG";
 /// The pointer file in [`config_dir`].
 const POINTER: &str = "home";
 
@@ -62,28 +79,23 @@ pub fn user_home() -> Option<PathBuf> {
 }
 
 /// The platform's per-user config folder for this app, where the pointer to a chosen home
-/// is kept. `$DRAMATIS_CONFIG` replaces it.
+/// is kept. `$SERMO_CONFIG` replaces it.
 pub fn config_dir() -> Option<PathBuf> {
-    std::env::var_os(CONFIG_ENV)
-        .filter(|v| !v.is_empty())
+    configured(CONFIG_ENV)
         .map(PathBuf::from)
-        .or_else(platform_config_dir)
+        .or_else(|| platform_config_dir().map(|p| compatible_dir(p, "dramatis")))
 }
 
 #[cfg(target_os = "macos")]
 fn platform_config_dir() -> Option<PathBuf> {
-    user_home().map(|h| {
-        h.join("Library")
-            .join("Application Support")
-            .join("dramatis")
-    })
+    user_home().map(|h| h.join("Library").join("Application Support").join("sermo"))
 }
 
 #[cfg(windows)]
 fn platform_config_dir() -> Option<PathBuf> {
     std::env::var_os("APPDATA")
         .filter(|v| !v.is_empty())
-        .map(|a| PathBuf::from(a).join("dramatis"))
+        .map(|a| PathBuf::from(a).join("sermo"))
 }
 
 #[cfg(not(any(target_os = "macos", windows)))]
@@ -92,7 +104,7 @@ fn platform_config_dir() -> Option<PathBuf> {
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
         .or_else(|| user_home().map(|h| h.join(".config")))
-        .map(|d| d.join("dramatis"))
+        .map(|d| d.join("sermo"))
 }
 
 /// What follows a leading `~/` (also `~\` on Windows), if the path starts with one.
@@ -115,11 +127,11 @@ pub fn expand_tilde(path: &str) -> PathBuf {
 /// Where a home came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Source {
-    /// `~/.dramatis`.
+    /// `~/.sermo`.
     Default,
     /// The folder the user chose in the app.
     Chosen,
-    /// `$DRAMATIS_HOME` or a path given on the command line: the app cannot move it.
+    /// `$SERMO_HOME` or a path given on the command line: the app cannot move it.
     Override,
 }
 
@@ -134,9 +146,12 @@ pub struct Home {
     unavailable: Option<PathBuf>,
 }
 
-/// `~/.dramatis`.
+/// `~/.sermo`.
 pub fn default_root() -> PathBuf {
-    user_home().unwrap_or_else(|| ".".into()).join(".dramatis")
+    compatible_dir(
+        user_home().unwrap_or_else(|| ".".into()).join(".sermo"),
+        ".dramatis",
+    )
 }
 
 impl Home {
@@ -150,15 +165,15 @@ impl Home {
         }
     }
 
-    /// `$DRAMATIS_HOME`, else the folder the user chose, else `~/.dramatis`.
+    /// `$SERMO_HOME`, else the folder the user chose, else `~/.sermo`.
     pub fn from_env() -> Self {
-        if let Some(dir) = std::env::var_os(HOME_ENV).filter(|v| !v.is_empty()) {
+        if let Some(dir) = configured(HOME_ENV) {
             return Self::new(dir);
         }
         Self::locate(config_dir())
     }
 
-    /// The home the pointer in `config` names, else `~/.dramatis`. A pointer to a folder
+    /// The home the pointer in `config` names, else `~/.sermo`. A pointer to a folder
     /// that is not there leaves the default in use and is remembered in
     /// [`unavailable`](Self::unavailable): starting empty somewhere else without a word
     /// would look like lost data.
@@ -195,7 +210,7 @@ impl Home {
         self.source != Source::Override && self.config.is_some()
     }
 
-    /// Point the next start at `root`; `None` returns to `~/.dramatis`. The pointer is
+    /// Point the next start at `root`; `None` returns to `~/.sermo`. The pointer is
     /// written whole, then renamed in; it is the one file this removes, and only to
     /// return to the default.
     pub fn choose_root(&self, root: Option<&Path>) -> io::Result<()> {
@@ -430,11 +445,10 @@ impl Home {
         self.root.join("prompts")
     }
 
-    /// The corpus to open at startup: `DRAMATIS_FOLIO`, else the one the user chose, else
+    /// The corpus to open at startup: `SERMO_FOLIO`, else the one the user chose, else
     /// the `.folio` in the home directory. `None` means the app must ask the user for a file.
     pub fn resolve_folio(&self) -> Option<PathBuf> {
-        std::env::var_os(FOLIO_ENV)
-            .filter(|v| !v.is_empty())
+        configured(FOLIO_ENV)
             .map(PathBuf::from)
             .or_else(|| self.chosen_corpus())
             .or_else(|| self.folio_in_home())
@@ -457,6 +471,19 @@ impl Home {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn old_home_is_reused_until_a_new_one_exists() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join(".sermo");
+        let old = tmp.path().join(".dramatis");
+        assert_eq!(super::compatible_dir(root.clone(), ".dramatis"), root);
+        std::fs::create_dir(&old).unwrap();
+        assert_eq!(super::compatible_dir(root.clone(), ".dramatis"), old);
+        std::fs::create_dir(&root).unwrap();
+        assert_eq!(super::compatible_dir(root.clone(), ".dramatis"), root);
+        assert!(old.is_dir());
+    }
+
     use super::*;
 
     #[test]
@@ -476,7 +503,7 @@ mod tests {
 
     #[test]
     fn layout_and_folio_discovery() {
-        let root = std::env::temp_dir().join(format!("dramatis-home-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("sermo-home-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let home = Home::new(&root);
         home.create().unwrap();
@@ -491,7 +518,7 @@ mod tests {
 
     #[test]
     fn start_save_follows_the_file_and_asks_when_it_cannot() {
-        let root = std::env::temp_dir().join(format!("dramatis-cur-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("sermo-cur-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let home = Home::new(&root);
         home.create().unwrap();
@@ -519,7 +546,7 @@ mod tests {
 
     #[test]
     fn the_chosen_corpus_beats_the_home_folder_and_must_exist() {
-        let root = std::env::temp_dir().join(format!("dramatis-pick-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("sermo-pick-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let home = Home::new(&root);
         home.create().unwrap();
@@ -527,7 +554,7 @@ mod tests {
         let elsewhere = root.join("saves/b.folio");
         std::fs::write(&elsewhere, b"").unwrap();
         home.set_chosen_corpus(&elsewhere).unwrap();
-        if std::env::var_os(FOLIO_ENV).is_none() {
+        if configured(FOLIO_ENV).is_none() {
             assert_eq!(home.resolve_folio(), Some(elsewhere.clone()));
         }
         std::fs::remove_file(&elsewhere).unwrap();

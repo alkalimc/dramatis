@@ -36,7 +36,7 @@ pub enum Fit {
     Empty,
     /// Exactly this build's schema.
     Current,
-    /// An earlier release's: needs `dramatis-migrate`.
+    /// An earlier release's: needs `sermo-migrate`.
     Old,
     /// A newer app's.
     Newer,

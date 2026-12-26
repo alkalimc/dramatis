@@ -8,12 +8,12 @@ import json
 import pytest
 from conftest import build, sync
 
-from dramatis_forge import corpus, evals
-from dramatis_forge import text as text_mod
-from dramatis_forge.archive import Archive
-from dramatis_forge.folio import Folio
-from dramatis_forge.pack import FigureSpec, Route
-from dramatis_forge.report import attribution, figures, samples
+from sermo_forge import corpus, evals
+from sermo_forge import text as text_mod
+from sermo_forge.archive import Archive
+from sermo_forge.folio import Folio
+from sermo_forge.pack import FigureSpec, Route
+from sermo_forge.report import attribution, figures, samples
 
 # --------------------------------------------------------------------------- #
 # samples
@@ -298,14 +298,14 @@ def test_say_prefers_pack_text_then_framework_default(pack):
 
 
 def test_term_columns_follow_every_record_order():
-    from dramatis_forge.report.inspect import _merge_orders
+    from sermo_forge.report.inspect import _merge_orders
     assert _merge_orders([["b", "d"], ["a", "b", "c", "d"], ["e"]]) == ["a", "b", "c", "d", "e"]
 
 
 def test_wording_command_refreshes_the_folio_in_place(built, pack):
     from typer.testing import CliRunner
 
-    from dramatis_forge.cli import app
+    from sermo_forge.cli import app
 
     with Folio(built.folio) as folio:
         folio.set_meta("wording", {"stale.key": "x"})
@@ -324,7 +324,7 @@ def test_the_host_picture_is_stamped_by_wording_and_stays_out_of_the_fingerprint
 
     from typer.testing import CliRunner
 
-    import dramatis_forge.cli as cli
+    import sermo_forge.cli as cli
 
     changed = replace(pack, wiki=replace(pack.wiki, host_avatar_url="https://toy.invalid/file/other.png"))
     with Folio(built.folio) as folio:
@@ -346,8 +346,8 @@ def test_credits_go_into_the_folio_without_moving_the_fingerprint(built, pack):
 
     from typer.testing import CliRunner
 
-    import dramatis_forge.cli as cli
-    from dramatis_forge.pack import Publication
+    import sermo_forge.cli as cli
+    from sermo_forge.pack import Publication
 
     credited = replace(pack, publication=Publication(credit_by="someone", credit_url="https://example.org/someone",
                                                      project_url="https://example.org/tool", licence="CC BY-SA 4.0"))

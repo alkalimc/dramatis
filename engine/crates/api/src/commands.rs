@@ -347,7 +347,7 @@ commands! {
     /// Show the system's folder dialog. The path chosen, or `None` when it was cancelled.
     /// `NotImplemented` where there is no dialog: the user types the path instead.
     fn choose_home_folder() -> Option<String>;
-    /// Keep the app's files in `path` from the next start (`None`: back to `~/.dramatis`),
+    /// Keep the app's files in `path` from the next start (`None`: back to `~/.sermo`),
     /// with `data` saying what happens to what is kept now, then ask the front end to open
     /// again. The old folder is never deleted. `Invalid` with field `path` (not a usable
     /// absolute folder, or this one, or inside it), `home` (fixed from outside the app),

@@ -1,4 +1,4 @@
-//! Saves on disk: `$DRAMATIS_HOME/saves/<name>.sqlite`, one world each. Everything here
+//! Saves on disk: `$SERMO_HOME/saves/<name>.sqlite`, one world each. Everything here
 //! works on files and knows nothing of which save a process has open; the engine adds
 //! that rule (the open save is not deleted, and a switch needs the agent idle).
 
@@ -107,7 +107,7 @@ fn shell_word(path: &Path) -> String {
 /// The exact command that brings the save at `path` up to this build's format. The tool
 /// keeps the original beside it as `<file>.bak`.
 pub fn migrate_command(path: &Path) -> String {
-    format!("dramatis-migrate {} --in-place", shell_word(path))
+    format!("sermo-migrate {} --in-place", shell_word(path))
 }
 
 /// A world error met while opening the save at `path`: the refusals of a save in another
@@ -502,8 +502,7 @@ mod tests {
     use super::*;
 
     fn home(tag: &str) -> Home {
-        let root =
-            std::env::temp_dir().join(format!("dramatis-saves-{}-{tag}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("sermo-saves-{}-{tag}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let home = Home::new(root);
         home.create().unwrap();
@@ -602,14 +601,14 @@ mod tests {
     #[test]
     fn the_migration_command_names_the_tool_and_the_quoted_path() {
         let plain = migrate_command(Path::new("/h/saves/default.sqlite"));
-        assert_eq!(plain, "dramatis-migrate /h/saves/default.sqlite --in-place");
+        assert_eq!(plain, "sermo-migrate /h/saves/default.sqlite --in-place");
         let spaced = migrate_command(Path::new("/h/my saves/it's.sqlite"));
         if cfg!(windows) {
             assert!(spaced.contains('"'));
         } else {
             assert_eq!(
                 spaced,
-                "dramatis-migrate '/h/my saves/it'\\''s.sqlite' --in-place"
+                "sermo-migrate '/h/my saves/it'\\''s.sqlite' --in-place"
             );
         }
     }

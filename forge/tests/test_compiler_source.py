@@ -4,11 +4,11 @@ from pathlib import Path
 
 from typer.testing import CliRunner
 
-from dramatis_forge import cli, config, host, pack
+from sermo_forge import cli, config, host, pack
 
 ROOT = Path(__file__).resolve().parents[1]
-SHARED = ROOT / "compiler" / "spkc_compiler"
-PRODUCT = ROOT / "src" / "dramatis_forge"
+SHARED = ROOT / "compiler" / "origo_compiler"
+PRODUCT = ROOT / "src" / "sermo_forge"
 
 
 def test_shared_implementation_is_not_shadowed():
@@ -25,14 +25,14 @@ def test_shared_implementation_is_not_shadowed():
 
 def test_loading_both_hosts_keeps_configuration_and_commands_separate(monkeypatch):
     monkeypatch.syspath_prepend(str(SHARED.parent))
-    from spkc_compiler import cli as research
-    from spkc_compiler import config as research_config
-    from spkc_compiler import pack as research_pack
+    from origo_compiler import cli as research
+    from origo_compiler import config as research_config
+    from origo_compiler import pack as research_pack
 
-    assert research.host.ENV_PACK == "SPKC_PACK"
-    assert research_config.ENV_HOME == "SPKC_COMPILER_HOME"
-    assert cli.host.ENV_PACK == "DRAMATIS_PACK"
-    assert config.ENV_HOME == "DRAMATIS_FORGE_HOME"
+    assert research.host.ENV_PACK == "ORIGO_PACK"
+    assert research_config.ENV_HOME == "ORIGO_COMPILER_HOME"
+    assert cli.host.ENV_PACK == "SERMO_PACK"
+    assert config.ENV_HOME == "SERMO_FORGE_HOME"
     assert pack.Pack is not research_pack.Pack
     assert cli.app is not research.app
     runner = CliRunner()

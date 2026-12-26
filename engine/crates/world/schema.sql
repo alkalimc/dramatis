@@ -5,7 +5,7 @@
 -- corpus never cites this database.
 --
 -- The app opens only a save at exactly this schema. A save from an earlier release is
--- brought here by `dramatis-migrate`, which keeps the steps that led to this layout; its
+-- brought here by `sermo-migrate`, which keeps the steps that led to this layout; its
 -- tests check that those steps and this file give the same tables. A change to the layout
 -- edits this file, raises SCHEMA_VERSION in lib.rs and adds a step to the tool.
 --

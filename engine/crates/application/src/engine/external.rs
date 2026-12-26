@@ -228,10 +228,10 @@ impl Engine {
             if failure.is_some() != failing {
                 match &failure {
                     Some(e) => {
-                        eprintln!("dramatis: checking for changes by another process failed: {e}")
+                        eprintln!("sermo: checking for changes by another process failed: {e}")
                     }
                     None => {
-                        eprintln!("dramatis: checking for changes by another process works again")
+                        eprintln!("sermo: checking for changes by another process works again")
                     }
                 }
                 failing = failure.is_some();

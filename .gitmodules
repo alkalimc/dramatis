@@ -1,9 +1,9 @@
 [submodule "forge/compiler"]
 	path = forge/compiler
-	url = https://github.com/alkalimc/spkc-compiler.git
+	url = https://github.com/alkalimc/origo-compiler.git
 [submodule "frontend"]
 	path = frontend
-	url = https://github.com/alkalimc/dramatis-ui.git
+	url = https://github.com/alkalimc/sermo-ui.git
 [submodule "engine/core"]
 	path = engine/core
-	url = https://github.com/alkalimc/spkc-core.git
+	url = https://github.com/alkalimc/origo-engine.git

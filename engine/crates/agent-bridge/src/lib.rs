@@ -183,7 +183,7 @@ impl AgentBridge {
             let mut failures = self.failures.lock().unwrap_or_else(|e| e.into_inner());
             failures.push(format!("{what}: {e}"));
         } else {
-            eprintln!("dramatis: {what}: {e}");
+            eprintln!("sermo: {what}: {e}");
         }
     }
 

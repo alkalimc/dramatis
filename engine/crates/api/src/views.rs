@@ -169,13 +169,13 @@ pub enum InterfaceLanguage {
 pub struct HomeLocation {
     /// The folder in use now.
     pub path: String,
-    /// `~/.dramatis` spelled out, to offer a way back.
+    /// `~/.sermo` spelled out, to offer a way back.
     pub default_path: String,
     pub source: HomeSource,
     /// The folder the user chose that could not be used, when that is why `path` is the
     /// default.
     pub unavailable: Option<String>,
-    /// Whether the app can change it (not when `$DRAMATIS_HOME` or `--home` fixes it).
+    /// Whether the app can change it (not when `$SERMO_HOME` or `--home` fixes it).
     pub can_change: bool,
 }
 
@@ -869,7 +869,7 @@ pub enum SaveState {
     Ready,
     /// Encrypted, and no password has been entered here: what it records is unreadable.
     Locked,
-    /// An earlier release's format: `dramatis-migrate` must bring it up first.
+    /// An earlier release's format: `sermo-migrate` must bring it up first.
     NeedsMigration,
     /// A newer app's format.
     Newer,

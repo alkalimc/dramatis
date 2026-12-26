@@ -7,10 +7,10 @@ import os
 import re
 from pathlib import Path
 
-from dramatis_forge.report.figures import wording_keys
+from sermo_forge.report.figures import wording_keys
 
 REPO = Path(__file__).resolve().parents[2]
-LIST = Path(__file__).resolve().parents[1] / "src" / "dramatis_forge" / "wording_keys.txt"
+LIST = Path(__file__).resolve().parents[1] / "src" / "sermo_forge" / "wording_keys.txt"
 
 
 def collect(repo: Path) -> list[str]:
@@ -20,7 +20,7 @@ def collect(repo: Path) -> list[str]:
     rs = (repo / "engine/crates/prompt/src/text.rs").read_text(encoding="utf-8")
     table = rs.split("const DEFAULTS", 1)[1].split("];", 1)[0]
     keys |= set(re.findall(r'\(\s*"([a-z0-9_.]+)",', table))
-    cli = (repo / "engine/bins/dramatis-cli/src/chat/text.rs").read_text(encoding="utf-8")
+    cli = (repo / "engine/bins/sermo-cli/src/chat/text.rs").read_text(encoding="utf-8")
     table = cli.split("pub const DEFAULTS", 1)[1].split("];", 1)[0]
     keys |= set(re.findall(r'\(\s*"([a-z0-9_.]+)",', table))
     tools = (repo / "engine/crates/api/src/tools.rs").read_text(encoding="utf-8")
@@ -55,7 +55,7 @@ def test_key_list_matches_sources():
 def test_missing_figure_counts_unworded_keys():
     from types import SimpleNamespace
 
-    from dramatis_forge.report.figures import _d_wording_missing
+    from sermo_forge.report.figures import _d_wording_missing
 
     keys = wording_keys()
     value, _shown = _d_wording_missing(SimpleNamespace(pack=SimpleNamespace(wording={})), None)

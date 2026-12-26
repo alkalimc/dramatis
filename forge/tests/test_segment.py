@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from dramatis_forge import segment
+from sermo_forge import segment
 
 VECTORS = Path(__file__).parent / "fixtures" / "segment_vectors.json"
 

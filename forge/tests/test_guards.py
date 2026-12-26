@@ -7,9 +7,9 @@ import json
 
 from conftest import build, sync
 
-from dramatis_forge import baseline
-from dramatis_forge.archive import Archive
-from dramatis_forge.guards import HIGH, LOW, check_drift
+from sermo_forge import baseline
+from sermo_forge.archive import Archive
+from sermo_forge.guards import HIGH, LOW, check_drift
 
 
 def test_drift_fell_is_high_grew_is_low_equal_is_silent():

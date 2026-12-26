@@ -9,11 +9,11 @@ import json
 import pytest
 from conftest import FakeWiki, build, sync
 
-from dramatis_forge.archive import Archive
-from dramatis_forge.folio import Folio
-from dramatis_forge.pack import Route
-from dramatis_forge.records import Lore, Scene, Voice
-from dramatis_forge.report import inspect, samples
+from sermo_forge.archive import Archive
+from sermo_forge.folio import Folio
+from sermo_forge.pack import Route
+from sermo_forge.records import Lore, Scene, Voice
+from sermo_forge.report import inspect, samples
 
 #: Headings that sort differently from how the page lists them.
 ZEBRA = (
@@ -125,8 +125,8 @@ def test_a_form_page_repeating_its_person_is_stored_once(built, pack, tmp_path):
     """Two form pages of one person carrying the same dossier section: one unit, which
     names the other page. A section only one form has is kept, and scenes that share
     text are left alone."""
-    from dramatis_forge import corpus
-    from dramatis_forge.records import Dossier
+    from sermo_forge import corpus
+    from sermo_forge.records import Dossier
     same = {"title": "Record", "text": "Keeps the northern light and writes letters."}
     only = {"title": "Winter", "text": "In winter she wears a heavy coat and says little."}
     with Archive(built.archive) as a:

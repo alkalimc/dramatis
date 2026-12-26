@@ -75,9 +75,9 @@ fn build(network: &Network) -> Result<reqwest::Client> {
     let builder = reqwest::Client::builder()
         // Sites that serve public files (avatars) expect a client that names itself.
         .user_agent(concat!(
-            "dramatis/",
+            "sermo/",
             env!("CARGO_PKG_VERSION"),
-            " (+https://github.com/alkalimc/dramatis)"
+            " (+https://github.com/alkalimc/sermo-chat)"
         ))
         // A redirect must not forward provider headers or replay a private
         // prompt. Public file downloads follow redirects explicitly below.

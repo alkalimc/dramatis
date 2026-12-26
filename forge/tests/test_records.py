@@ -5,10 +5,10 @@ from __future__ import annotations
 
 import json
 
-from dramatis_forge import guards
-from dramatis_forge.archive import Archive
-from dramatis_forge.guards import HIGH, LOW, Reconciliation
-from dramatis_forge.records import Line, Lore, Scene
+from sermo_forge import guards
+from sermo_forge.archive import Archive
+from sermo_forge.guards import HIGH, LOW, Reconciliation
+from sermo_forge.records import Line, Lore, Scene
 
 
 def test_severity_values():

@@ -1,0 +1,46 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Sermo",
+  "identifier": "io.github.alkalimc.dramatis",
+  "build": {
+    "devUrl": "http://localhost:5173",
+    "frontendDist": "../../../frontend/ui/dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "Sermo",
+        "width": 1100,
+        "height": 760,
+        "dragDropEnabled": false,
+        "minWidth": 420,
+        "minHeight": 480
+      }
+    ],
+    "security": {
+      "assetProtocol": {
+        "enable": true,
+        "scope": []
+      },
+      "csp": "default-src 'self'; img-src 'self' asset: http://asset.localhost data:; media-src 'self' asset: http://asset.localhost; connect-src 'self' ipc: http://ipc.localhost; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'; style-src 'self' 'unsafe-inline'"
+    }
+  },
+  "bundle": {
+    "active": false,
+    "publisher": "alkalimc",
+    "copyright": "© 2026 alkalimc",
+    "shortDescription": "Character chat and memory",
+    "longDescription": "Explore source passages and chat with characters who remember earlier conversations, one-to-one or in groups.",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "macOS": {
+      "minimumSystemVersion": "13.0"
+    }
+  }
+}

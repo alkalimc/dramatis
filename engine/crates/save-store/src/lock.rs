@@ -250,7 +250,7 @@ mod tests {
 
     #[test]
     fn exclusive_is_visible_to_other_processes() {
-        const KEY: &str = "DRAMATIS_LOCK_TEST_PATH";
+        const KEY: &str = "SERMO_LOCK_TEST_PATH";
         if let Some(save) = std::env::var_os(KEY) {
             let save = Path::new(&save);
             assert_eq!(SaveLock::shared(save).unwrap_err(), ApiError::OpenElsewhere);
@@ -284,7 +284,7 @@ mod tests {
 
     #[test]
     fn exclusive_waits_for_every_shared_holder() {
-        let dir = std::env::temp_dir().join(format!("dramatis-lock-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("sermo-lock-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let save = dir.join("a.sqlite");
         std::fs::write(&save, b"x").unwrap();

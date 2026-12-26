@@ -2,16 +2,16 @@
 //! three real model calls and spends real quota.
 //!
 //! ```sh
-//! DRAMATIS_SMOKE_FOLIO=/path/to/corpus.folio \
-//! DRAMATIS_SMOKE_ENDPOINTS=$HOME/.dramatis/endpoints.toml \
+//! SERMO_SMOKE_FOLIO=/path/to/corpus.folio \
+//! SERMO_SMOKE_ENDPOINTS=$HOME/.sermo/endpoints.toml \
 //! cargo test -p agent --test smoke -- --ignored --nocapture
 //! ```
 //!
 //! The chat role's key is read from the system keychain (service `dramatis`, account
-//! `profile.<name>`). `DRAMATIS_SMOKE_PERSON` picks who to talk to (default: the first
-//! person with a persona) and `DRAMATIS_SMOKE_SAY` what the user says, one message per
+//! `profile.<name>`). `SERMO_SMOKE_PERSON` picks who to talk to (default: the first
+//! person with a persona) and `SERMO_SMOKE_SAY` what the user says, one message per
 //! line. The world database is a throwaway in memory. It prints one meter row per call;
-//! from the second call on the cached input must be non-zero. With `DRAMATIS_SMOKE_USAGE`
+//! from the second call on the cached input must be non-zero. With `SERMO_SMOKE_USAGE`
 //! set it also prints every `usage` object the endpoint returns, so a cache write and a
 //! plain uncached input can be told apart. After the wrap-up it prints the facts written to
 //! the world. The cache check is skipped when the chat role is billed per request.
@@ -35,14 +35,14 @@ impl Clock for UtcClock {
 }
 
 /// Real HTTP that echoes the `usage` part of every reply and, with
-/// `DRAMATIS_SMOKE_DUMP=<dir>`, writes each request body there as `<n>.json` and its
+/// `SERMO_SMOKE_DUMP=<dir>`, writes each request body there as `<n>.json` and its
 /// response body next to it as `<n>.response.json`.
 struct ShowUsage(Http);
 
 /// Writes the request body and returns where its response goes.
 fn dump(req: &HttpRequest) -> Option<std::path::PathBuf> {
     static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    let dir = std::path::PathBuf::from(std::env::var_os("DRAMATIS_SMOKE_DUMP")?);
+    let dir = std::path::PathBuf::from(std::env::var_os("SERMO_SMOKE_DUMP")?);
     let n = N.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let _ = std::fs::create_dir_all(&dir);
     let _ = std::fs::write(dir.join(format!("{n}.json")), &req.body);
@@ -101,8 +101,8 @@ impl Transport for ShowUsage {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "calls a real endpoint; run by hand"]
 async fn two_turns_and_a_wrapup_hit_the_cache() {
-    let folio = std::env::var("DRAMATIS_SMOKE_FOLIO").expect("DRAMATIS_SMOKE_FOLIO");
-    let endpoints = std::env::var("DRAMATIS_SMOKE_ENDPOINTS").expect("DRAMATIS_SMOKE_ENDPOINTS");
+    let folio = std::env::var("SERMO_SMOKE_FOLIO").expect("SERMO_SMOKE_FOLIO");
+    let endpoints = std::env::var("SERMO_SMOKE_ENDPOINTS").expect("SERMO_SMOKE_ENDPOINTS");
     let endpoints =
         api::endpoints::Endpoints::from_toml(&std::fs::read_to_string(endpoints).unwrap()).unwrap();
     let per_request_chat = {
@@ -118,8 +118,8 @@ async fn two_turns_and_a_wrapup_hit_the_cache() {
         config: Config::default(),
         endpoints,
         keys: Arc::new(Keys),
-        llm: if std::env::var_os("DRAMATIS_SMOKE_USAGE").is_some()
-            || std::env::var_os("DRAMATIS_SMOKE_DUMP").is_some()
+        llm: if std::env::var_os("SERMO_SMOKE_USAGE").is_some()
+            || std::env::var_os("SERMO_SMOKE_DUMP").is_some()
         {
             llm::Llm::new(
                 Arc::new(ShowUsage(Http::new().unwrap())),
@@ -132,7 +132,7 @@ async fn two_turns_and_a_wrapup_hit_the_cache() {
         clock: Arc::new(UtcClock),
     })
     .unwrap();
-    let person = std::env::var("DRAMATIS_SMOKE_PERSON").unwrap_or_else(|_| {
+    let person = std::env::var("SERMO_SMOKE_PERSON").unwrap_or_else(|_| {
         agent
             .personas()
             .persons()
@@ -147,7 +147,7 @@ async fn two_turns_and_a_wrapup_hit_the_cache() {
     } else {
         agent.open_direct(&world::PersonId(person.clone())).unwrap()
     };
-    let say = std::env::var("DRAMATIS_SMOKE_SAY")
+    let say = std::env::var("SERMO_SMOKE_SAY")
         .unwrap_or_else(|_| "Hello. How are you today?\nWhat did you do this morning?".into());
     for text in say.lines().filter(|l| !l.trim().is_empty()) {
         agent.send(ch, text, None).await.unwrap();

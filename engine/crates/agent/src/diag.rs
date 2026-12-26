@@ -41,9 +41,9 @@ pub fn record(dir: &Path, ms: i64, fields: &[(&str, &str)], text: &str) {
 
 fn write(dir: &Path, line: &str) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
-    let file = dir.join("dramatis.log");
+    let file = dir.join("sermo.log");
     if std::fs::metadata(&file).is_ok_and(|m| m.len() >= LOG_MAX) {
-        std::fs::rename(&file, dir.join("dramatis.log.1"))?;
+        std::fs::rename(&file, dir.join("sermo.log.1"))?;
     }
     std::fs::OpenOptions::new()
         .create(true)
@@ -58,17 +58,17 @@ mod tests {
 
     #[test]
     fn rotates_and_keeps_one_previous_file() {
-        let dir = std::env::temp_dir().join(format!("dramatis-diag-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("sermo-diag-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("dramatis.log"), vec![b'x'; LOG_MAX as usize]).unwrap();
+        std::fs::write(dir.join("sermo.log"), vec![b'x'; LOG_MAX as usize]).unwrap();
         record(&dir, 0, &[("channel", "1")], &"a\nb".repeat(400));
-        let now = std::fs::read_to_string(dir.join("dramatis.log")).unwrap();
+        let now = std::fs::read_to_string(dir.join("sermo.log")).unwrap();
         assert!(now.starts_with("1970-01-01T00:00:00Z channel=1 text=\"a b"));
         assert_eq!(now.lines().count(), 1);
         assert!(now.len() < 400);
         assert_eq!(
-            std::fs::metadata(dir.join("dramatis.log.1")).unwrap().len(),
+            std::fs::metadata(dir.join("sermo.log.1")).unwrap().len(),
             LOG_MAX
         );
         std::fs::remove_dir_all(&dir).unwrap();

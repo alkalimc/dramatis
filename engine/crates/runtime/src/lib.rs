@@ -128,8 +128,7 @@ mod tests {
     use super::*;
 
     fn home_with(tag: &str, params: Option<&str>) -> Home {
-        let root =
-            std::env::temp_dir().join(format!("dramatis-bridge-{}-{tag}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("sermo-bridge-{}-{tag}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let home = Home::new(root);
         home.create().unwrap();

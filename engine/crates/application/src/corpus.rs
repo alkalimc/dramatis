@@ -380,7 +380,7 @@ fn read_overrides(dir: &Path) -> HashMap<String, BTreeMap<String, String>> {
                 out.insert(subject.to_owned(), slots);
             }
             None => eprintln!(
-                "dramatis: ignoring unreadable prompt override {}",
+                "sermo: ignoring unreadable prompt override {}",
                 path.display()
             ),
         }

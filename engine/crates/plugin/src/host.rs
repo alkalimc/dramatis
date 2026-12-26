@@ -95,7 +95,7 @@ fn one_line(s: &str, max: usize) -> String {
 }
 
 impl Host {
-    /// The plugins in `dir` (`$DRAMATIS_HOME/plugins`, which may not exist). `logs` is
+    /// The plugins in `dir` (`$SERMO_HOME/plugins`, which may not exist). `logs` is
     /// where each plugin's stderr goes, `plugin-<name>.log`. `version` is the app's.
     pub fn new(dir: PathBuf, logs: Option<PathBuf>, version: &str) -> Self {
         Self {
@@ -312,7 +312,7 @@ impl Host {
             let inner = self.inner.clone();
             // Dropping the receiver also makes try_send fail harmlessly on spawn failure.
             let _ = thread::Builder::new()
-                .name("dramatis-plugin-events".into())
+                .name("sermo-plugin-events".into())
                 .spawn(move || {
                     for event in rx {
                         for m in inner.hooked(Hook::Message) {

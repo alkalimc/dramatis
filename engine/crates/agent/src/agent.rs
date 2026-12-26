@@ -50,7 +50,7 @@ pub struct Config {
     pub world: world::params::Params,
     pub find_people: index::params::FindPeople,
     pub agent: params::Params,
-    /// `$DRAMATIS_HOME/logs`, where failed turns leave a line; empty: no log.
+    /// `$SERMO_HOME/logs`, where failed turns leave a line; empty: no log.
     pub logs: PathBuf,
 }
 

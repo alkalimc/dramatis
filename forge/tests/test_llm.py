@@ -13,8 +13,8 @@ from pathlib import Path
 import httpx
 import pytest
 
-from dramatis_forge import llm
-from dramatis_forge.llm.wire_messages import sdk_base_url
+from sermo_forge import llm
+from sermo_forge.llm.wire_messages import sdk_base_url
 from llm_support import sse_of
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
@@ -259,6 +259,6 @@ def test_endpoint_repr_hides_the_key():
 
 
 def test_a_local_endpoint_bypasses_the_system_proxy():
-    from dramatis_forge.llm.wire_openai import is_loopback
+    from sermo_forge.llm.wire_openai import is_loopback
     assert is_loopback("http://localhost:8083/v1") and is_loopback("http://127.0.0.1:9/v1")
     assert not is_loopback("https://api.example.com/v1")

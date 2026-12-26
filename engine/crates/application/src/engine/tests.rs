@@ -11,7 +11,7 @@ static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new
 
 fn temp_home() -> Home {
     let dir = std::env::temp_dir().join(format!(
-        "dramatis-api-{}-{}",
+        "sermo-api-{}-{}",
         std::process::id(),
         SEQ.fetch_add(1, Ordering::Relaxed)
     ));
@@ -44,7 +44,12 @@ const ALL: [&str; 3] = ["system", "tone", "capability"];
 fn fixture() -> TempFolio {
     let mut b = Builder::new()
         .manifest("user_placeholder", r#""<U>""#)
-        .manifest("wording", r#"{"user.you":"Doc","host.name":"Host"}"#)
+        .manifest(
+            "wording",
+            r#"{"user.you":"Doc","host.name":"Host","menu.app":"Dramatis",
+                "cli.about.title":"Dramatis {version}","cli.banner":"dramatis {version} by {author}",
+                "location.source.fixed":"Use DRAMATIS_HOME","custom":"Dramatis"}"#,
+        )
         .manifest("template_shapes", r#"{"card":"profile","talk":"dialogue"}"#)
         .manifest("clock.year_offset", "1000")
         .manifest("source_url_pattern", r#""https://wiki.example/{page}""#)
@@ -382,6 +387,15 @@ async fn status_clock_and_wording() {
     assert_eq!(c.local_time, "12:00");
     let w = e.wording().await.unwrap();
     assert_eq!(w.entries["host.name"], "Host");
+    assert_eq!(w.entries["menu.app"], "Sermo");
+    assert_eq!(w.entries["cli.about.title"], "Sermo {version}");
+    assert_eq!(w.entries["cli.banner"], "Sermo {version} by {author}");
+    assert_eq!(w.entries["location.source.fixed"], "Use SERMO_HOME");
+    assert_eq!(w.entries["custom"], "Dramatis");
+    assert_eq!(
+        e.corpus.as_ref().unwrap().manifest.wording["menu.app"],
+        "Dramatis"
+    );
 }
 
 #[tokio::test]
@@ -3584,7 +3598,7 @@ async fn only_plain_web_addresses_go_to_the_browser() {
 
 fn release(tag: &str) -> Arc<Net> {
     let body = format!(
-        r#"{{"tag_name":"{tag}","html_url":"https://github.com/alkalimc/dramatis/releases/tag/{tag}"}}"#
+        r#"{{"tag_name":"{tag}","html_url":"https://github.com/alkalimc/sermo-chat/releases/tag/{tag}"}}"#
     );
     Arc::new(Net(Some(body.into_bytes()), Mutex::new(0)))
 }
@@ -3598,7 +3612,7 @@ async fn app_info_comes_from_the_build() {
         info.author_url.as_deref(),
         Some("https://github.com/alkalimc")
     );
-    assert_eq!(info.repository, "https://github.com/alkalimc/dramatis");
+    assert_eq!(info.repository, "https://github.com/alkalimc/sermo-chat");
     assert_eq!(info.license, "Apache-2.0");
 }
 
@@ -3627,7 +3641,7 @@ async fn the_corpus_credit_comes_from_its_manifest_and_only_links_https() {
     assert_eq!(c.licence.as_deref(), Some("CC BY-NC-SA 4.0"));
     // The app's own repository is not repeated as the corpus's project.
     let (e, _f) = open(Some(
-        r#"{"by":"someone","project":"https://github.com/alkalimc/dramatis/"}"#,
+        r#"{"by":"someone","project":"https://github.com/alkalimc/sermo-chat/"}"#,
     ));
     let c = e.app_info().await.unwrap().corpus_credits.unwrap();
     assert_eq!(c.project, None);
@@ -3674,7 +3688,7 @@ async fn the_update_check_asks_at_most_once_a_day() {
     assert!(s.newer && s.checked_at.is_some());
     assert_eq!(
         s.url.as_deref(),
-        Some("https://github.com/alkalimc/dramatis/releases/tag/v99.0.0")
+        Some("https://github.com/alkalimc/sermo-chat/releases/tag/v99.0.0")
     );
     // The result is kept: the same status comes back without asking again.
     assert_eq!(e.update_status().await.unwrap(), s);
@@ -3884,7 +3898,7 @@ async fn a_save_of_an_earlier_release_is_marked_and_is_never_opened_or_changed()
     let path = e.home.save_path("legacy");
     set_schema(&path, 7);
     let before = std::fs::read(&path).unwrap();
-    let command = format!("dramatis-migrate {} --in-place", path.display());
+    let command = format!("sermo-migrate {} --in-place", path.display());
 
     let check = e.check_save("legacy".into()).await.unwrap();
     assert_eq!(check.changes, [NeedsMigration]);
@@ -4202,7 +4216,7 @@ async fn the_endpoint_test_needs_a_saved_profile_and_a_model_and_changes_nothing
 async fn moving_the_home_copies_or_starts_empty_keeps_the_old_one_and_asks_for_a_reopen() {
     let reopened = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let count = reopened.clone();
-    let base = std::env::temp_dir().join(format!("dramatis-relocate-{}", std::process::id()));
+    let base = std::env::temp_dir().join(format!("sermo-relocate-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     let (old, config) = (base.join("old"), base.join("config"));
     let ports = Ports {

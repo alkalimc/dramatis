@@ -26,10 +26,10 @@ from test_persona import (  # noqa: F401  (fixtures)
     toy,
 )
 
-from dramatis_forge.persona import store
-from dramatis_forge.persona.client import CallError, Client, Gate
-from dramatis_forge.persona.command import UsageError
-from dramatis_forge.persona.endpoints import Endpoints, persona_target
+from sermo_forge.persona import store
+from sermo_forge.persona.client import CallError, Client, Gate
+from sermo_forge.persona.command import UsageError
+from sermo_forge.persona.endpoints import Endpoints, persona_target
 
 OK = recorded("responses_ok.json")
 SLOW = (429, {"error": {"message": "all proxy slots full: rph limit reached"}})
@@ -186,7 +186,7 @@ def test_jobs_report_and_rows_equal_a_serial_run(toy, paths, endpoints_file, tmp
     want = snapshot(serial, paths)
     assert len(serial.report.outcomes) >= 3
 
-    from dramatis_forge.config import Paths
+    from sermo_forge.config import Paths
 
     from persona_support import build_folio
     other = Paths.for_pack("toy", home=tmp_path / "home2").ensure()
@@ -242,7 +242,7 @@ def test_a_pooled_resume_makes_no_call(toy, paths, endpoints_file):  # noqa: F81
 
 
 def test_a_429_in_the_pool_is_retried(toy, paths, endpoints_file, monkeypatch):  # noqa: F811
-    monkeypatch.setattr("dramatis_forge.persona.client.RATE_WAIT_FIRST", 0.05)
+    monkeypatch.setattr("sermo_forge.persona.client.RATE_WAIT_FIRST", 0.05)
     ep = FakeEndpoint(SLOW, OK)  # the first request is refused, the rest succeed
     result = run(toy, paths, endpoints_file, ep, jobs=3)
     assert all(o.status != "error" for o in result.report.outcomes)

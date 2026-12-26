@@ -19,7 +19,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterator
 
-from dramatis_forge.pack import (
+from sermo_forge.pack import (
     ChunkPolicy,
     ChunkTemplate,
     ContentSpec,
@@ -37,7 +37,7 @@ from dramatis_forge.pack import (
     SeedSet,
     WikiConfig,
 )
-from dramatis_forge.records import Choice, Dossier, Line, Lore, Record, Scene
+from sermo_forge.records import Choice, Dossier, Line, Lore, Record, Scene
 
 STORY_CATEGORY = "Category:Stories"
 RE_SCENE = re.compile(r"\{\{Scene\|category=([^|}]*)\|group=([^|}]*)\}\}")

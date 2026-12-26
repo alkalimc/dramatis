@@ -73,10 +73,7 @@ async fn direct_turns_extend_one_prefix_on_every_protocol() {
         let seg = segments(&e.agent, ch);
         assert_eq!(seg.len(), 1);
         if wire == WireApi::Responses {
-            assert_eq!(
-                json[0]["prompt_cache_key"],
-                format!("dramatis-{}", seg[0].id)
-            );
+            assert_eq!(json[0]["prompt_cache_key"], format!("sermo-{}", seg[0].id));
         }
         // The reasoning the model produced is replayed with its tool call, in that turn.
         match wire {
@@ -705,7 +702,7 @@ async fn a_repeated_refusal_fails_the_turn_and_leaves_a_line_in_the_log() {
     assert!(!log_bytes(&e.agent, ch).contains("encountered"));
     assert_eq!(meter(&e.agent).len(), 2);
     // Both answers are in the diagnostics log, with who and which model, but not the prompt.
-    let log = std::fs::read_to_string(e._dir.0.join("logs/dramatis.log")).unwrap();
+    let log = std::fs::read_to_string(e._dir.0.join("logs/sermo.log")).unwrap();
     assert_eq!(log.lines().count(), 2);
     assert!(log.contains("what=refused channel="));
     assert!(log.contains("speaker=ann model=p/"));
@@ -850,14 +847,8 @@ async fn rolls_over(wire: WireApi) {
     );
     let json = e.fake.json();
     if wire == WireApi::Responses {
-        assert_eq!(
-            json[1]["prompt_cache_key"],
-            format!("dramatis-{}", segs[0].id)
-        );
-        assert_eq!(
-            json[2]["prompt_cache_key"],
-            format!("dramatis-{}", segs[1].id)
-        );
+        assert_eq!(json[1]["prompt_cache_key"], format!("sermo-{}", segs[0].id));
+        assert_eq!(json[2]["prompt_cache_key"], format!("sermo-{}", segs[1].id));
     }
     // A, B, C, the new turn; the messages protocol keeps the blocks apart.
     let blocks = if wire == WireApi::Messages { 0 } else { 3 };
@@ -4143,7 +4134,7 @@ async fn a_say_line_for_no_group_of_hers_posts_nothing() {
 }
 
 fn diagnostics(e: &Env) -> String {
-    std::fs::read_to_string(e._dir.0.join("logs/dramatis.log")).unwrap_or_default()
+    std::fs::read_to_string(e._dir.0.join("logs/sermo.log")).unwrap_or_default()
 }
 
 #[tokio::test]

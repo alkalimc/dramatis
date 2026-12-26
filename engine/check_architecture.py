@@ -23,9 +23,9 @@ PORTABLE = (
 CORE = {"folio", "index", "eval", "retrieval-cli"}
 REGISTRY = "registry+https://github.com/rust-lang/crates.io-index"
 SOURCES = {
-    "frontend": "dramatis-ui",
-    "engine/core": "spkc-core",
-    "forge/compiler": "spkc-compiler",
+    "frontend": "sermo-ui",
+    "engine/core": "origo-engine",
+    "forge/compiler": "origo-compiler",
 }
 
 
@@ -85,7 +85,7 @@ def check_layers(policy, test_support=None):
             f"Redundant dependency policy for {name}",
         )
         deps = set(direct) | support
-        if name != "dramatis":
+        if name != "sermo":
             require(
                 not any(
                     d.startswith("tauri")
@@ -109,8 +109,8 @@ def check_layers(policy, test_support=None):
     for name in policy.keys() - {
         "model-service",
         "runtime",
-        "dramatis",
-        "dramatis-cli",
+        "sermo",
+        "sermo-cli",
     }:
         forbidden = reachable[name] & adapters
         require(
@@ -335,7 +335,7 @@ def check_sources(root, partial):
         )
     for path in (
         "ui",
-        "forge/src/dramatis_forge/cli.py",
+        "forge/src/sermo_forge/cli.py",
         "engine/crates/folio",
         "engine/crates/index",
         "engine/crates/eval",
@@ -353,12 +353,12 @@ def check_releases(root, release, partial):
     if not partial or ui.exists():
         manifest = json.loads(ui.read_text(encoding="utf-8"))
         require(
-            manifest["name"] == "dramatis-ui" and manifest["version"] == release,
+            manifest["name"] == "sermo-ui" and manifest["version"] == release,
             "UI and engine versions differ",
         )
     for package, version in [
-        ("src/dramatis_forge", release),
-        ("compiler/spkc_compiler", pin),
+        ("src/sermo_forge", release),
+        ("compiler/origo_compiler", pin),
     ]:
         path = root / "forge" / package / "__init__.py"
         if partial and package.startswith("compiler/") and not path.exists():

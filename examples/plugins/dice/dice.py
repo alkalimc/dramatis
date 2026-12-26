@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Example plugin for dramatis: speaks the plugin protocol (docs/plugins.md).
+"""Example plugin for sermo: speaks the plugin protocol (docs/plugins.md).
 
 Protocol in short: one JSON object per line on stdin and stdout. Requests carry
 `id`, `method`, `params`; answer each with the same `id` and `result` or

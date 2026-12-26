@@ -23,13 +23,13 @@ build: ; $(CLI) build
 
 test: ; $(PY) -m pytest -p no:cacheprovider
 check-wheel: ; $(PY) -I tests/check_wheel.py
-lint: ; $(PY) -m ruff check --no-cache hatch_build.py src compiler/spkc_compiler tests
+lint: ; $(PY) -m ruff check --no-cache hatch_build.py src compiler/origo_compiler tests
 
 # Forge → engine contract: build the toy test pack's folio, then open and search it from Rust.
 contract:
-	DRAMATIS_CONTRACT_OUT=$(CONTRACT_FOLIO) $(PY) -m pytest -p no:cacheprovider \
+	SERMO_CONTRACT_OUT=$(CONTRACT_FOLIO) $(PY) -m pytest -p no:cacheprovider \
 		tests/test_folio.py::test_contract_folio
-	cd ../engine && DRAMATIS_CONTRACT_FOLIO=$(CONTRACT_FOLIO) DRAMATIS_REQUIRE_CONTRACT=1 \
+	cd ../engine && SERMO_CONTRACT_FOLIO=$(CONTRACT_FOLIO) SERMO_REQUIRE_CONTRACT=1 \
 		$(CARGO) test --locked -p folio -p index --test contract
 
 clean:

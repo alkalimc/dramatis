@@ -2,20 +2,20 @@
 
 [Client setup](../README.md) · [Development](development.md) · [Plugins](plugins.md)
 
-A **corpus pack** teaches `dramatis` how to turn a MediaWiki site into a `.folio` database for the desktop and terminal clients. Start with the [source checkout](../README.md#source-checkout) and the [toy pack](../forge/tests/toypack/packs/toy/__init__.py).
+A **corpus pack** teaches `sermo` how to turn a MediaWiki site into a `.folio` database for the desktop and terminal clients. Start with the [source checkout](../README.md#source-checkout) and the [toy pack](../forge/tests/toypack/packs/toy/__init__.py).
 
 | Layer | Responsibility |
 | --- | --- |
-| `forge/compiler/spkc_compiler/` | MediaWiki harvesting, sync watermarks, record storage, build guards, indexing, `.folio` generation, benchmarks and reports |
-| `forge/src/dramatis_forge/` | Product configuration, CLI extensions, wording keys, model clients and persona synthesis |
+| `forge/compiler/origo_compiler/` | MediaWiki harvesting, sync watermarks, record storage, build guards, indexing, `.folio` generation, benchmarks and reports |
+| `forge/src/sermo_forge/` | Product configuration, CLI extensions, wording keys, model clients and persona synthesis |
 | Your pack | Page selection and parsing, character identities, chunk headers, wording and optional persona prompts |
 | `engine/core/folio` and `engine/core/index` | Read and search the compiled corpus. Neither client executes the Python pack. |
 
-Always import `dramatis_forge` in a product pack. The [Forge build](development.md#forge-and-ui) exposes the same namespace in an editable checkout and an installed wheel. The host takes its compiler from the pinned source tree.
+Always import `sermo_forge` in a product pack. The [Forge build](development.md#forge-and-ui) exposes the same namespace in an editable checkout and an installed wheel. The host takes its compiler from the pinned source tree.
 
 ## 1. Pack layout and discovery
 
-A pack is a Python package at `packs/<name>/` exporting `PACK = Pack(...)` (`forge/compiler/spkc_compiler/pack.py`):
+A pack is a Python package at `packs/<name>/` exporting `PACK = Pack(...)` (`forge/compiler/origo_compiler/pack.py`):
 
 ```text
 my-packs/
@@ -26,17 +26,17 @@ my-packs/
       templates/*.md    # optional: NOTICE.md / ATTRIBUTION.md templates
 ```
 
-From the product root, point `DRAMATIS_PACKS` at the parent directory containing `packs/`. Run subsequent `./forge` examples from `forge/`.
+From the product root, point `SERMO_PACKS` at the parent directory containing `packs/`. Run subsequent `./forge` examples from `forge/`.
 
 ```sh
 cd forge
 make install                              # Python 3.15 venv + editable install
-export DRAMATIS_PACKS=/path/to/my-packs
-export DRAMATIS_PACK=mywiki               # or pass --pack mywiki per command
+export SERMO_PACKS=/path/to/my-packs
+export SERMO_PACK=mywiki               # or pass --pack mywiki per command
 ./forge --help
 ```
 
-The wrapper adds the pack parent to the Python path. Forge looks for `packs.<name>`, `dramatis_packs.<name>` and `<name>` in that order. It reuses an existing `dramatis-artifacts` directory in the workspace or creates one beside the product checkout. Use `--home` or `DRAMATIS_FORGE_HOME` to select a different output root.
+The wrapper adds the pack parent to the Python path. Forge looks for `packs.<name>`, `sermo_packs.<name>` and `<name>` in that order. It reuses an existing `sermo-artifacts` directory in the workspace or creates one beside the product checkout. Use `--home` or `SERMO_FORGE_HOME` to select a different output root.
 
 For an offline smoke test, run `make -C forge contract` from the product root. This builds the toy corpus and exercises both Rust readers. It requires `engine/core` in addition to the compiler checkout.
 
@@ -46,11 +46,11 @@ Save this starter in `packs/mywiki/__init__.py`. Replace the example site, conta
 
 ```python
 from collections.abc import Iterator
-from dramatis_forge.pack import (
+from sermo_forge.pack import (
     ChunkPolicy, ChunkTemplate, IdentityRules, InlineRules,
     Pack, PageContext, Route, SeedSet, WikiConfig,
 )
-from dramatis_forge.records import Lore, Record
+from sermo_forge.records import Lore, Record
 
 
 def parse_article(ctx: PageContext) -> Iterator[Record]:
@@ -104,10 +104,10 @@ PACK = Pack(
 Return to the product root in a separate shell and test the resulting `.folio` with the CLI.
 
 ```sh
-export DRAMATIS_FOLIO=/path/to/dramatis-artifacts/mywiki/mywiki.folio
-cargo run --locked --manifest-path engine/Cargo.toml --release -p dramatis-cli -- inspect
-cargo run --locked --manifest-path engine/Cargo.toml --release -p dramatis-cli -- search "query terms" --top-k 6
-cargo run --locked --manifest-path engine/Cargo.toml --release -p dramatis-cli -- chat
+export SERMO_FOLIO=/path/to/sermo-artifacts/mywiki/mywiki.folio
+cargo run --locked --manifest-path engine/Cargo.toml --release -p sermo-cli -- inspect
+cargo run --locked --manifest-path engine/Cargo.toml --release -p sermo-cli -- search "query terms" --top-k 6
+cargo run --locked --manifest-path engine/Cargo.toml --release -p sermo-cli -- chat
 ```
 
 ## 3. `Pack` fields overview
@@ -128,7 +128,7 @@ cargo run --locked --manifest-path engine/Cargo.toml --release -p dramatis-cli -
 | `scene_marker`, `year_offset`, `user_placeholder`, `stopwords` | runtime settings | Action-line delimiters (default `("*","*")`), `local_year - year_offset`, user name token (default `"{user}"`), query-side BM25 stopwords. | `("*","*")`, `100`, `"{user}"`, `("the","a")` |
 | `tables`, `alias_pages`, `coverage` | harvest & report | Cargo table specs (`table -> fields`), dictionary-only pages (`title -> alias_kind`), `COVERAGE.md` rows. | unset |
 | `figures`, `finding_notes`, `audit`, `tokenizer` | quality gates | `FIGURES.md` specs/targets, reviewed G1–G5 low-severity explanations, `figures --check` settings, token-count tokenizer. | 13 figures, 1 note |
-| `publication`, `text` | provenance & l10n | App `credits` and notice metadata (`Publication`), plus localized report headings (`forge/compiler/spkc_compiler/text.py`). | 2 `text` keys |
+| `publication`, `text` | provenance & l10n | App `credits` and notice metadata (`Publication`), plus localized report headings (`forge/compiler/origo_compiler/text.py`). | 2 `text` keys |
 
 ## 4. Harvesting: `WikiConfig`, `SeedSet`, `Followup`, and `tables`
 
@@ -158,7 +158,7 @@ Key `SeedSet` flags:
 
 Parsers are pure functions `Callable[[PageContext], Iterable[Record]]` — no network or database access — so editing a parser only requires an offline `forge build`.
 
-### The 10 record kinds (`dramatis_forge.records`)
+### The 10 record kinds (`sermo_forge.records`)
 
 Every wiki decomposes into these fixed dataclasses:
 
@@ -224,7 +224,7 @@ Each `ChunkTemplate(name, sources, max_chars=900, target=0, max_span=0, shape=""
 - `host.name`, `org.name`, `person.noun`, `person.noun_plural`
 - `user.title`, `user.you`, `pronoun.*`, `clock.in_world`
 
-The [generated wording list](development.md#generated-contracts) lives in `forge/src/dramatis_forge/wording_keys.txt`. Its test reads `frontend/ui/src/i18n/en.ts`, `engine/crates/prompt/src/text.rs`, `engine/bins/dramatis-cli/src/chat/text.rs`, `engine/crates/api/src/tools.rs` and the tool schema snapshot. Use the source templates to check English defaults and placeholders.
+The [generated wording list](development.md#generated-contracts) lives in `forge/src/sermo_forge/wording_keys.txt`. Its test reads `frontend/ui/src/i18n/en.ts`, `engine/crates/prompt/src/text.rs`, `engine/bins/sermo-cli/src/chat/text.rs`, `engine/crates/api/src/tools.rs` and the tool schema snapshot. Use the source templates to check English defaults and placeholders.
 
 - Every UI template automatically resolves `{host}`, `{org}`, `{person}`, and `{people}`.
 - Every `harness.*` and `host.*` template resolves `{user}` and `{host}`.
@@ -265,8 +265,8 @@ Explain expected low-severity findings once with `FindingNote(guard, pattern, re
 Write fast `pytest` suites against representative wikitext snippets by constructing a `PageContext` directly (or seeding `FakeWiki` as in `forge/tests/conftest.py`):
 
 ```python
-from dramatis_forge.pack import PageContext
-from dramatis_forge.wikitext import Cleaner
+from sermo_forge.pack import PageContext
+from sermo_forge.wikitext import Cleaner
 from packs.mywiki import PACK, parse_article
 
 def test_parse_article():
@@ -284,15 +284,15 @@ def test_parse_article():
 
 A roster character becomes interactive once the `.folio` `prompts` table holds a `system` slot for them (plus optional `tone`, `capability`, and picked `lines` slots). Characters with fewer than `persona.min_own_units` (default `1`) voice/dialogue units are skipped so the generator never invents a voice from third-person prose alone.
 
-`./forge persona` calls the `persona` role in `$DRAMATIS_HOME/endpoints.toml` (never falling back to `chat`), checks each reply against three gates (**meta leak**, **schema/token budget & user placeholder**, and **prescriptive capability/ignorance claims**), and caches raw replies in `<home>/<pack>/persona/raw/`. A full `forge build` recreates the prompt table. A subsequent `./forge persona` can restore matching cached entries and may make paid calls for missing or changed entries. Use `./forge persona --stale` to review changes offline.
+`./forge persona` calls the `persona` role in `$SERMO_HOME/endpoints.toml` (never falling back to `chat`), checks each reply against three gates (**meta leak**, **schema/token budget & user placeholder**, and **prescriptive capability/ignorance claims**), and caches raw replies in `<home>/<pack>/persona/raw/`. A full `forge build` recreates the prompt table. A subsequent `./forge persona` can restore matching cached entries and may make paid calls for missing or changed entries. Use `./forge persona --stale` to review changes offline.
 
-To customize prompts, section labels, gate lexicons (`meta_terms`, `meta_patterns`, `prescriptive_patterns`, `user_name_patterns`), unit filters (`title_kinds`, `line_drops`), or per-character `Correction` overrides, define `GENERATOR = Generator(...)` in `packs/<name>/persona.py` (`dramatis_forge.persona.Generator`; prompt placeholders: `{name}`, `{forms}`, `{material}`, `{prompt_tokens}`, `{prompt_chars}`, `{capability_chars}`, `{tone_min}`, `{tone_max}`, `{user_rule}`, `{user_placeholder}`).
+To customize prompts, section labels, gate lexicons (`meta_terms`, `meta_patterns`, `prescriptive_patterns`, `user_name_patterns`), unit filters (`title_kinds`, `line_drops`), or per-character `Correction` overrides, define `GENERATOR = Generator(...)` in `packs/<name>/persona.py` (`sermo_forge.persona.Generator`; prompt placeholders: `{name}`, `{forms}`, `{material}`, `{prompt_tokens}`, `{prompt_chars}`, `{capability_chars}`, `{tone_min}`, `{tone_max}`, `{user_rule}`, `{user_placeholder}`).
 
-For quick local experiments without rebuilding a `.folio`, the runtime also loads `$DRAMATIS_HOME/prompts/<subject>.yaml` (`system`, `tone`, `capability`), overriding the `.folio` slots locally.
+For quick local experiments without rebuilding a `.folio`, the runtime also loads `$SERMO_HOME/prompts/<subject>.yaml` (`system`, `tone`, `capability`), overriding the `.folio` slots locally.
 
 ## 10. Reference: `.folio` format & optionality
 
-The writer in `forge/compiler/spkc_compiler/folio.py` creates a SQLite `.folio` with `format_version = 2`. `Folio::open` in `engine/core/folio` opens the file read-only. `engine/core/index` uses FTS5 BM25 over pre-segmented text and chooses the tokenizer named in `manifest.segmenter`. For a minimal corpus, implement the required row below and add optional data as needed.
+The writer in `forge/compiler/origo_compiler/folio.py` creates a SQLite `.folio` with `format_version = 2`. `Folio::open` in `engine/core/folio` opens the file read-only. `engine/core/index` uses FTS5 BM25 over pre-segmented text and chooses the tokenizer named in `manifest.segmenter`. For a minimal corpus, implement the required row below and add optional data as needed.
 
 | Requirement | Tables / keys | Without optional parts |
 | --- | --- | --- |
@@ -303,6 +303,6 @@ The writer in `forge/compiler/spkc_compiler/folio.py` creates a SQLite `.folio` 
 
 ## 11. Licence and distribution
 
-- **Framework vs corpus**: `dramatis` is Apache-2.0, which covers code only. Compiled `.folio` files inherit the copyright and licence obligations of their source material.
+- **Framework vs corpus**: `sermo` is Apache-2.0, which covers code only. Compiled `.folio` files inherit the copyright and licence obligations of their source material.
 - **When in doubt, ship rules only**: if a source's text may not be redistributed, publish your Python pack (`packs/<name>/`) without `.folio`, `.archive`, or `.rawcache` so users run `forge sync` themselves. Never distribute `*.rawcache`.
-- **Attribution and credits** come from your pack. Supply `packs/<name>/templates/{ATTRIBUTION,NOTICE}.md` and run `./forge report attribution`. Check `forge/compiler/spkc_compiler/report/attribution.py` for placeholders such as `{SITE}`, `{PAGE_ROWS}` and `{BUILD_FINGERPRINT}`. Populate `Pack.publication` (`credit_by`, `credit_url`, `project_url`, `licence`) to display corpus credits on the app's About screen.
+- **Attribution and credits** come from your pack. Supply `packs/<name>/templates/{ATTRIBUTION,NOTICE}.md` and run `./forge report attribution`. Check `forge/compiler/origo_compiler/report/attribution.py` for placeholders such as `{SITE}`, `{PAGE_ROWS}` and `{BUILD_FINGERPRINT}`. Populate `Pack.publication` (`credit_by`, `credit_url`, `project_url`, `licence`) to display corpus credits on the app's About screen.

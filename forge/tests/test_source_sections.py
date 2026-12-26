@@ -4,12 +4,12 @@ from dataclasses import replace
 
 from conftest import build
 
-from dramatis_forge import chunk
-from dramatis_forge.archive import Archive
-from dramatis_forge.folio import Folio
-from dramatis_forge.pack import ChunkPolicy, ChunkTemplate
-from dramatis_forge.records import Dossier, Letter, Line, Scene, Voice
-from dramatis_forge.report import inspect, samples
+from sermo_forge import chunk
+from sermo_forge.archive import Archive
+from sermo_forge.folio import Folio
+from sermo_forge.pack import ChunkPolicy, ChunkTemplate
+from sermo_forge.records import Dossier, Letter, Line, Scene, Voice
+from sermo_forge.report import inspect, samples
 
 
 def test_one_citation_many_independent_scenes(tmp_path, pack):
