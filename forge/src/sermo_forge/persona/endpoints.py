@@ -11,6 +11,9 @@ The file holds no secret. A profile's key lives only in the system keychain, ser
 from __future__ import annotations
 
 import os
+import re
+import shlex
+import string
 import tomllib
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -18,12 +21,14 @@ from pathlib import Path
 from typing import Any
 
 from ..llm import PROTOCOLS as WIRE_APIS
-from ..llm import Endpoint
-from ..llm.types import INTERFACES
+from ..llm import Endpoint, LlmError
+from ..llm.types import INTERFACES, parse_api_url
 
 KEYCHAIN_SERVICE = "sermo"
 LEGACY_SERVICE = "dramatis"
 ENV_HOME = "SERMO_HOME"
+_ACCOUNT_CASE = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
+BILLINGS = ("token", "request")
 
 
 class EndpointsError(Exception):
@@ -35,7 +40,17 @@ class EndpointsError(Exception):
         self.hint = hint
 
 
+def _profile_name(name: str) -> None:
+    # Match Rust's char::is_control and ASCII comparison. A profile may contain spaces.
+    if not isinstance(name, str) or not name.strip() or re.search(r"[\x00-\x1f\x7f-\x9f]", name):
+        raise EndpointsError("endpoints file: invalid profile name")
+    trimmed = name.strip()
+    if trimmed.isascii() and trimmed.lower() == "(proxy)":
+        raise EndpointsError("endpoints file: reserved profile name")
+
+
 def keychain_account(profile: str) -> str:
+    _profile_name(profile)
     return f"profile.{profile}"
 
 
@@ -67,19 +82,63 @@ class Model:
     billing: str | None = None
     #: False: the endpoint emulates function calling (the engine reads it; forge ignores it).
     native_tools: bool | None = None
+    vision: bool | None = None
+    max_image_bytes: int | None = None
 
-
-BILLINGS = ("token", "request")
+    def __post_init__(self) -> None:
+        if not isinstance(self.id, str):
+            raise EndpointsError("endpoints file: expected a model id string")
+        for key in ("forced_tool", "native_tools", "vision"):
+            value = getattr(self, key)
+            if value is not None and not isinstance(value, bool):
+                raise EndpointsError(f"endpoints file: `{key}` has the wrong type")
+        for key in ("context_window", "cache_min_prefix", "max_image_bytes", "cache_breakpoints"):
+            value = getattr(self, key)
+            if value is None:
+                continue
+            if type(value) is not int:
+                raise EndpointsError(f"endpoints file: `{key}` has the wrong type")
+            bits = 8 if key == "cache_breakpoints" else 32
+            if not 0 <= value < 1 << bits:
+                raise EndpointsError(f"endpoints file: `{key}` is outside the u{bits} range")
+        for key in ("price_in", "price_in_cached", "price_in_cache_write", "price_out"):
+            value = getattr(self, key)
+            if value is not None and type(value) not in (int, float):
+                raise EndpointsError(f"endpoints file: `{key}` has the wrong type")
+        if self.billing is not None and self.billing not in BILLINGS:
+            raise EndpointsError("endpoints file: `billing` must be token or request")
 
 
 @dataclass(frozen=True)
 class Profile:
     name: str
-    base_url: str
+    base_url: str = field(repr=False)
     wire_api: str
     models: tuple[Model, ...] = ()
 
+    def __post_init__(self) -> None:
+        _profile_name(self.name)
+        if not isinstance(self.wire_api, str):
+            raise EndpointsError("endpoints file: expected a wire_api name")
+        wire = INTERFACES.get(self.wire_api, self.wire_api)
+        if wire not in WIRE_APIS:
+            raise EndpointsError(f"endpoints file: wire_api must be one of {', '.join(INTERFACES)}")
+        object.__setattr__(self, "wire_api", wire)
+        if not isinstance(self.base_url, str):
+            raise EndpointsError("endpoints file: expected a base_url string")
+        try:
+            parse_api_url(self.base_url)
+        except LlmError:
+            raise EndpointsError("endpoints file: invalid base_url") from None
+        if not isinstance(self.models, tuple) or not all(isinstance(m, Model) for m in self.models):
+            raise EndpointsError("endpoints file: expected model records")
+        if len({m.id for m in self.models}) != len(self.models):
+            raise EndpointsError("endpoints file: model id is defined twice")
+
     def bind(self, model: str, key: str = "") -> Endpoint:
+        _profile_name(self.name)
+        if not isinstance(model, str):
+            raise EndpointsError("endpoints file: expected a model id string")
         return Endpoint(self.wire_api, self.base_url, model, key)
 
 
@@ -89,6 +148,13 @@ class Role:
     model: str
     #: The endpoint's reasoning parameter; None sends none.
     reasoning: str | None = None
+
+    def __post_init__(self) -> None:
+        _profile_name(self.profile)
+        if not isinstance(self.model, str):
+            raise EndpointsError("endpoints file: expected a model id string")
+        if self.reasoning is not None and not isinstance(self.reasoning, str):
+            raise EndpointsError("endpoints file: `reasoning` has the wrong type")
 
 
 @dataclass(frozen=True)
@@ -103,6 +169,23 @@ class Roles:
 class Endpoints:
     profiles: tuple[Profile, ...] = ()
     roles: Roles | None = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.profiles, tuple) or not all(
+                isinstance(p, Profile) for p in self.profiles):
+            raise EndpointsError("endpoints file: expected profile records")
+        seen = {p.name for p in self.profiles}
+        if len({name.translate(_ACCOUNT_CASE) for name in seen}) != len(self.profiles):
+            raise EndpointsError("endpoints file: a profile is defined twice")
+        roles = self.roles
+        if roles is None:
+            return
+        if not isinstance(roles, Roles) or not isinstance(roles.chat, Role):
+            raise EndpointsError("[roles] needs a chat role")
+        for name in ("chat", "host", "tts", "persona"):
+            role = getattr(roles, name)
+            if role is not None and (not isinstance(role, Role) or role.profile not in seen):
+                raise EndpointsError(f"role `{name}` names a profile which is not defined")
 
     def profile(self, name: str) -> Profile | None:
         return next((p for p in self.profiles if p.name == name), None)
@@ -119,14 +202,9 @@ class Endpoints:
         try:
             raw = tomllib.loads(text)
         except tomllib.TOMLDecodeError as exc:
-            raise EndpointsError(f"endpoints file: {exc}") from exc
+            raise EndpointsError(f"endpoints file: invalid TOML at line {exc.lineno}") from None
         _only(raw, {"profile", "roles"}, "the file")
-        profiles = tuple(_profile(p) for p in raw.get("profile", []))
-        seen: set[str] = set()
-        for p in profiles:
-            if p.name in seen:
-                raise EndpointsError(f"profile `{p.name}` is defined twice")
-            seen.add(p.name)
+        profiles = tuple(_profile(p) for p in _array(raw, "profile"))
         roles = None
         if "roles" in raw:
             r = raw["roles"]
@@ -137,11 +215,6 @@ class Endpoints:
                           host=_role(r["host"], "host") if "host" in r else None,
                           tts=_role(r["tts"], "tts") if "tts" in r else None,
                           persona=_role(r["persona"], "persona") if "persona" in r else None)
-            for name, role in (("chat", roles.chat), ("host", roles.host),
-                               ("tts", roles.tts), ("persona", roles.persona)):
-                if role is not None and role.profile not in seen:
-                    raise EndpointsError(
-                        f"role `{name}` names profile `{role.profile}`, which is not defined")
         return cls(profiles=profiles, roles=roles)
 
     @classmethod
@@ -151,76 +224,53 @@ class Endpoints:
             raise EndpointsError(
                 f"no endpoints file at {path}",
                 "copy the maintainer's endpoints.toml there, or pass --endpoints PATH")
-        return cls.from_toml(path.read_text(encoding="utf-8"))
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeError):
+            raise EndpointsError(f"could not read endpoints file at {path}") from None
+        return cls.from_toml(text)
 
 
 def _only(table: Any, allowed: set[str], where: str) -> None:
     if not isinstance(table, dict):
         raise EndpointsError(f"endpoints file: {where} must be a table")
-    unknown = sorted(set(table) - allowed)
-    if unknown:
+    if not table.keys() <= allowed:
         # A key in the file must never be silently accepted and ignored (an `api_key`
         # line, most of all).
-        raise EndpointsError(f"endpoints file: unknown key(s) {unknown} in {where}")
+        raise EndpointsError(f"endpoints file: unknown key in {where}")
 
 
-def _need(table: dict, key: str, kind: type, where: str) -> Any:
-    value = table.get(key)
-    if not isinstance(value, kind) or isinstance(value, bool) and kind is not bool:
-        raise EndpointsError(f"endpoints file: {where} needs `{key}` ({kind.__name__})")
-    return value
+def _required(table: dict, key: str, where: str) -> Any:
+    if key not in table:
+        raise EndpointsError(f"endpoints file: {where} needs `{key}`")
+    return table[key]
 
 
-def _opt(table: dict, key: str, kind: type | tuple[type, ...], where: str) -> Any:
-    value = table.get(key)
-    if value is not None and (not isinstance(value, kind)
-                              or isinstance(value, bool) and kind is not bool):
-        raise EndpointsError(f"endpoints file: `{key}` in {where} has the wrong type")
-    return value
-
-
-def _billing(table: dict, where: str) -> str | None:
-    value = _opt(table, "billing", str, where)
-    if value is not None and value not in BILLINGS:
-        raise EndpointsError(f"endpoints file: `billing` in {where} is `{value}`; "
-                             f"expected one of {', '.join(BILLINGS)}")
+def _array(table: dict, key: str) -> list:
+    value = table.get(key, [])
+    if not isinstance(value, list):
+        raise EndpointsError(f"endpoints file: `{key}` must be an array")
     return value
 
 
 def _profile(raw: Any) -> Profile:
     _only(raw, {"name", "base_url", "wire_api", "model"}, "[[profile]]")
-    name = _need(raw, "name", str, "[[profile]]")
-    where = f"profile `{name}`"
-    wire = _need(raw, "wire_api", str, where)
-    wire = INTERFACES.get(wire, wire)
-    if wire not in WIRE_APIS:
-        raise EndpointsError(f"endpoints file: {where} has wire_api `{wire}`; "
-                             f"expected one of {', '.join(INTERFACES)}")
     models = []
-    for m in raw.get("model", []):
-        _only(m, {f.name for f in Model.__dataclass_fields__.values()}, f"{where} model")
-        models.append(Model(
-            id=_need(m, "id", str, f"{where} model"),
-            forced_tool=_opt(m, "forced_tool", bool, where),
-            context_window=_opt(m, "context_window", int, where),
-            cache_min_prefix=_opt(m, "cache_min_prefix", int, where),
-            cache_breakpoints=_opt(m, "cache_breakpoints", int, where),
-            price_in=_opt(m, "price_in", (int, float), where),
-            price_in_cached=_opt(m, "price_in_cached", (int, float), where),
-            price_in_cache_write=_opt(m, "price_in_cache_write", (int, float), where),
-            price_out=_opt(m, "price_out", (int, float), where),
-            billing=_billing(m, where),
-            native_tools=_opt(m, "native_tools", bool, where),
-        ))
-    return Profile(name=name, base_url=_need(raw, "base_url", str, where), wire_api=wire,
+    for model in _array(raw, "model"):
+        _only(model, set(Model.__dataclass_fields__), "[[profile.model]]")
+        _required(model, "id", "[[profile.model]]")
+        models.append(Model(**model))
+    return Profile(name=_required(raw, "name", "[[profile]]"),
+                   base_url=_required(raw, "base_url", "[[profile]]"),
+                   wire_api=_required(raw, "wire_api", "[[profile]]"),
                    models=tuple(models))
 
 
 def _role(raw: Any, name: str) -> Role:
     where = f"role `{name}`"
     _only(raw, {"profile", "model", "reasoning"}, where)
-    return Role(profile=_need(raw, "profile", str, where), model=_need(raw, "model", str, where),
-                reasoning=_opt(raw, "reasoning", str, where))
+    return Role(profile=_required(raw, "profile", where), model=_required(raw, "model", where),
+                reasoning=raw.get("reasoning"))
 
 
 @dataclass(frozen=True)
@@ -251,15 +301,16 @@ def persona_target(endpoints: Endpoints, lookup: KeyLookup | None = None) -> Tar
             'add under [roles]: persona = { profile = "<name>", model = "<id>", '
             'reasoning = "high" }')
     profile = endpoints.profile(role.profile)
-    assert profile is not None  # checked when parsing
+    if profile is None:
+        raise EndpointsError("role `persona` names a profile which is not defined")
     account = keychain_account(profile.name)
-    fix = f"security add-generic-password -s {KEYCHAIN_SERVICE} -a {account} -w"
+    fix = f"security add-generic-password -s {KEYCHAIN_SERVICE} -a {shlex.quote(account)} -w"
     try:
-        read = lookup or _keyring_lookup
+        read = _keyring_lookup if lookup is None else lookup
         key = read(KEYCHAIN_SERVICE, account) or read(LEGACY_SERVICE, account)
-    except Exception as exc:  # no keychain backend, locked keychain, denied access
-        raise EndpointsError(f"could not read the keychain entry {KEYCHAIN_SERVICE}/{account}: "
-                             f"{exc}", f"store the key with: {fix}") from exc
+    except Exception:  # Never echo a backend exception carrying credential data.
+        raise EndpointsError(f"could not read the keychain entry {KEYCHAIN_SERVICE}/{account}",
+                             f"store the key with: {fix}") from None
     if not key:
         raise EndpointsError(f"no key in the keychain for {KEYCHAIN_SERVICE}/{account}",
                              f"store it with: {fix}")

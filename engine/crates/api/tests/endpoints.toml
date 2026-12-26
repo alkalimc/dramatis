@@ -1,0 +1,17 @@
+# comment lines are allowed
+[[profile]]
+name = "primary"
+base_url = "https://llm.example.invalid/v1"
+wire_api = "responses"
+
+[[profile.model]]
+id = "model-a"
+forced_tool = true
+vision = true
+max_image_bytes = 90000
+cache_breakpoints = 0              # automatic prefix caching
+
+[roles]
+chat = { profile = "primary", model = "model-a" }
+host = { profile = "primary", model = "model-b" }
+persona = { profile = "primary", model = "model-a", reasoning = "high" }

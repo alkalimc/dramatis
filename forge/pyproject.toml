@@ -53,8 +53,8 @@ only-include = [
     "src/sermo_forge", "compiler/origo_compiler", "compiler/tests/fixtures",
     "tests", "uv.lock", "hatch_build.py",
 ]
-# This cross-check reads the full repository's Rust and TypeScript sources.
-exclude = ["/tests/test_wording_keys.py"]
+# These cross-checks need the product checkout, including the Rust fixtures.
+exclude = ["/tests/test_wording_keys.py", "/tests/test_endpoint_contract.py"]
 
 # Merge the shared modules under the product name for ordinary installs.
 # The product owns its entry points, version and host configuration.

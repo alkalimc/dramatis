@@ -122,7 +122,7 @@ def test_endpoints_mirror_the_engine_shape():
 
 
 def test_endpoints_accept_an_optional_host_role():
-    text = ("[[profile]]\nname='a'\nbase_url='x'\nwire_api='chat'\n[roles]\n"
+    text = ("[[profile]]\nname='a'\nbase_url='https://example.invalid'\nwire_api='chat'\n[roles]\n"
             "chat={profile='a', model='m'}\nhost={profile='a', model='h'}\n")
     assert Endpoints.from_toml(text).roles.host.model == "h"
     with pytest.raises(EndpointsError, match="not defined"):
@@ -130,11 +130,11 @@ def test_endpoints_accept_an_optional_host_role():
 
 
 @pytest.mark.parametrize("text, message", [
-    ("[[profile]]\nname='a'\nbase_url='x'\nwire_api='chat'\napi_key='k'\n", "unknown key"),
-    ("[[profile]]\nname='a'\nbase_url='x'\nwire_api='grpc'\n", "wire_api"),
-    ("[[profile]]\nname='a'\nbase_url='x'\nwire_api='chat'\n" * 2, "twice"),
+    ("[[profile]]\nname='a'\nbase_url='https://example.invalid'\nwire_api='chat'\napi_key='k'\n", "unknown key"),
+    ("[[profile]]\nname='a'\nbase_url='https://example.invalid'\nwire_api='grpc'\n", "wire_api"),
+    ("[[profile]]\nname='a'\nbase_url='https://example.invalid'\nwire_api='chat'\n" * 2, "twice"),
     ("[roles]\nchat = { profile = 'nope', model = 'm' }\n", "not defined"),
-    ("[[profile]]\nname='a'\nbase_url='x'\nwire_api='chat'\n[[profile.model]]\nid='m'\n"
+    ("[[profile]]\nname='a'\nbase_url='https://example.invalid'\nwire_api='chat'\n[[profile.model]]\nid='m'\n"
      "context_window='big'\n", "wrong type"),
 ])
 def test_endpoints_reject_what_the_engine_rejects(text, message):

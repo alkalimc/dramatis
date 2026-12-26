@@ -4,9 +4,10 @@ except the `protocol` string of an `Endpoint`."""
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass, field
 from typing import Any
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import SplitResult, urlsplit, urlunsplit
 
 INTERFACES = {"/v1/chat/completions": "chat", "/v1/responses": "responses", "anthropic": "messages"}
 PROTOCOLS = tuple(INTERFACES.values())
@@ -17,7 +18,7 @@ class Endpoint:
     #: One of PROTOCOLS. Named like the endpoints file's `wire_api`.
     protocol: str
     #: A host, an API root, or a full operation URL.
-    base_url: str
+    base_url: str = field(repr=False)
     model: str
     key: str = field(default="", repr=False)
 
@@ -116,11 +117,26 @@ class LlmError(Exception):
         self.retry_after = retry_after
 
 
+def parse_api_url(base_url: str) -> SplitResult:
+    """Validate the address before credential lookup and when routing direct calls."""
+    # urlsplit strips some control characters and only checks a port on access.
+    address = base_url.strip()
+    if re.search(r"[\s\\\x00-\x1f\x7f-\x9f]", address):
+        raise LlmError("invalid model API address")
+    try:
+        url = urlsplit(address)
+        if (url.scheme in ("http", "https") and url.hostname and url.username is None
+                and not re.search(r"[<>^|%]", url.hostname)
+                and not url.netloc.endswith(":") and url.port != 0):
+            return url
+    except ValueError:
+        pass  # Parser exceptions can include credentials from the URL.
+    raise LlmError("invalid model API address")
+
+
 def api_url(base_url: str, operation: str) -> str:
     """Match the runtime's API root and preserve gateway parameters."""
-    url = urlsplit(base_url.strip())
-    if url.scheme not in ("http", "https") or not url.hostname:
-        raise LlmError("invalid model API address")
+    url = parse_api_url(base_url)
     root = url.path.rstrip("/") or "/v1"
     for suffix in ("/chat/completions", "/responses", "/messages", "/models"):
         if root.endswith(suffix):

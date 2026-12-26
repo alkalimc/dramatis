@@ -107,7 +107,7 @@ vision = true                    # false sends text placeholders instead of imag
 chat = { profile = "example", model = "model-a" }       # character turns, optional reasoning field
 host = { profile = "example", model = "model-a" }       # optional; defaults to chat
 persona = { profile = "example", model = "model-a" }    # required for `forge persona`
-# tts = { profile = "example", model = "tts-1", voice = "alloy" }
+# tts = { profile = "example", model = "tts-1" }
 ```
 
 Choose `chat` (Chat Completions), `responses` or `anthropic` for conversation. Choose `models` to list models using the selected interface’s authentication. Listing leaves the chat route unchanged. Enter your own base URL for any provider, including local servers. Existing files using `chat`, `responses` or `messages` still load. Saving writes the new names.
