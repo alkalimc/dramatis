@@ -200,6 +200,7 @@ dependencies = [
  "plugin",
  "plugin-api",
  "projection",
+ "prompt",
  "rusqlite",
  "save-store",
  "serde",
@@ -1169,74 +1170,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d8b14ccef22fc6f5a8f4d7d768562a182c04ce9a3b3157b91390b52ddfdf1a76"
 dependencies = [
  "serde",
-]
-
-[[package]]
-name = "sermo"
-version = "1.2.0"
-dependencies = [
- "anyhow",
- "api",
- "application",
- "clap",
- "image",
- "mac-notification-sys",
- "media",
- "runtime",
- "serde",
- "serde_json",
- "sermo-cli",
- "specta",
- "specta-typescript",
- "tauri",
- "tauri-build",
- "tauri-plugin-dialog",
- "tauri-plugin-notification",
- "tauri-specta",
- "tauri-winrt-notification 0.9.0",
- "tempfile",
- "tokio",
- "windows-sys 0.101.0",
-]
-
-[[package]]
-name = "sermo-cli"
-version = "1.2.0"
-dependencies = [
- "agent",
- "anyhow",
- "api",
- "application",
- "async-trait",
- "clap",
- "folio",
- "futures",
- "llm",
- "media",
- "ratatui",
- "retrieval-cli",
- "rpassword",
- "runtime",
- "rustyline",
- "serde_json",
- "tokio",
- "unicode-segmentation",
- "unicode-width",
- "world",
-]
-
-[[package]]
-name = "sermo-migrate"
-version = "1.2.0"
-dependencies = [
- "anyhow",
- "clap",
- "folio",
- "projection",
- "rpassword",
- "rusqlite",
- "serde_json",
- "world",
 ]
 
 [[package]]
@@ -2737,6 +2670,7 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.24",
  "tokio",
+ "url",
 ]
 
 [[package]]
@@ -2867,7 +2801,11 @@ name = "model"
 version = "1.2.0"
 dependencies = [
  "api",
+ "futures",
  "llm",
+ "serde",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]
@@ -4519,6 +4457,78 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "sermo"
+version = "1.2.0"
+dependencies = [
+ "anyhow",
+ "api",
+ "application",
+ "clap",
+ "image",
+ "mac-notification-sys",
+ "media",
+ "objc2",
+ "objc2-app-kit",
+ "objc2-foundation",
+ "rfd",
+ "runtime",
+ "serde",
+ "serde_json",
+ "sermo-cli",
+ "specta",
+ "specta-typescript",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-dialog",
+ "tauri-plugin-notification",
+ "tauri-specta",
+ "tauri-winrt-notification 0.9.0",
+ "tempfile",
+ "tokio",
+ "windows-sys 0.101.0",
+]
+
+[[package]]
+name = "sermo-cli"
+version = "1.2.0"
+dependencies = [
+ "agent",
+ "anyhow",
+ "api",
+ "application",
+ "async-trait",
+ "clap",
+ "folio",
+ "futures",
+ "llm",
+ "media",
+ "ratatui",
+ "retrieval-cli",
+ "rpassword",
+ "runtime",
+ "rustyline",
+ "serde_json",
+ "tokio",
+ "unicode-segmentation",
+ "unicode-width",
+ "world",
+]
+
+[[package]]
+name = "sermo-migrate"
+version = "1.2.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "folio",
+ "projection",
+ "rpassword",
+ "rusqlite",
+ "serde_json",
+ "world",
 ]
 
 [[package]]

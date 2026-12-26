@@ -74,14 +74,14 @@ impl Terminal {
 }
 
 fn leaks(json_out: Option<&Path>) -> Result<()> {
-    let outcomes = world::leakcheck::run();
+    let outcomes = application::leakcheck::run();
     for o in &outcomes {
         match &o.failure {
             None => println!("ok    {}", o.point),
             Some(why) => println!("FAIL  {}: {why}", o.point),
         }
     }
-    let failing = world::leakcheck::leaks(&outcomes);
+    let failing = application::leakcheck::leaks(&outcomes);
     println!(
         "\nvisibility.leaks {failing} of {} checks failing",
         outcomes.len()

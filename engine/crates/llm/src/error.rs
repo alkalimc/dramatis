@@ -65,6 +65,18 @@ fn http_text(status: u16, message: &str) -> String {
 }
 
 impl Error {
+    /// An otherwise valid turn with an image was rejected. Some gateways
+    /// only report a generic client error for an unsupported image.
+    pub fn rejects_image(&self) -> bool {
+        matches!(
+            self,
+            Self::Http {
+                status: 400 | 413 | 415 | 422,
+                ..
+            }
+        )
+    }
+
     /// Whether another attempt can help: rate limits, server errors, network failures.
     pub fn retryable(&self) -> bool {
         match self {

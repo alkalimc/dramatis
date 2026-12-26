@@ -188,6 +188,10 @@ pub struct Speech {
 pub trait LlmPort: Send + Sync + 'static {
     /// `GET {base_url}/models`. A failure carries the endpoint's own text.
     async fn models(&self, profile: &Profile) -> ApiResult<Vec<String>>;
+    /// Discover models before saving a profile, using only the supplied key.
+    async fn models_for_setup(&self, _profile: &Profile, _key: &str) -> ApiResult<Vec<String>> {
+        Err(ApiError::NotImplemented)
+    }
     /// The voices the read-aloud endpoint offers; empty when it lists none.
     async fn voices(&self, profile: &Profile, model: &str) -> ApiResult<Vec<String>>;
     /// One short message to `model` on `profile`: what came back or why not, and how long

@@ -27,13 +27,11 @@ use crate::agent::{Agent, Event};
 use crate::assemble::{self, Member};
 use crate::diag;
 use crate::error::{Error, Result, timestamp};
-use crate::persona;
 use crate::request::{self, Image};
 use crate::session::{LogKind, Turn};
 use crate::text::Names;
 use crate::view;
 use crate::wrapup_json;
-use llm::ToolChoice;
 use media::picture;
 
 /// Most characters of the user's earlier message that join the automatic search's query.
@@ -580,7 +578,13 @@ impl Agent {
             return Ok(material);
         }
         let query = self.posted_query(posted, name)?;
-        self.attachment(seg, turn, &query, &posted.text, Vec::new())
+        self.attachment(
+            seg,
+            turn,
+            &query,
+            crate::focus::addressed(&posted.text, name),
+            Vec::new(),
+        )
     }
 
     /// A quoted message is a more precise anchor than the most recent topic.
@@ -629,6 +633,27 @@ impl Agent {
         Ok(latest.to_owned())
     }
 
+    /// Strip only a leading roster id in a question like “Ann's height?”
+    /// when the follow-up asks about the current speaker. Never rewrite
+    /// the stored message, or remove a short name from an English word.
+    fn without_subject<'a>(&self, query: &'a str) -> Result<&'a str> {
+        let ix = self.ix();
+        let q = query.trim_start();
+        let ends: Vec<_> = q.char_indices().skip(1).take(32).map(|(i, _)| i).collect();
+        let word = |c: char| c.is_ascii_alphanumeric();
+        for i in ends.into_iter().rev() {
+            let (name, rest) = q.split_at(i);
+            if !(name.ends_with(word) && rest.starts_with(word))
+                && (ix.folio().person(name)?.is_some()
+                    || ix.folio().persons_for_alias(name)?.len() == 1)
+                && rest.chars().any(char::is_alphanumeric)
+            {
+                return Ok(rest.trim_start());
+            }
+        }
+        Ok(query)
+    }
+
     /// The retrieval attachment of a turn for its speaker. When the user asks about the
     /// speaker's own past, including in a follow-up question, the
     /// search runs over the speaker's own units first, so the answer rests on their story
@@ -646,11 +671,24 @@ impl Agent {
         if query.trim().is_empty() {
             return Ok(Vec::new());
         }
-        let seen = self.seen(seg)?;
+        let w = &self.corpus.wording;
+        let followup = crate::focus::about_speaker(w, latest);
+        let query = if followup {
+            self.without_subject(query)?
+        } else {
+            query
+        };
+        let terms = self.ix().segmenter().segment_for_query(query);
+        let seen = self.auto_seen(seg, &terms)?;
         let own = turn
             .speaker
             .person()
-            .filter(|_| !latest.is_empty() && crate::focus::past(&self.corpus.wording, query))
+            .filter(|_| {
+                !latest.is_empty()
+                    && (followup
+                        || crate::focus::past(w, query)
+                        || crate::focus::matches(w, "harness.personal", &query.to_lowercase()))
+            })
             .map(|p| vec![p.as_str().to_owned()]);
         let mut resp = None;
         if let Some(own) = own {
@@ -664,6 +702,9 @@ impl Agent {
             None => self.retrieve(turn.channel, &turn.speaker, query, persons, &seen)?,
         };
         let names = self.segment_names(seg)?;
+        let (role, _) = self.role_for(self.turn_kind(turn)?)?;
+        let roll = &self.config.agent.roll;
+        let window = roll.window(role.model.context_window);
         let m = crate::focus::material(
             &self.ctx(&names),
             resp,
@@ -675,11 +716,21 @@ impl Agent {
                 .map(|p| self.display(p.as_str()))
                 .transpose()?
                 .as_deref(),
+            assemble::PassageBudget {
+                bytes: crate::focus::BYTES.min(roll.eighth_bytes(window)),
+                terms: &terms,
+            },
         );
         turn.level = m.level;
         turn.shown.extend(m.shown);
         turn.material = m.text.clone();
-        Ok(vec![m.text])
+        let mut lines = vec![m.text];
+        if crate::focus::matches(w, "harness.claim_cues", &latest.to_lowercase()) {
+            // Answer a reported claim with its actual degree of certainty.
+            // Keep this local to the question so earlier cached turns do not change.
+            lines.push(w.fill("harness.claim_check", &names, &[]));
+        }
+        Ok(lines)
     }
 
     /// He replied: the session spends a reply and trust grows by a shared turn.
@@ -726,7 +777,10 @@ impl Agent {
         let seg = self.current_segment(ch)?;
         let names = self.segment_names(seg)?;
         let name = self.display(joined.person.as_str())?;
-        let persona = persona::person(self.ix().folio(), joined.person.as_str())?
+        let persona = self
+            .corpus
+            .personas
+            .person(self.ix().folio(), joined.person.as_str())?
             .ok_or_else(|| Error::NoPersona(joined.person.clone()))?;
         let section = assemble::persona_section(
             &self.ctx(&names),
@@ -824,7 +878,7 @@ impl Agent {
             &self.ctx(&names),
             &Member::Host {
                 name: &self.corpus.host_name,
-                in_world: &self.corpus.host.in_world,
+                in_world: &self.corpus.personas.layers().in_world,
             },
         );
         self.append_user(seg, &assemble::entry(&[section.as_str()]), None)
@@ -834,7 +888,10 @@ impl Agent {
     fn introduce(&self, seg: world::SegmentId, person: &PersonId) -> Result<()> {
         let names = self.segment_names(seg)?;
         let name = self.display(person.as_str())?;
-        let persona = persona::person(self.ix().folio(), person.as_str())?
+        let persona = self
+            .corpus
+            .personas
+            .person(self.ix().folio(), person.as_str())?
             .ok_or_else(|| Error::NoPersona(person.clone()))?;
         let section = assemble::persona_section(
             &self.ctx(&names),
@@ -1642,9 +1699,10 @@ impl Agent {
         if kind == LogKind::Host {
             return Ok(None);
         }
-        let (role, _) = self.role_for(kind)?;
-        let structured = role.structured_wrapup();
-        let forced = !structured && role.profile.wire_api.may_force_tool();
+        let (role, target) = self.role_for(kind)?;
+        let choice = target.requested_tool("wrapup");
+        let structured = role.model.emulated_tools() || choice.is_none();
+        let choice = choice.unwrap_or(model::ToolChoice::Auto);
         let current = world::log::current_id(&self.db(), ch)?;
         let seg = match current {
             Some(seg) if world::log::span(&self.db(), seg)?.is_some() => seg,
@@ -1714,11 +1772,6 @@ impl Agent {
         let done: Result<Option<Summary>> = async {
             let mut turn = Turn::new(ch, Actor::Person(author.clone()), Shape::Wrapup);
             turn.wrapup = true;
-            let choice = if forced {
-                ToolChoice::Tool("wrapup".into())
-            } else {
-                ToolChoice::Auto
-            };
             let reply = self.call(&mut turn, choice).await?;
             let mut results = Vec::new();
             for (id, name, args) in reply.tool_calls() {
@@ -1775,7 +1828,7 @@ impl Agent {
             Ok(if summary { outcome.summary } else { None })
         }
         .await;
-        if !summary {
+        if !summary || done.is_err() {
             world::log::truncate(&self.db(), seg, first)?;
         }
         done
@@ -1905,7 +1958,7 @@ impl Agent {
     }
 
     /// One line in the diagnostics log about a wrap-up that wrote no memory.
-    fn note_wrapup(&self, ch: ChannelId, what: &str, text: &str) {
+    pub(crate) fn note_wrapup(&self, ch: ChannelId, what: &str, text: &str) {
         let channel = ch.to_string();
         diag::record(
             &self.config.logs,

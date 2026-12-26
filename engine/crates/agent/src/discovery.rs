@@ -8,17 +8,27 @@ use serde_json::{Value, json};
 use std::collections::HashSet;
 
 const SNIPPET: usize = 200;
-fn preview(names: &Names, text: &str) -> String {
+fn preview(names: &Names, text: &str, terms: &[String]) -> String {
     let text = names.sub(text.trim());
-    let mut chars = text.chars();
+    let start = index::passage_start(&text, terms, SNIPPET);
+    let mut chars = text[start..].chars();
     let mut s: String = chars.by_ref().take(SNIPPET).collect();
+    if start > 0 {
+        s.insert(0, '…');
+    }
     if chars.next().is_some() {
         s.push('…');
     }
     s
 }
 
-pub(crate) fn result(names: &Names, unit: &folio::Unit) -> Value {
+pub(crate) fn result(names: &Names, unit: &folio::Unit, terms: &[String]) -> Value {
+    let mut row = metadata(names, unit);
+    row["snippet"] = json!(preview(names, &unit.text, terms));
+    row
+}
+
+fn metadata(names: &Names, unit: &folio::Unit) -> Value {
     let title = if unit.header.trim().is_empty() {
         &unit.title
     } else {
@@ -28,7 +38,6 @@ pub(crate) fn result(names: &Names, unit: &folio::Unit) -> Value {
         "id":unit.id,
         "title":names.sub(title),
         "source":names.sub(&unit.page),
-        "snippet":preview(names,&unit.text),
         "citation":format!("[#{}]", unit.id)
     })
 }
@@ -42,8 +51,7 @@ pub(crate) fn opened(
     let rows = units
         .iter()
         .map(|unit| {
-            let mut row = result(names, unit);
-            row.as_object_mut().unwrap().remove("snippet");
+            let mut row = metadata(names, unit);
             if seen.contains(&unit.id) {
                 row["in_context"] = json!(true);
             } else {
@@ -70,6 +78,7 @@ pub(crate) fn collect_opened(text: &str, seen: &mut HashSet<String>) {
     if let Some(items) = doc["results"].as_array() {
         for item in items {
             if item["text"].is_string()
+                && item["truncated"] != true
                 && let Some(id) = item["id"].as_str()
             {
                 seen.insert(id.to_owned());
@@ -110,11 +119,12 @@ impl Agent {
         crate::dispatch::drop_disabled(&mut response, &off);
         let level = response.confidence.level;
         turn.level = Some(level);
+        let terms = self.ix().segmenter().segment_for_query(query);
         let mut results = Vec::new();
         for hit in response.hits.iter().take(usize::from(limit)) {
             turn.shown.push(hit.item.id().to_owned());
             let mut row = match &hit.item {
-                Item::Unit(u) => result(names, u),
+                Item::Unit(u) => result(names, u, &terms),
                 Item::Memory { id, text } => {
                     json!({"kind":"memory","text":names.sub(text.trim()),"tag":format!("[#{id}]")})
                 }

@@ -4,7 +4,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use api::endpoints::{Model, Profile};
+use api::endpoints::Profile;
 use api::error::{ApiError, ApiResult};
 use api::port::{KeyStore, LlmPort, NetPort, PROXY_ACCOUNT, Speech};
 use api::views::{EndpointTest, NetworkMode, NetworkSetting, TestFailure};
@@ -123,27 +123,21 @@ const DEFAULT_VOICE: &str = "alloy";
 
 /// The calls that are not a session, through the shared client.
 pub(crate) struct Models {
-    pub(crate) client: llm::Llm,
-    pub(crate) keys: Arc<dyn model::Keys>,
-}
-
-impl Models {
-    /// The endpoint of a profile with the named model (none for a listing).
-    fn endpoint(&self, profile: &Profile, model: &str) -> ApiResult<llm::Endpoint> {
-        let key = self.keys.get(&profile.name).map_err(failed)?;
-        let model = Model {
-            id: model.to_owned(),
-            ..Model::default()
-        };
-        Ok(model::endpoint(profile, &model, key))
-    }
+    pub(crate) client: model::Client,
 }
 
 #[async_trait]
 impl LlmPort for Models {
     async fn models(&self, profile: &Profile) -> ApiResult<Vec<String>> {
+        self.client.models(profile).await.map_err(failed)
+    }
+
+    async fn models_for_setup(&self, profile: &Profile, key: &str) -> ApiResult<Vec<String>> {
+        let keys = model::StaticKeys(vec![(profile.name.clone(), llm::Secret::new(key))]);
         self.client
-            .models(&self.endpoint(profile, "")?)
+            .clone()
+            .with_keys(Arc::new(keys))
+            .models(profile)
             .await
             .map_err(failed)
     }
@@ -163,26 +157,19 @@ impl LlmPort for Models {
             failure: Some(class),
             detail,
         };
-        let key = match self.keys.get(&profile.name) {
-            Ok(key) => key,
+        let target = match self.client.bind(profile, model) {
+            Ok(target) => target.once(),
             Err(e) => return Ok(failure(TestFailure::Key, e.to_string())),
         };
-        // A server on this computer needs no key; any other without one would be refused.
-        if key.as_ref().is_none_or(llm::Secret::is_empty) && !is_loopback(&profile.base_url) {
+        if !target.has_key() && !is_loopback(&profile.base_url) {
             return Ok(failure(TestFailure::Key, "no key is stored".into()));
         }
-        let model = Model {
-            id: model.to_owned(),
-            ..Model::default()
-        };
-        let endpoint = model::endpoint(profile, &model, key);
         let request = llm::Request {
             messages: vec![llm::Message::user(TEST_TEXT)],
             max_output: Some(TEST_TOKENS),
             ..llm::Request::default()
         };
-        let once = self.client.once();
-        let sent = tokio::time::timeout(TEST_LIMIT, once.complete(&endpoint, &request));
+        let sent = tokio::time::timeout(TEST_LIMIT, target.complete(&request));
         Ok(match sent.await {
             Err(_) => failure(TestFailure::Timeout, String::new()),
             Ok(Err(e)) => failure(classify(&e), shorten(&e.to_string(), 300)),
@@ -212,11 +199,9 @@ impl LlmPort for Models {
     ) -> ApiResult<Speech> {
         let bytes = self
             .client
-            .speech(
-                &self.endpoint(profile, model)?,
-                text,
-                voice.unwrap_or(DEFAULT_VOICE),
-            )
+            .bind(profile, model)
+            .map_err(failed)?
+            .speech(text, voice.unwrap_or(DEFAULT_VOICE))
             .await
             .map_err(failed)?;
         Ok(Speech {
@@ -340,8 +325,7 @@ mod tests {
     // MemoryTransport tests must not depend on the host's credential store.
     fn test_models(client: llm::Llm) -> Models {
         Models {
-            client,
-            keys: Arc::new(model::StaticKeys::default()),
+            client: model::Client::new(client, Arc::new(model::StaticKeys::default())),
         }
     }
 
@@ -355,8 +339,7 @@ mod tests {
         }
         let t = Arc::new(MemoryTransport::new([]));
         let port = Models {
-            client: llm::Llm::new(t.clone(), Retry::none()),
-            keys: Arc::new(Locked),
+            client: model::Client::new(llm::Llm::new(t.clone(), Retry::none()), Arc::new(Locked)),
         };
         let result = port
             .probe(&local(api::endpoints::WireApi::Chat), "m")
@@ -381,6 +364,37 @@ mod tests {
         assert_eq!(net.get("http://x/c.png").await, Err("HTTP 503".into()));
         assert_eq!(t.sent()[0].url, "http://x/a.png");
         assert_eq!(t.sent()[0].method, Method::Get);
+    }
+
+    #[tokio::test]
+    async fn setup_lists_with_the_typed_key_and_never_reuses_a_saved_key() {
+        let t = Arc::new(MemoryTransport::new(
+            (0..3).map(|_| Ok(Canned::ok(br#"{"data":[{"id":"m"}]}"#))),
+        ));
+        let mut port = test_models(llm::Llm::new(t.clone(), Retry::none()));
+        let profile = local(api::endpoints::WireApi::Messages);
+        port.client = port.client.with_keys(Arc::new(model::StaticKeys(vec![(
+            profile.name.clone(),
+            llm::Secret::new("saved"),
+        )])));
+        assert_eq!(
+            port.models_for_setup(&profile, "typed").await.unwrap(),
+            ["m"]
+        );
+        assert_eq!(port.models_for_setup(&profile, "").await.unwrap(), ["m"]);
+        assert_eq!(port.models(&profile).await.unwrap(), ["m"]);
+        let sent = t.sent();
+        for (request, expected) in sent.iter().zip([Some("typed"), None, Some("saved")]) {
+            assert!(request.url.ends_with("/v1/models"));
+            assert_eq!(
+                request
+                    .headers
+                    .iter()
+                    .find(|h| h.0 == "x-api-key")
+                    .map(|h| h.1.as_str()),
+                expected
+            );
+        }
     }
 
     #[tokio::test]
@@ -501,10 +515,10 @@ mod tests {
         let mut models = test_models(llm::Llm::new(transport.clone(), Retry::none()));
         let mut profile = local(api::endpoints::WireApi::Chat);
         profile.base_url = "https://example.invalid/v1".into();
-        models.keys = Arc::new(model::StaticKeys(vec![(
+        models.client = models.client.with_keys(Arc::new(model::StaticKeys(vec![(
             profile.name.clone(),
             llm::Secret::default(),
-        )]));
+        )])));
         let result = models.probe(&profile, "model").await.unwrap();
         assert_eq!(result.failure, Some(TestFailure::Key));
         assert!(transport.sent().is_empty());

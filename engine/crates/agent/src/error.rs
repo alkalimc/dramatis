@@ -80,13 +80,13 @@ pub enum Error {
 
 pub type Result<T> = std::result::Result<T, Error>;
 
-impl From<llm::Error> for Error {
-    fn from(e: llm::Error) -> Self {
+impl From<model::Error> for Error {
+    fn from(e: model::Error) -> Self {
         match e {
-            llm::Error::Keychain(d) => Error::Keychain(d),
-            llm::Error::Unsupported(what) => Error::Unsupported(what),
-            llm::Error::ForcedToolNotAllowed => Error::ForcedToolNotAllowed,
-            llm::Error::RateLimited { retry_after, .. } => Error::RateLimited { retry_after },
+            model::Error::Keychain(d) => Error::Keychain(d),
+            model::Error::Unsupported(what) => Error::Unsupported(what),
+            model::Error::ForcedToolNotAllowed => Error::ForcedToolNotAllowed,
+            model::Error::RateLimited { retry_after, .. } => Error::RateLimited { retry_after },
             // The endpoint's own text, as before.
             other => Error::Endpoint {
                 detail: other.to_string(),
@@ -161,13 +161,13 @@ mod tests {
 
     #[test]
     fn llm_errors_keep_their_text() {
-        let e: Error = llm::Error::Http {
+        let e: Error = model::Error::Http {
             status: 503,
             message: "slow down".into(),
         }
         .into();
         assert!(matches!(&e, Error::Endpoint { detail } if detail == "HTTP 503: slow down"));
-        let e: Error = llm::Error::RateLimited {
+        let e: Error = model::Error::RateLimited {
             retry_after: Some(90),
             message: "full".into(),
         }
@@ -178,7 +178,7 @@ mod tests {
         );
         assert!(matches!(ApiError::from(e), ApiError::Endpoint { .. }));
         assert!(matches!(
-            Error::from(llm::Error::ForcedToolNotAllowed),
+            Error::from(model::Error::ForcedToolNotAllowed),
             Error::ForcedToolNotAllowed
         ));
     }

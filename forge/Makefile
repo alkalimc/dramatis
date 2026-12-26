@@ -5,8 +5,6 @@ CLI := ./forge
 
 PY := .venv/bin/python
 CARGO ?= cargo
-#: Where `contract` writes the toy folio the engine's contract tests open.
-CONTRACT_FOLIO := $(CURDIR)/.contract/toy.folio
 
 .PHONY: install sync build test lint check-wheel contract clean
 
@@ -21,15 +19,25 @@ install:
 sync:  ; $(CLI) sync
 build: ; $(CLI) build
 
-test: ; $(PY) -m pytest -p no:cacheprovider
+# Separate processes keep the two hosts' pack registries independent.
+test:
+	$(PY) -m pytest -p no:cacheprovider compiler/tests
+	$(PY) -m pytest -p no:cacheprovider tests
 check-wheel: ; $(PY) -I tests/check_wheel.py
 lint: ; $(PY) -m ruff check --no-cache hatch_build.py src compiler/origo_compiler tests
 
 # Forge → engine contract: build the toy test pack's folio, then open and search it from Rust.
 contract:
-	SERMO_CONTRACT_OUT=$(CONTRACT_FOLIO) $(PY) -m pytest -p no:cacheprovider \
-		tests/test_folio.py::test_contract_folio
-	cd ../engine && SERMO_CONTRACT_FOLIO=$(CONTRACT_FOLIO) SERMO_REQUIRE_CONTRACT=1 \
+	@set -eu; \
+	mkdir -p .contract; \
+	work=$$(mktemp -d "$(CURDIR)/.contract/run.XXXXXXXX"); \
+	trap 'rm -rf "$$work"' EXIT; \
+	unset ORIGO_CONTRACT_FOLIO ORIGO_REQUIRE_CONTRACT; \
+	SERMO_CONTRACT_OUT="$$work/toy.folio" $(PY) -m pytest -p no:cacheprovider \
+		tests/test_folio.py::test_contract_folio; \
+	test -s "$$work/toy.folio"; \
+	cd ../engine; \
+	SERMO_CONTRACT_FOLIO="$$work/toy.folio" SERMO_REQUIRE_CONTRACT=1 \
 		$(CARGO) test --locked -p folio -p index --test contract
 
 clean:

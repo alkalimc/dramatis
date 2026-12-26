@@ -15,6 +15,8 @@ pub struct Roll {
     pub tail: u32,
     /// Share of the endpoint's context window at which a segment rolls regardless.
     pub window_margin: f64,
+    /// Conservative token limit for a model with no declared window.
+    pub fallback_window: u32,
     /// Bytes of UTF-8 per token when material is estimated without a tokenizer.
     pub bytes_per_token: f64,
 }
@@ -25,6 +27,7 @@ impl Default for Roll {
             k: 600.0,
             tail: 4,
             window_margin: 0.9,
+            fallback_window: 32_000,
             bytes_per_token: 3.0,
         }
     }
@@ -34,6 +37,17 @@ impl Roll {
     /// `roll_threshold` in material tokens.
     pub fn threshold(&self, c: f64) -> f64 {
         if c > 0.0 { self.k / c } else { f64::INFINITY }
+    }
+
+    pub(crate) fn window(&self, declared: Option<u32>) -> u32 {
+        declared
+            .filter(|n| *n > 0)
+            .unwrap_or(self.fallback_window.max(1))
+    }
+
+    /// Leave space for system text, tool schemas, live messages and output.
+    pub(crate) fn eighth_bytes(&self, window: u32) -> usize {
+        (f64::from(window) * self.bytes_per_token.max(0.1) / 8.0) as usize
     }
 
     pub fn tokens(&self, bytes: usize) -> u64 {

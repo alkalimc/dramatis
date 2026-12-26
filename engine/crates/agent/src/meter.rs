@@ -22,7 +22,7 @@ pub fn record(
     shape: Shape,
     channel: Option<ChannelId>,
     model: &str,
-    usage: llm::Usage,
+    usage: model::Usage,
     prices: Option<Prices>,
     write_ratio: Option<f64>,
     per_request: bool,

@@ -17,9 +17,10 @@ pub use http::Http;
 pub use ports::Keys;
 
 /// Both model calls and ordinary downloads share the same transport. The application
-/// manages keys through [`api::port::KeyStore`]. Sessions only need [`model::Keys`].
+/// manages keys through [`api::port::KeyStore`]. Sessions and settings use the same
+/// [`model::Client`].
 pub struct Services {
-    pub client: Llm,
+    pub client: model::Client,
     pub llm: Arc<dyn LlmPort>,
     pub keys: Arc<Keys>,
     pub net: Arc<dyn NetPort>,
@@ -35,11 +36,10 @@ pub fn connect(
         Some(t) => Net::External(t),
         None => Net::Http(Arc::new(http_for(network)?)),
     });
-    let client = Llm::new(net.transport(), Retry::default());
     let keys = Arc::new(Keys);
+    let client = model::Client::new(Llm::new(net.transport(), Retry::default()), keys.clone());
     let llm = Arc::new(Models {
         client: client.clone(),
-        keys: keys.clone(),
     });
     Ok(Services {
         client,

@@ -262,3 +262,57 @@ def test_a_local_endpoint_bypasses_the_system_proxy():
     from sermo_forge.llm.wire_openai import is_loopback
     assert is_loopback("http://localhost:8083/v1") and is_loopback("http://127.0.0.1:9/v1")
     assert not is_loopback("https://api.example.com/v1")
+
+
+@pytest.mark.parametrize(("wire", "operation", "reply"), [
+    ("chat", "chat/completions", CHAT),
+    ("responses", "responses", RESPONSES),
+    ("messages", "messages", recorded("messages_ok.json")),
+])
+@pytest.mark.parametrize("root", ["https://gw.invalid/v1", "https://gw.invalid/proxy/v1",
+                                  "https://gw.invalid/custom"])
+def test_preview_send_and_paginated_listing_use_the_same_gateway(wire, operation, reply, root):
+    fake = Fake(reply, {"data": [{"id": "a"}], "has_more": True, "last_id": "a/b&x=2"},
+                {"data": [{"id": "b"}], "has_more": False})
+    ep = endpoint(wire, f"{root}/{operation}/?tenant=1")
+    req = request(max_output=500)
+    path, preview = llm.render(ep, req)
+    llm.complete(ep, req, transport=fake.transport)
+    assert path == operation and fake.bodies == [preview]
+    assert str(fake.requests[0].url) == f"{root}/{operation}?tenant=1"
+    assert llm.models(ep, transport=fake.transport) == ["a", "b"]
+    assert str(fake.requests[1].url) == f"{root}/models?tenant=1"
+    cursor = "after_id" if wire == "messages" else "after"
+    assert str(fake.requests[2].url) == f"{root}/models?tenant=1&{cursor}=a%2Fb%26x%3D2"
+    for sent in fake.requests:
+        if wire == "messages":
+            assert "authorization" not in sent.headers
+            assert sent.headers["x-api-key"] == ep.key
+            assert sent.headers["anthropic-version"] == "2023-06-01"
+        else:
+            assert sent.headers["authorization"] == f"Bearer {ep.key}"
+            assert "x-api-key" not in sent.headers
+
+
+@pytest.mark.parametrize("wire", llm.PROTOCOLS)
+def test_keyless_host_defaults_to_v1_for_generation_and_listing(wire):
+    fake = Fake({"messages": recorded("messages_ok.json"), "chat": CHAT, "responses": RESPONSES}[wire],
+                {"data": []})
+    ep = llm.Endpoint(wire, "http://localhost:8080", "m")
+    llm.complete(ep, request(max_output=500), transport=fake.transport)
+    assert llm.models(ep, transport=fake.transport) == []
+    for sent in fake.requests:
+        assert sent.url.path.startswith("/v1/")
+        assert "authorization" not in sent.headers
+        assert "x-api-key" not in sent.headers
+
+
+@pytest.mark.parametrize("bad", [
+    {"has_more": True, "data": []}, {"has_more": True, "data": [{"id": "a"}], "last_id": "a"},
+    {"data": [{}]}, {"data": [{"id": " "}]}, {"error": {"message": "denied"}}, (302, {}),
+])
+def test_bad_pages_never_return_partial_results_or_loop(bad):
+    fake = Fake({"has_more": True, "data": [{"id": "a"}], "last_id": "a"}, bad)
+    with pytest.raises(llm.LlmError):
+        llm.models(endpoint("messages"), transport=fake.transport)
+    assert len(fake.requests) == 2

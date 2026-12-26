@@ -47,15 +47,10 @@ impl Engine {
             && !world::bond::is_disabled(&self.w(), &world::PersonId::from(person)).unwrap_or(true)
         {
             let c = self.corpus().map_err(|_| "unavailable")?;
-            let a = c
-                .persons()
-                .iter()
-                .find(|a| a.id == person)
-                .ok_or("missing")?;
+            let a = c.person(person).ok_or("missing")?;
             let persona = c
-                .with_folio(|f| f.prompt(person, "system"))
-                .ok()
-                .flatten()
+                .system_prompt(person)
+                .map_err(|_| "unavailable")?
                 .ok_or("missing")?;
             (a.display.clone(), persona)
         } else {

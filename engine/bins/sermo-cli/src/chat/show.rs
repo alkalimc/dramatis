@@ -213,15 +213,7 @@ impl Names {
     fn source(&self, cite: &Citation) -> String {
         self.corpus
             .as_ref()
-            .and_then(|c| c.with_index(|ix| ix.get(&cite.chunk_id, 0)).ok().flatten())
-            .map(|(u, _)| {
-                if u.header.is_empty() {
-                    u.title
-                } else {
-                    u.header
-                }
-            })
-            .filter(|h| !h.is_empty())
+            .and_then(|c| c.citation_label(&cite.chunk_id).ok().flatten())
             .unwrap_or_else(|| cite.chunk_id.clone())
     }
 }

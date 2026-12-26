@@ -1,12 +1,8 @@
 //! Log segments and the call loop.
 //!
-//! A segment is opened with its three prefix blocks and then only appended to. Before a
-//! flow appends, [`Agent::ensure_segment`] decides whether the current segment can take
-//! more: a new user name or a new wire API, too much accumulated material, or a context
-//! near the endpoint's window each roll it over (wrap-up on the old segment first).
-//!
-//! A different model, reasoning value or tool description does not roll: the session
-//! keeps appending and only the call after the switch misses the cache.
+//! A new user name, a change to plugin tools, too much material or a nearly
+//! full context window rolls a segment over. Switching models keeps the log.
+//! The model service adapts the stored history for each call.
 
 use std::collections::HashSet;
 use std::time::Duration;
@@ -17,7 +13,7 @@ use api::events::{
 };
 use api::views::ToolAction;
 use futures::StreamExt;
-use llm::{Event as LlmEvent, Message, Part, Response, ToolChoice};
+use model::{Event as LlmEvent, Message, Part, Response, ToolChoice};
 use projection::meta::MessageMeta;
 use world::log::{self, Role};
 use world::quota;
@@ -33,7 +29,6 @@ use crate::diag;
 use crate::endpoint::ChatRole;
 use crate::error::{Error, Result};
 use crate::meter;
-use crate::persona;
 use crate::plugins::TurnTag;
 use crate::request::{self, Call, Image};
 use crate::text::Names;
@@ -80,6 +75,8 @@ pub(crate) struct Turn {
     pub hand_off: Vec<String>,
     /// The retrieved passages the turn's entry carries, so a second try can leave them out.
     pub material: String,
+    /// The request projection dropped material that remains in the log.
+    pub(crate) compacted: bool,
     /// A line this turn's person is to post in a group, once the turn is over: the group
     /// and the words.
     pub say: Option<(ChannelId, String)>,
@@ -121,6 +118,7 @@ impl Turn {
             activity: None,
             hand_off: Vec::new(),
             material: String::new(),
+            compacted: false,
             say: None,
             model: String::new(),
             promise: false,
@@ -243,8 +241,7 @@ impl Agent {
                 .or_else(|| role.reasoning.clone()),
         };
         request::Shape {
-            wire: role.profile.wire_api,
-            model: role.model.id.clone(),
+            identity: model::Identity::new(&role.profile, &role.model.id),
             reasoning,
             tools,
             user: names.user().to_owned(),
@@ -268,13 +265,15 @@ impl Agent {
         names: &Names,
         summary: Option<&Summary>,
         tail: Option<Tail>,
+        carry: usize,
     ) -> Result<([String; 3], Vec<i64>)> {
         let ctx = self.ctx(names);
         let c = channel::get(conn, ch)?;
+        let summary = summary.map(|s| crate::budget::clip(&s.text, carry / 2));
         // Before the corpus lock below: `recent` takes it too.
         let (recent, recent_ms): (Vec<(String, String)>, Vec<i64>) = match tail {
             Some(t) => self
-                .recent(conn, ch, t.before)?
+                .recent(conn, ch, t.before, carry)?
                 .into_iter()
                 .map(|(who, text, at)| ((who, text), at))
                 .unzip(),
@@ -284,7 +283,7 @@ impl Agent {
             let a = assemble::block_a_host(
                 &ctx,
                 &self.corpus.host_name,
-                &self.corpus.host,
+                self.corpus.personas.layers(),
                 self.config.frontend,
             );
             let c_block = assemble::block_c(
@@ -296,7 +295,7 @@ impl Agent {
                     memory_days: Vec::new(),
                     memory_dues: Vec::new(),
                     memory_owner: None,
-                    summary: summary.map(|s| s.text.as_str()),
+                    summary: summary.as_deref(),
                     summary_span: tail
                         .and_then(|t| t.span)
                         .map(|(from, to)| (self.moment(from), self.moment(to))),
@@ -327,8 +326,11 @@ impl Agent {
                 .person(p.as_str())?
                 .map(|x| x.display)
                 .unwrap_or_else(|| p.0.clone());
-            let persona =
-                persona::person(folio, p.as_str())?.ok_or_else(|| Error::NoPersona(p.clone()))?;
+            let persona = self
+                .corpus
+                .personas
+                .person(folio, p.as_str())?
+                .ok_or_else(|| Error::NoPersona(p.clone()))?;
             names_of.push(display);
             personas.push(persona);
         }
@@ -340,7 +342,7 @@ impl Agent {
         if c.has(&Actor::Host) {
             members.push(Member::Host {
                 name: &self.corpus.host_name,
-                in_world: &self.corpus.host.in_world,
+                in_world: &self.corpus.personas.layers().in_world,
             });
         }
         let b = assemble::block_b(&ctx, &members);
@@ -419,7 +421,7 @@ impl Agent {
                     .map(|due| due.map(|ms| self.day_label(ms)))
                     .collect(),
                 memory_owner: owner,
-                summary: summary.map(|s| s.text.as_str()),
+                summary: summary.as_deref(),
                 summary_span: tail
                     .and_then(|t| t.span)
                     .map(|(from, to)| (self.moment(from), self.moment(to))),
@@ -471,6 +473,7 @@ impl Agent {
         conn: &world::Connection,
         ch: ChannelId,
         before: Option<MessageId>,
+        carry: usize,
     ) -> Result<Vec<(String, String, i64)>> {
         let n = self.config.agent.roll.tail;
         let names = self.names_now(conn)?;
@@ -491,6 +494,12 @@ impl Agent {
                     .unwrap_or_else(|| p.0.clone()),
             };
             out.push((who, self.history_text(&names, &m)?, m.at));
+        }
+        let share = carry / out.len().max(1);
+        for (_, text, _) in &mut out {
+            if text.len() > share {
+                *text = crate::budget::clip(text, share);
+            }
         }
         out.reverse();
         Ok(out)
@@ -547,7 +556,9 @@ impl Agent {
         let (role, _) = self.role_for(kind)?;
         let names = self.names_now(&conn)?;
         let shape = self.shape_for(&role, kind, &names);
-        let ([a, b, c], pending) = self.prefix(&conn, ch, &names, opening, tail)?;
+        let roll = &self.config.agent.roll;
+        let carry = roll.eighth_bytes(roll.window(role.model.context_window));
+        let ([a, b, c], pending) = self.prefix(&conn, ch, &names, opening, tail, carry)?;
         let id = log::open_segment(
             &conn,
             ch,
@@ -622,7 +633,7 @@ impl Agent {
     }
 
     /// Why the current segment must roll over, if it must.
-    fn must_roll(&self, ch: ChannelId) -> Result<Option<Roll>> {
+    fn must_roll(&self, ch: ChannelId, before: Option<MessageId>) -> Result<Option<Roll>> {
         let conn = self.db();
         let kind = self.log_kind(&conn, ch)?;
         let (role, _) = self.role_for(kind)?;
@@ -641,6 +652,10 @@ impl Agent {
                 && stored.tools != self.shape_for(&role, kind, &names).stored().tools);
         let mut ids = HashSet::new();
         collect_memory_ids(&mut ids, &String::from_utf8_lossy(&seg.prefix_c));
+        let incoming = before
+            .map(|id| message::get(&conn, id))
+            .transpose()?
+            .map_or(0, |m| m.text.len());
         let entries = log::entries(&conn, seg.id)?;
         drop(conn);
         // Parse one entry at a time. Retaining every decoded image alongside
@@ -677,21 +692,25 @@ impl Agent {
         if !role.per_request() && roll.tokens(material) as f64 > roll.threshold(c) {
             return Ok(Some(Roll::Material));
         }
-        if let Some(window) = role.model.context_window {
-            let known = self
-                .filled
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .get(&ch)
-                .and_then(|&(id, count)| (id == seg.id).then_some(count));
-            let used = known.unwrap_or_else(|| {
-                let bytes =
-                    seg.prefix_a.len() + seg.prefix_b.len() + seg.prefix_c.len() + entry_bytes;
-                roll.tokens(bytes)
-            });
-            if used as f64 >= f64::from(window) * roll.window_margin {
-                return Ok(Some(Roll::Window));
-            }
+        let window = roll.window(role.model.context_window);
+        let known = self
+            .filled
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&ch)
+            .and_then(|&(id, count)| (id == seg.id && count > 0).then_some(count));
+        let used = known.unwrap_or_else(|| {
+            let bytes = seg.prefix_a.len() + seg.prefix_b.len() + seg.prefix_c.len() + entry_bytes;
+            let tools = self.shape_for(&role, kind, &names).tools;
+            roll.tokens(bytes + serde_json::to_vec(&tools).map_or(0, |t| t.len()))
+        });
+        // Reserve the pending user line and one bounded attachment before
+        // appending either. The window margin covers output and wrap-up.
+        let reserve = incoming.saturating_add(crate::focus::BYTES.min(roll.eighth_bytes(window)));
+        if used.saturating_add(roll.tokens(reserve)) as f64
+            >= f64::from(window) * roll.window_margin
+        {
+            return Ok(Some(Roll::Window));
         }
         Ok(None)
     }
@@ -704,7 +723,7 @@ impl Agent {
         before: MessageId,
     ) -> Result<(SegmentId, Option<u32>)> {
         let cut = Some(before);
-        let seg = match self.must_roll(ch)? {
+        let seg = match self.must_roll(ch, None)? {
             None => {
                 let seg = self.current_segment(ch)?;
                 let entries = log::entries(&self.db(), seg)?;
@@ -736,7 +755,7 @@ impl Agent {
         ch: ChannelId,
         before: Option<MessageId>,
     ) -> Result<SegmentId> {
-        match self.must_roll(ch)? {
+        match self.must_roll(ch, before)? {
             None => {}
             Some(Roll::Fresh | Roll::Unreadable) => {
                 self.open_without_log(ch, before)?;
@@ -761,7 +780,20 @@ impl Agent {
     pub(crate) async fn roll(&self, ch: ChannelId, before: Option<MessageId>) -> Result<SegmentId> {
         // The span is taken before the wrap-up, which adds its own entries to the old log.
         let span = self.log_span(ch)?;
-        let summary = self.run_wrapup(ch, true).await?;
+        let summary = match self.run_wrapup(ch, true).await {
+            Ok(summary) => summary,
+            Err(Error::Endpoint { detail }) if context_exceeded(&detail) => {
+                // A smaller upstream limit can reject even the summary call.
+                // Carry the last saved summary and bounded transcript once.
+                self.note_wrapup(
+                    ch,
+                    "wrapup exceeded window",
+                    "using the recent conversation",
+                );
+                return self.open_without_log(ch, before);
+            }
+            Err(error) => return Err(error),
+        };
         self.open_segment(ch, summary.as_ref(), Some(Tail { before, span }))
     }
 
@@ -784,14 +816,36 @@ impl Agent {
 
     /// Full material a segment has shown, excluding references and short previews.
     pub(crate) fn seen(&self, seg: SegmentId) -> Result<HashSet<String>> {
+        self.material_ids(seg, None)
+    }
+
+    /// Penalise previously attached excerpts too, but keep the full source
+    /// available through get_chunk. The set resets at a segment boundary.
+    pub(crate) fn auto_seen(&self, seg: SegmentId, terms: &[String]) -> Result<HashSet<String>> {
+        self.material_ids(seg, Some(terms))
+    }
+
+    fn material_ids(&self, seg: SegmentId, terms: Option<&[String]>) -> Result<HashSet<String>> {
         let log = self.log(seg)?;
+        // Only memory records in the opening are evidence. Copied recent
+        // messages and the summary may mention old passage ids.
         let mut out: HashSet<String> = request::full_ids(&log.system[2])
+            .filter(|id| {
+                id.strip_prefix('m')
+                    .is_some_and(|n| n.parse::<i64>().is_ok())
+            })
             .map(str::to_owned)
             .collect();
         for item in &log.items {
             for t in request::harness_texts(item) {
-                out.extend(request::full_ids(t).map(str::to_owned));
-                if item.role == llm::Role::Tool {
+                // Ignore ids in user-supplied words before the message tag.
+                let attached = t
+                    .rsplit_once("\n\n[#msg")
+                    .and_then(|(_, tail)| tail.split_once(']'))
+                    .filter(|(n, _)| n.parse::<i64>().is_ok())
+                    .map_or(t, |(_, body)| body);
+                out.extend(request::material_ids(attached, terms).map(str::to_owned));
+                if item.role == model::Role::Tool {
                     crate::discovery::collect_opened(t, &mut out);
                 }
             }
@@ -1000,7 +1054,9 @@ impl Agent {
         let mut shape = self.shape_for(&role, kind, &names);
         // Emulated tools do not answer a wrap-up reliably, but structured output does: the
         // call carries no tools and asks for the `wrapup` arguments as one JSON document.
-        let structured = turn.wrapup && role.structured_wrapup();
+        let policy = ep.requested_tool("wrapup");
+        let needs_json = role.model.emulated_tools() || policy.is_none();
+        let structured = turn.wrapup && needs_json;
         let schema = structured
             .then(|| shape.tools.iter().find(|t| t.name == "wrapup"))
             .flatten()
@@ -1008,13 +1064,18 @@ impl Agent {
         let choice = if structured { ToolChoice::Auto } else { choice };
         if structured {
             shape.tools.clear();
-        } else if !turn.wrapup && role.structured_wrapup() {
+        } else if !turn.wrapup && needs_json {
             // This endpoint never needs a wrap-up tool in its cached menu.
             shape.tools.retain(|tool| tool.name != "wrapup");
         }
         let mode = crate::tool_mode::Mode::for_model(&role.model);
         let text_mode = mode == crate::tool_mode::Mode::Text;
-        let last = choice == ToolChoice::None || turn.speech_only();
+        // Some native endpoints keep selection on Auto for the whole log.
+        // PreferNone does not suppress a final call on those endpoints.
+        let last = choice == ToolChoice::None
+            || turn.speech_only()
+            || (choice == ToolChoice::PreferNone
+                && (text_mode || policy != Some(ToolChoice::Auto)));
         let mut log = self.log(seg)?;
         if let Some((persona, question)) = &turn.guest_context {
             shape.tools.clear();
@@ -1023,7 +1084,8 @@ impl Agent {
             log.items = vec![request::user(question, None)];
         } else if let Some(guide) = &turn.guidance {
             shape.tools.clear();
-            log.system[0] = assemble::speech_only(&self.ctx(&names));
+            // The speech-only constraint applies to this reply, not to
+            // the stable instructions at the head of the conversation.
             // Attach only to this request's copy of the final harness entry.
             // The next speaker sees the actual conversation, never this cue.
             if let Some(Part::Text(text)) = log.items.last_mut().and_then(|m| m.parts.first_mut()) {
@@ -1083,24 +1145,25 @@ impl Agent {
         let sent_picture = request::has_picture(items);
         turn.model = model_key.clone();
         let wrapup = turn.wrapup;
-        let build = |messages: &[Message]| {
-            request::build(
-                &Call {
-                    shape: &shape,
-                    cache_key: cache_key(seg),
-                    system: [&log.system[0], &log.system[1], &log.system[2]],
-                    messages,
-                    choice: choice.clone(),
-                },
-                &ep,
-            )
-            .map(|mut r| {
-                r.output_schema = schema.clone();
-                mode.prepare(&mut r, &self.corpus.wording, wrapup);
-                r
-            })
+        let roll = &self.config.agent.roll;
+        let window = roll.window(role.model.context_window);
+        let room =
+            (f64::from(window) * roll.window_margin * roll.bytes_per_token.max(0.1)) as usize;
+        let build = |messages: &[Message], retry: bool| {
+            let mut request = request::build(&Call {
+                shape: &shape,
+                cache_key: cache_key(seg),
+                system: [&log.system[0], &log.system[1], &log.system[2]],
+                messages,
+                choice: choice.clone(),
+            });
+            request.output_schema = schema.clone();
+            let fitted = crate::budget::fit(&mut request, room, retry, wrapup);
+            mode.prepare(&mut request, &self.corpus.wording, wrapup);
+            (request, fitted)
         };
-        let mut req = build(items)?;
+        let (mut req, mut compacted) = build(items, false);
+        let mut size_retry = false;
         // What counts as no reply: boilerplate, a document or a tool call written as
         // speech, nothing at all. A wrap-up is a document by design.
         let guard = (!turn.wrapup).then(|| {
@@ -1118,18 +1181,34 @@ impl Agent {
             let total_by = started + total_wait;
             // A request sent whole (a structured wrap-up) answers inside `stream`, so only
             // the total allowance fits it.
-            let open_by = if req.output_schema.is_some() {
+            let open_by = if !req.streams_deltas() {
                 total_by
             } else {
                 first_by
             };
-            let mut events =
-                match tokio::time::timeout_at(open_by, self.llm.stream(&ep, &req)).await {
-                    Ok(Ok(events)) => events,
-                    Ok(Err(e)) => return Err(self.picture_refusal(e, sent_picture, &model_key)),
-                    Err(_) => return Err(self.timed_out(turn, open_by - started)),
-                };
-            let mut began = req.output_schema.is_some();
+            let mut events = match tokio::time::timeout_at(open_by, ep.stream(&req)).await {
+                Ok(Ok(events)) => events,
+                Ok(Err(e)) => {
+                    let error = self.picture_refusal(e, sent_picture, &model_key);
+                    // No response or tool side effect has been emitted yet.
+                    if !size_retry
+                        && !wrapup
+                        && !retried
+                        && let Error::Endpoint { detail } = &error
+                        && context_exceeded(detail)
+                        && let (smaller, true) = build(items, true)
+                        && smaller.messages != req.messages
+                    {
+                        size_retry = true;
+                        compacted = true;
+                        req = smaller;
+                        continue;
+                    }
+                    return Err(error);
+                }
+                Err(_) => return Err(self.timed_out(turn, open_by - started)),
+            };
+            let mut began = !req.streams_deltas();
             let mut done = None;
             let mut failure = None;
             // Text that may still turn out to be a canned refusal is held back, so a
@@ -1257,9 +1336,10 @@ impl Agent {
                 // passage unrelated to the talk is a likely trigger, so this one goes
                 // without the turn's passages (the log keeps them).
                 retried = true;
-                self.record_usage(turn, seg, &shape.model, &role, reply.usage, None)?;
+                self.record_usage(turn, seg, &role.model.id, &role, reply.usage, None)?;
                 if !turn.material.is_empty() {
-                    req = build(&request::without_text(items, &turn.material))?;
+                    req = build(&request::without_text(items, &turn.material), size_retry).0;
+                    compacted = true;
                 }
                 if !valid {
                     req.messages.push(Message::user(
@@ -1273,7 +1353,7 @@ impl Agent {
         if refused {
             // Twice in a row: the turn fails, and the log keeps no words that are not the
             // person's.
-            self.record_usage(turn, seg, &shape.model, &role, reply.usage, None)?;
+            self.record_usage(turn, seg, &role.model.id, &role, reply.usage, None)?;
             return Err(Error::Refused);
         }
         let item = Message::assistant(reply.parts.clone());
@@ -1283,7 +1363,16 @@ impl Agent {
         } else {
             Some(request::to_bytes(&item))
         };
-        self.record_usage(turn, seg, &shape.model, &role, reply.usage, entry)?;
+        self.record_usage(turn, seg, &role.model.id, &role, reply.usage, entry)?;
+        turn.compacted |= compacted;
+        if turn.compacted && !turn.wrapup && !turn.private_request() {
+            // The provider counted a shorter projection. Re-evaluate the
+            // intact log before extending this conversation.
+            self.filled
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&turn.channel);
+        }
         Ok(reply)
     }
 
@@ -1371,21 +1460,17 @@ impl Agent {
     /// The error of a failed call. A client error on a request that carried a picture is
     /// taken as the endpoint refusing the picture (the answer rarely says so in a way that
     /// can be matched), and the model is remembered as not seeing.
-    fn picture_refusal(&self, e: llm::Error, sent_picture: bool, model_key: &str) -> Error {
-        match e {
-            llm::Error::Http {
-                status: status @ (400 | 413 | 415 | 422),
-                message,
-            } if sent_picture => {
-                self.sightless
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .insert(model_key.to_owned());
-                Error::ImageRejected {
-                    detail: format!("HTTP {status}: {message}"),
-                }
+    fn picture_refusal(&self, e: model::Error, sent_picture: bool, model_key: &str) -> Error {
+        if sent_picture && e.rejects_image() {
+            self.sightless
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(model_key.to_owned());
+            Error::ImageRejected {
+                detail: e.to_string(),
             }
-            other => other.into(),
+        } else {
+            e.into()
         }
     }
 
@@ -1397,7 +1482,7 @@ impl Agent {
         seg: SegmentId,
         model: &str,
         role: &ChatRole,
-        u: llm::Usage,
+        u: model::Usage,
         entry: Option<Vec<u8>>,
     ) -> Result<()> {
         let now = self.now().ms;
@@ -1426,11 +1511,14 @@ impl Agent {
             .saturating_add(u.cache_write_in)
             .saturating_add(u.output);
         // Private projections have different tool lists and context lengths.
-        if !turn.private_request() {
-            self.filled
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .insert(turn.channel, (seg, total));
+        if !turn.private_request() && !turn.wrapup {
+            let mut filled = self.filled.lock().unwrap_or_else(|e| e.into_inner());
+            if total > u.output {
+                filled.insert(turn.channel, (seg, total));
+            } else {
+                // Some proxies omit input usage even when they report output.
+                filled.remove(&turn.channel);
+            }
         }
         self.emit_quota()
     }
@@ -1507,15 +1595,6 @@ impl Agent {
         Ok(())
     }
 
-    /// Whether the protocol of the channel's role lets `tool_choice` differ between calls
-    /// on one log. Where it does not, a different choice drops the cached history, so
-    /// every call sends the same one and the harness asks in text instead.
-    pub(crate) fn may_vary_choice(&self, turn: &Turn) -> Result<bool> {
-        let kind = self.turn_kind(turn)?;
-        let role = self.role_for(kind)?.0;
-        Ok(role.model.emulated_tools() || role.profile.wire_api.may_force_tool())
-    }
-
     pub(crate) fn emit_quota(&self) -> Result<()> {
         let _order = self.quota_events.lock().unwrap_or_else(|e| e.into_inner());
         let now = self.now();
@@ -1578,7 +1657,7 @@ impl Agent {
         turn.activity = Some(state);
     }
 
-    /// Run the model on a turn until it answers in text, or the step budget is spent. The last allowed step offers no tool, so it ends in text.
+    /// Run the model on a turn until it answers in text, or the step budget is spent. The last step prefers a text reply.
     /// The turn's activity runs from here to the end, on every path out.
     pub(crate) async fn run(&self, turn: &mut Turn, max_steps: u32) -> Result<()> {
         let mut guard = ActivityGuard {
@@ -1616,8 +1695,8 @@ impl Agent {
         };
         for step in 0..max_steps {
             let last = step + 1 == max_steps;
-            let choice = if last && self.may_vary_choice(turn)? {
-                ToolChoice::None
+            let choice = if last {
+                ToolChoice::PreferNone
             } else {
                 ToolChoice::Auto
             };
@@ -1637,6 +1716,12 @@ impl Agent {
             }
             let seg = self.current_segment(turn.channel)?;
             let mut results = Vec::with_capacity(calls.len());
+            let (role, _) = self.role_for(self.turn_kind(turn)?)?;
+            let roll = &self.config.agent.roll;
+            let quarter = roll
+                .eighth_bytes(roll.window(role.model.context_window))
+                .saturating_mul(2);
+            let share = (quarter / calls.len()).max(256);
             for (id, name, args) in &calls {
                 self.set_activity(
                     turn,
@@ -1651,6 +1736,11 @@ impl Agent {
                             output
                         } else {
                             self.plugin_result(turn, name, args, output).await
+                        };
+                        let output = if output.len() > share {
+                            crate::budget::tool_text(&output, share)
+                        } else {
+                            output
                         };
                         results.push(request::tool_result_part(id, output));
                     }
@@ -1862,6 +1952,20 @@ impl Agent {
     }
 }
 
+fn context_exceeded(detail: &str) -> bool {
+    let lower = detail.to_ascii_lowercase();
+    [
+        "context_length_exceeded",
+        "maximum context length",
+        "context window exceeded",
+        "prompt is too long",
+        "input token count exceeds",
+        "上下文长度超限",
+    ]
+    .iter()
+    .any(|hint| lower.contains(hint))
+}
+
 /// What a streamed reply still holds back, and where the shown part stands.
 #[derive(Default)]
 struct Holdback {
@@ -1886,7 +1990,7 @@ impl Log {
         let line = assemble::entry(&[&m.text, &assemble::message_tag(m.id)]);
         self.items
             .iter()
-            .filter(|entry| entry.role == llm::Role::User)
+            .filter(|entry| entry.role == model::Role::User)
             .flat_map(request::harness_texts)
             .any(|text| text.contains(&line))
     }
@@ -1921,11 +2025,11 @@ fn adopt_json_call(mut reply: Response) -> Response {
     reply
 }
 
-fn log_role(role: llm::Role) -> Role {
+fn log_role(role: model::Role) -> Role {
     match role {
-        llm::Role::User => Role::User,
-        llm::Role::Assistant => Role::Assistant,
-        llm::Role::Tool => Role::Tool,
+        model::Role::User => Role::User,
+        model::Role::Assistant => Role::Assistant,
+        model::Role::Tool => Role::Tool,
     }
 }
 

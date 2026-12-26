@@ -115,13 +115,11 @@ def llm_request(system: str, user: str, schema: dict, name: str, role: Role) -> 
                        output_schema=schema, effort=role.reasoning, schema_name=name)
 
 
-def request(wire: str, role: Role, system: str, user: str, schema: dict,
+def request(endpoint: llm.Endpoint, role: Role, system: str, user: str, schema: dict,
             name: str = "persona") -> tuple[str, dict]:
     """(path, JSON body) of one call. Pure, so a probe can record exactly what is sent."""
     req = llm_request(system, user, schema, name, role)
-    if wire == "messages":
-        return "messages", llm.messages_kwargs(role.model, req)
-    return llm.openai_body(wire, role.model, req)
+    return llm.render(endpoint, req)
 
 
 class Client:
@@ -141,8 +139,7 @@ class Client:
         self.clock, self.sleep = self.gate.clock, self.gate.sleep
         self.wait = wait
         self.transport = transport
-        self.endpoint = llm.Endpoint(target.profile.wire_api, target.profile.base_url,
-                                     target.role.model, target.key)
+        self.endpoint = target.profile.bind(target.role.model, target.key)
 
     def close(self) -> None:
         """Nothing is held open between calls; kept so callers can `with` a client."""
@@ -153,12 +150,8 @@ class Client:
     def __exit__(self, *exc: object) -> None:
         self.close()
 
-    @property
-    def wire(self) -> str:
-        return self.target.profile.wire_api
-
     def body(self, system: str, user: str, schema: dict, name: str) -> tuple[str, dict]:
-        return request(self.wire, self.target.role, system, user, schema, name)
+        return request(self.endpoint, self.target.role, system, user, schema, name)
 
     def call(self, system: str, user: str, schema: dict, name: str = "persona") -> Reply:
         req = llm_request(system, user, schema, name, self.target.role)

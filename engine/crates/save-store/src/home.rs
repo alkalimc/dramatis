@@ -146,6 +146,33 @@ pub struct Home {
     unavailable: Option<PathBuf>,
 }
 
+/// Owns a fresh home until the session and all of its database handles are dropped.
+pub struct TemporaryHome(tempfile::TempDir);
+
+impl TemporaryHome {
+    /// Carry over connection settings and parameters only. Never reuse a save,
+    /// a current-save pointer, or a previous process's temporary directory.
+    pub fn new(source: &Home) -> io::Result<Self> {
+        let temporary = Self(tempfile::Builder::new().prefix("sermo-fresh-").tempdir()?);
+        let home = temporary.home();
+        home.create()?;
+        for file in ["endpoints.toml", "params.toml", "network.toml"] {
+            match std::fs::copy(source.root().join(file), home.root().join(file)) {
+                Ok(_) => (),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+                Err(e) => return Err(e),
+            }
+        }
+        crate::saves::create(&home, DEFAULT_SAVE).map_err(io::Error::other)?;
+        Ok(temporary)
+    }
+
+    /// Keep this guard alive for as long as its home is in use.
+    pub fn home(&self) -> Home {
+        Home::new(self.0.path())
+    }
+}
+
 /// `~/.sermo`.
 pub fn default_root() -> PathBuf {
     compatible_dir(
@@ -487,6 +514,35 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn temporary_homes_have_independent_saves_and_only_copy_settings() {
+        let source_dir = tempfile::tempdir().unwrap();
+        let source = Home::new(source_dir.path());
+        source.create().unwrap();
+        std::fs::write(source.endpoints(), "profiles").unwrap();
+        std::fs::write(source.params(), "params").unwrap();
+        std::fs::write(source.root().join("network.toml"), "network").unwrap();
+        std::fs::write(source.save_path("private"), "original").unwrap();
+        source.set_current_save("private").unwrap();
+        let a = TemporaryHome::new(&source).unwrap();
+        let b = TemporaryHome::new(&source).unwrap();
+        let home = a.home();
+        assert_ne!(home.root(), b.home().root());
+        assert_eq!(home.current_save().as_deref(), Some(DEFAULT_SAVE));
+        world::World::open_existing(home.world().unwrap(), None).unwrap();
+        assert!(!home.save_path("private").exists());
+        for file in ["endpoints.toml", "params.toml", "network.toml"] {
+            assert_eq!(
+                std::fs::read(home.root().join(file)).unwrap(),
+                std::fs::read(source.root().join(file)).unwrap()
+            );
+        }
+        drop(a);
+        assert!(!home.root().exists());
+        assert!(b.home().world().unwrap().is_file());
+        assert_eq!(std::fs::read(source.world().unwrap()).unwrap(), b"original");
+    }
 
     #[test]
     fn tilde_is_the_user_home() {

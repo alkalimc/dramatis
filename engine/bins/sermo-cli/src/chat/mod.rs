@@ -23,7 +23,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
 use api::Api;
-use application::home::Home;
+use application::home::{Home, TemporaryHome};
 use runtime::{Options, Runtime};
 
 use command::Command;
@@ -61,55 +61,12 @@ pub struct Args {
     user: Option<String>,
 }
 
-/// A temporary home for `--fresh`, removed when dropped.
-struct Throwaway(PathBuf);
-
-impl Throwaway {
-    /// A new directory holding copies of the real home's endpoints, parameters and network
-    /// choice.
-    fn new(real: &Home) -> Result<Self> {
-        let dir = std::env::temp_dir().join(format!("sermo-fresh-{}", std::process::id()));
-        std::fs::create_dir_all(&dir)
-            .with_context(|| format!("cannot create {}", dir.display()))?;
-        for from in [
-            real.endpoints(),
-            real.params(),
-            real.root().join("network.toml"),
-        ] {
-            if let Some(name) = from.file_name() {
-                let _ = std::fs::copy(&from, dir.join(name));
-            }
-        }
-        // A throwaway world needs no choosing: it starts on a save of its own.
-        let throwaway = Home::new(&dir);
-        throwaway.create()?;
-        world::World::open(throwaway.save_path(application::home::DEFAULT_SAVE))
-            .map_err(|e| anyhow::anyhow!("cannot create the throwaway world: {e}"))?;
-        Ok(Self(dir))
-    }
-}
-
-impl Drop for Throwaway {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 pub fn run(folio: Option<PathBuf>, args: Args) -> Result<()> {
-    let mut home = args.home.as_deref().map_or_else(Home::from_env, Home::new);
-    let throwaway = if args.fresh {
-        let t = Throwaway::new(&home)?;
-        home = Home::new(&t.0);
-        Some(t)
-    } else {
-        None
-    };
-    // An encrypted save is unlocked before anything opens it.
-    let password = if args.fresh {
-        None
-    } else {
-        start_password(&home)?
-    };
+    let home = args.home.as_deref().map_or_else(Home::from_env, Home::new);
+    // Keep the guard outside the executor so even an early return closes the
+    // database and stops the workers before their temporary directory is removed.
+    let temporary = args.fresh.then(|| TemporaryHome::new(&home)).transpose()?;
+    let home = temporary.as_ref().map_or(home, TemporaryHome::home);
     let interactive = std::io::stdin().is_terminal() && !args.plain;
     let mut folio = folio.or_else(|| home.resolve_folio());
     if folio.is_none() && interactive {
@@ -137,13 +94,12 @@ pub fn run(folio: Option<PathBuf>, args: Args) -> Result<()> {
     let tokio = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
-    let leftover = throwaway.as_ref().map(|t| t.0.clone());
+    let leftover = temporary.as_ref().map(|_| home.root().to_owned());
     tokio.block_on(async move {
         let interrupt = Interrupt::install(leftover)?;
         let options = Options {
             quiet: true,
             frontend: runtime::Frontend::Terminal,
-            password,
             ..Options::default()
         };
         let runtime = Runtime::open(home.clone(), Some(folio.clone()), show.clone(), options)
@@ -152,6 +108,7 @@ pub fn run(folio: Option<PathBuf>, args: Args) -> Result<()> {
         let Some(bridge) = bridge.filter(|_| engine.corpus_handle().is_some()) else {
             bail!("cannot read {} as a corpus", folio.display());
         };
+        unlock_at_start(engine.as_ref(), secret::read).await?;
         let names = Arc::new(
             Names::load(&engine)
                 .await
@@ -241,26 +198,26 @@ pub fn run(folio: Option<PathBuf>, args: Args) -> Result<()> {
     })
 }
 
-/// The password of the save the process starts on, asked for (hidden, three tries) when
-/// that save is encrypted.
-fn start_password(home: &Home) -> Result<Option<String>> {
-    let (Some(path), Some(name)) = (home.world(), home.current_save()) else {
-        return Ok(None);
-    };
-    if !world::cipher::is_encrypted(&path) {
-        return Ok(None);
+/// Let the engine decide which save is open and whether it needs a password.
+/// A successful unlock can lead to the picker when a version change needs review.
+async fn unlock_at_start(
+    api: &dyn Api,
+    mut read: impl FnMut(&str) -> Option<String>,
+) -> Result<()> {
+    let status = api.app_status().await?;
+    if !status.locked {
+        return Ok(());
     }
+    let name = status.save.context("locked save has no name")?;
+    let prompt = format!("password for {name}: ");
     for _ in 0..3 {
-        let prompt = format!("password for {name}: ");
-        let Some(password) = secret::read(&prompt) else {
+        let Some(password) = read(&prompt) else {
             bail!("the save is encrypted and no password was given");
         };
-        // Only the password is tried here; whether the save is in this app's format is
-        // for the engine, which waits at the picker for one that is not.
-        match world::meta::peek(&path, Some(&password)) {
-            Ok(_) => return Ok(Some(password)),
-            Err(world::Error::Locked) => eprintln!("wrong password"),
-            Err(e) => bail!("cannot open {}: {e}", path.display()),
+        match api.unlock(name.clone(), password).await {
+            Ok(()) => return Ok(()),
+            Err(api::ApiError::WrongPassword) => eprintln!("wrong password"),
+            Err(e) => bail!("cannot open {name}: {e}"),
         }
     }
     bail!("wrong password three times")

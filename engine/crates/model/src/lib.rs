@@ -1,8 +1,151 @@
-//! Resolve an application profile into a provider-neutral request endpoint.
-//! Hosts supply credentials independently of protocol selection and pricing.
+//! Profile-based access to the model protocols. A caller binds a model once per
+//! operation and works with the same request, response and events on every endpoint.
+
+use std::sync::Arc;
 
 use api::endpoints::{Model, Profile, WireApi};
-use llm::{Caps, Endpoint, Protocol, Result, Secret};
+use llm::{Caps, Endpoint, Llm, Protocol, Result, Secret};
+use serde::{Deserialize, Serialize};
+
+pub use llm::{
+    Effort, Error, Event, EventStream, Message, Part, Request, Response, Role, Stop, SystemBlock,
+    ToolChoice, ToolSpec, Usage,
+};
+
+/// Persisted alongside the session prefix. The wire tag is opaque to the agent.
+/// Its serialized names also read segments written by earlier versions.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Identity {
+    #[serde(serialize_with = "write_log_wire")]
+    wire: WireApi,
+    pub model: String,
+}
+
+// The serialized session prefix predates the interface labels in endpoints.toml.
+// Its bytes must stay stable when a conversation is reopened.
+fn write_log_wire<S: serde::Serializer>(
+    wire: &WireApi,
+    serializer: S,
+) -> std::result::Result<S::Ok, S::Error> {
+    serializer.serialize_str(match wire {
+        WireApi::Chat => "chat",
+        WireApi::Responses => "responses",
+        WireApi::Messages => "messages",
+    })
+}
+
+impl Identity {
+    pub fn new(profile: &Profile, id: &str) -> Self {
+        Self {
+            wire: profile.wire_api,
+            model: id.into(),
+        }
+    }
+}
+
+/// User-entered ids remain usable when the server cannot list its models.
+pub fn resolve(profile: &Profile, id: &str) -> Model {
+    profile
+        .models
+        .iter()
+        .find(|model| model.id == id)
+        .cloned()
+        .unwrap_or_else(|| Model {
+            id: id.into(),
+            ..Model::default()
+        })
+}
+
+/// Convert the application's tool definitions once, before protocol rendering.
+pub fn tools(specs: &[api::tools::ToolSpec]) -> Vec<ToolSpec> {
+    specs
+        .iter()
+        .map(|spec| ToolSpec {
+            name: spec.name.clone(),
+            description: spec.description.clone(),
+            schema: spec.parameters.clone(),
+        })
+        .collect()
+}
+
+/// Clones share the transport and credential reader. Credentials are looked up
+/// when binding a call, so changing a key takes effect on the next call.
+#[derive(Clone)]
+pub struct Client {
+    llm: Llm,
+    keys: Arc<dyn Keys>,
+}
+
+impl Client {
+    pub fn new(llm: Llm, keys: Arc<dyn Keys>) -> Self {
+        Self { llm, keys }
+    }
+
+    pub fn with_keys(self, keys: Arc<dyn Keys>) -> Self {
+        Self { keys, ..self }
+    }
+
+    /// Listing is a profile operation and requires no selected model.
+    pub async fn models(&self, profile: &Profile) -> Result<Vec<String>> {
+        let key = self.keys.get(&profile.name)?;
+        self.llm
+            .models(&endpoint(profile, &Model::default(), key))
+            .await
+    }
+
+    pub fn bind(&self, profile: &Profile, id: &str) -> Result<Target> {
+        let model = resolve(profile, id);
+        let key = self.keys.get(&profile.name)?;
+        Ok(Target {
+            llm: self.llm.clone(),
+            endpoint: endpoint(profile, &model, key),
+            emulated_tools: model.emulated_tools(),
+        })
+    }
+}
+
+/// A single model, including its resolved capabilities and credentials.
+pub struct Target {
+    llm: Llm,
+    endpoint: Endpoint,
+    emulated_tools: bool,
+}
+
+impl Target {
+    pub fn has_key(&self) -> bool {
+        !self.endpoint.key.is_empty()
+    }
+
+    /// A probe should report the first failure immediately.
+    pub fn once(self) -> Self {
+        Self {
+            llm: self.llm.once(),
+            ..self
+        }
+    }
+
+    /// The caller supplies the instruction in text too. Return None if this
+    /// model cannot reliably perform the requested operation.
+    pub fn requested_tool(&self, name: &str) -> Option<ToolChoice> {
+        if self.emulated_tools {
+            Some(ToolChoice::Auto)
+        } else {
+            self.endpoint.requested_tool(name)
+        }
+    }
+
+    pub async fn complete(&self, request: &Request) -> Result<Response> {
+        self.llm.complete(&self.endpoint, request).await
+    }
+
+    pub async fn stream(&self, request: &Request) -> Result<EventStream> {
+        self.llm.stream(&self.endpoint, request).await
+    }
+
+    pub async fn speech(&self, text: &str, voice: &str) -> Result<Vec<u8>> {
+        self.llm.speech(&self.endpoint, text, voice).await
+    }
+}
 
 /// Resolve a profile's API key. Local endpoints may use no key.
 pub trait Keys: Send + Sync {

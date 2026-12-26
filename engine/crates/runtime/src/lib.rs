@@ -36,7 +36,7 @@ pub struct Options {
     /// Which front end this is; the host explains only that one's operations.
     pub frontend: Frontend,
     /// The password of the current save, when it is encrypted and the front end has it
-    /// (the terminal asks before it starts; the app unlocks later through `unlock`).
+    /// (e.g. reopening the desktop runtime after a corpus switch).
     pub password: Option<String>,
     /// What to do when the engine asks to be opened again (a corpus was chosen); `None`:
     /// nothing, the front end asks the user to restart.
@@ -90,9 +90,9 @@ impl Runtime {
             params.retrieve.clone(),
             &home.prompts(),
         );
-        let bridge = selection.handle().map(|corpus| {
+        let bridge = selection.agent_source().map(|open_corpus| {
             let (controls, port) = AgentBridge::connect(BridgeParts {
-                open_index: Arc::new(move || corpus.agent_index()),
+                open_corpus: Arc::new(open_corpus),
                 config: Config {
                     frontend: options.frontend,
                     world: params.world.clone(),
@@ -100,10 +100,12 @@ impl Runtime {
                     agent: agent_params,
                     logs: home.logs(),
                 },
-                llm: services.client,
+                models: match options.keys {
+                    Some(keys) => services.client.with_keys(keys),
+                    None => services.client,
+                },
                 sink,
                 clock: ports.clock.clone(),
-                keys: options.keys.unwrap_or(services.keys),
                 quiet: options.quiet,
                 plugins: Some(plugins.clone()),
             });

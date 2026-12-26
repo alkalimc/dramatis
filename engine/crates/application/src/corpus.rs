@@ -4,9 +4,10 @@
 //! first use (or by [`Corpus::warm`] in the background) because its segmenter takes
 //! longer to set up than the whole first screen may.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use prompt::persona::{HOST, Personas};
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use folio::{Folio, Manifest};
 use index::Index;
@@ -15,11 +16,6 @@ use md5::{Digest, Md5};
 use api::error::{ApiError, ApiResult};
 use api::views::CorpusState;
 
-/// The host's subject id in the prompts table.
-pub const HOST: &str = "host";
-/// The prompt slots a persona must have: a person has one with the `system` slot. `tone`,
-/// `capability` and `lines` refine it and may be absent.
-pub const PERSONA_SLOTS: [&str; 1] = ["system"];
 /// Built at corpus time: the first-run card, `[{person_id, reason}]`.
 const COLDSTART_SLOT: &str = "coldstart";
 /// Co-appearing people kept per person; screens show fewer, after dropping the disabled.
@@ -27,7 +23,8 @@ const COMPANIONS_KEPT: usize = 8;
 
 /// One roster entry as screens need it.
 #[derive(Debug, Clone, PartialEq)]
-pub struct Person {
+pub(crate) struct Person {
+    forms: Vec<String>,
     pub id: String,
     pub display: String,
     pub primary_page: String,
@@ -39,7 +36,7 @@ pub struct Person {
 /// A selected corpus or its refusal. The engine and every lazy reader
 /// share this selection, even if the file at its path later changes.
 pub struct Selection {
-    pub(crate) corpus: Option<std::sync::Arc<Corpus>>,
+    pub(crate) corpus: Option<Arc<Corpus>>,
     pub(crate) state: CorpusState,
 }
 
@@ -63,8 +60,14 @@ impl Selection {
         }
     }
 
-    pub fn handle(&self) -> Option<std::sync::Arc<Corpus>> {
-        self.corpus.clone()
+    /// The agent opens its own pinned reader and shares the effective persona
+    /// selection across save switches. Only the composition root needs this.
+    pub fn agent_source(
+        &self,
+    ) -> Option<impl Fn() -> ApiResult<(Index, Arc<Personas>)> + Send + Sync + use<>> {
+        self.corpus
+            .clone()
+            .map(|corpus| move || Ok((corpus.agent_index()?, corpus.personas.clone())))
     }
 }
 
@@ -121,7 +124,7 @@ const REOPEN: &str = "The corpus file changed. Reopen the corpus before continui
 
 pub struct Corpus {
     file_stamp: BuildStamp,
-    pub manifest: Manifest,
+    pub(crate) manifest: Manifest,
     pub(crate) plugin_pack: plugin_api::PackInfo,
     path: PathBuf,
     folio: Mutex<Folio>,
@@ -130,8 +133,7 @@ pub struct Corpus {
     persons: Vec<Person>,
     by_id: HashMap<String, usize>,
     companions: HashMap<String, Vec<String>>,
-    personas: HashSet<String>,
-    overrides: HashMap<String, BTreeMap<String, String>>,
+    personas: Arc<Personas>,
     coldstart: Vec<(String, String)>,
     revision_url_pattern: String,
     avatar_url_pattern: String,
@@ -195,7 +197,7 @@ pub fn choose(typed: &str) -> ApiResult<PathBuf> {
 impl Corpus {
     /// Open and apply the load rules (`Folio::open` refuses an unknown format version and
     /// an unmet requirement). `prompts_dir` holds optional local prompt overrides.
-    pub fn open(
+    pub(crate) fn open(
         path: &Path,
         retrieve: index::params::Retrieve,
         prompts_dir: &Path,
@@ -212,38 +214,23 @@ impl Corpus {
                 pronoun: api::types::Pronoun::of(&manifest.wording, &facets),
                 birthday: p.birthday.as_deref().and_then(world::MonthDay::parse),
                 id: p.person_id,
+                forms: p.forms.into_iter().map(|f| f.page).collect(),
                 display: p.display,
                 primary_page: p.primary_page,
                 persona_confidence: p.persona_confidence,
             });
         }
-        let by_id = persons
+        let by_id: HashMap<_, _> = persons
             .iter()
             .enumerate()
             .map(|(i, p)| (p.id.clone(), i))
             .collect();
 
         let companions = folio.companions(COMPANIONS_KEPT)?;
-        let overrides = read_overrides(prompts_dir);
-        let mut slots: HashMap<String, HashSet<String>> = HashMap::new();
-        for (subject, slot) in folio.prompt_slots()? {
-            slots.entry(subject).or_default().insert(slot);
-        }
-        for (subject, own) in &overrides {
-            let entry = slots.entry(subject.clone()).or_default();
-            entry.extend(
-                own.iter()
-                    .filter(|(_, b)| !b.trim().is_empty())
-                    .map(|(s, _)| s.clone()),
-            );
-        }
-        let personas: HashSet<String> = slots
-            .into_iter()
-            .filter(|(subject, have)| {
-                subject != HOST && PERSONA_SLOTS.iter().all(|s| have.contains(*s))
-            })
-            .map(|(subject, _)| subject)
-            .collect();
+        let mut overrides = read_overrides(prompts_dir);
+        // Ignore stale files for people absent from this pack.
+        overrides.retain(|id, _| id == HOST || by_id.contains_key(id));
+        let personas = Arc::new(Personas::with_overrides(&folio, overrides)?);
 
         let coldstart = folio
             .prompt(HOST, COLDSTART_SLOT)?
@@ -292,7 +279,6 @@ impl Corpus {
             by_id,
             companions,
             personas,
-            overrides,
             coldstart,
             revision_url_pattern,
             avatar_url_pattern,
@@ -301,12 +287,8 @@ impl Corpus {
         })
     }
 
-    pub fn path(&self) -> &Path {
-        &self.path
-    }
-
     /// The name the status line shows: the pack, else the file name.
-    pub fn name(&self) -> String {
+    pub(crate) fn name(&self) -> String {
         if self.manifest.pack.is_empty() {
             self.path
                 .file_stem()
@@ -318,19 +300,55 @@ impl Corpus {
     }
 
     /// Every roster entry, ordered by id.
-    pub fn persons(&self) -> &[Person] {
+    pub(crate) fn persons(&self) -> &[Person] {
         &self.persons
     }
 
     /// Everyone with a persona, by id.
-    pub fn persona_ids(&self) -> Vec<String> {
-        let mut ids: Vec<String> = self.personas.iter().cloned().collect();
-        ids.sort();
-        ids
+    pub(crate) fn persona_ids(&self) -> Vec<String> {
+        self.personas.persons().map(str::to_owned).collect()
     }
 
-    pub fn person(&self, id: &str) -> Option<&Person> {
+    pub(crate) fn person(&self, id: &str) -> Option<&Person> {
         self.by_id.get(id).map(|&i| &self.persons[i])
+    }
+
+    /// Alternate names are already parsed during the one roster scan.
+    pub fn forms(&self, id: &str) -> &[String] {
+        self.person(id).map_or(&[], |p| &p.forms)
+    }
+
+    pub fn aliases(&self) -> ApiResult<Vec<(String, String)>> {
+        self.with_folio(Folio::aliases_for_persons)
+    }
+
+    pub fn persons_for_alias(&self, name: &str) -> ApiResult<Vec<String>> {
+        self.with_folio(|f| f.persons_for_alias(name))
+    }
+
+    /// Event sinks can label a citation without warming the retrieval index.
+    pub fn citation_label(&self, id: &str) -> ApiResult<Option<String>> {
+        Ok(self
+            .with_folio(|f| f.unit_by_id(id))?
+            .map(|u| {
+                if u.header.is_empty() {
+                    u.title
+                } else {
+                    u.header
+                }
+            })
+            .filter(|s| !s.is_empty()))
+    }
+
+    pub fn host_name(&self) -> &str {
+        self.manifest
+            .wording
+            .get("host.name")
+            .map_or("host", String::as_str)
+    }
+
+    pub fn scene_marker(&self) -> &(String, String) {
+        &self.manifest.scene_marker
     }
 
     /// Display name, falling back to the id for someone the roster does not know.
@@ -341,30 +359,26 @@ impl Corpus {
     }
 
     /// Whether the person has a synthesised persona: without one nobody can speak as them.
-    pub fn has_persona(&self, id: &str) -> bool {
-        self.personas.contains(id)
+    pub(crate) fn has_persona(&self, id: &str) -> bool {
+        self.personas.has_persona(id)
     }
 
     /// Co-appearing people, most shared scenes first.
-    pub fn companions(&self, id: &str) -> &[String] {
+    pub(crate) fn companions(&self, id: &str) -> &[String] {
         self.companions.get(id).map(Vec::as_slice).unwrap_or(&[])
     }
 
     /// The built first-run picks, `(person_id, reason)`, in their built order.
-    pub fn coldstart(&self) -> &[(String, String)] {
+    pub(crate) fn coldstart(&self) -> &[(String, String)] {
         &self.coldstart
     }
 
-    /// A prompt slot: the local override (`prompts/<subject>.yaml`) wins over the folio.
-    pub fn prompt(&self, subject: &str, slot: &str) -> ApiResult<Option<String>> {
-        if let Some(body) = self.overrides.get(subject).and_then(|s| s.get(slot)) {
-            return Ok(Some(body.clone()));
-        }
-        self.with_folio(|f| f.prompt(subject, slot))
+    pub(crate) fn system_prompt(&self, id: &str) -> ApiResult<Option<String>> {
+        self.with_folio(|folio| self.personas.system(folio, id))
     }
 
     /// Link to one stored revision of a page; empty when the corpus has no pattern.
-    pub fn revision_url(&self, page: &str, revid: u32) -> String {
+    pub(crate) fn revision_url(&self, page: &str, revid: u32) -> String {
         if self.revision_url_pattern.is_empty() {
             return String::new();
         }
@@ -379,26 +393,26 @@ impl Corpus {
     /// of its name, so `{md5_1}` and `{md5_2}` stand for the first one and two hex digits of
     /// that hash, taken over the last path segment once `{page}` is filled in. The segment is
     /// percent-encoded after hashing.
-    pub fn avatar_url(&self, page: &str) -> Option<String> {
+    pub(crate) fn avatar_url(&self, page: &str) -> Option<String> {
         (!self.avatar_url_pattern.is_empty()).then(|| expand_avatar(&self.avatar_url_pattern, page))
     }
 
     /// Where the player's default picture lives, from the optional manifest key
     /// `player_avatar_url`: a full URL in the same form as `avatar_url_pattern` (the hash
     /// placeholders work; there is no page title). `None` without one.
-    pub fn player_avatar_url(&self) -> Option<String> {
+    pub(crate) fn player_avatar_url(&self) -> Option<String> {
         (!self.player_avatar_pattern.is_empty())
             .then(|| expand_avatar(&self.player_avatar_pattern, ""))
     }
 
     /// Where the host's picture lives, from the optional manifest key `host_avatar_url`, in
     /// the same form as `player_avatar_url`. `None` without one.
-    pub fn host_avatar_url(&self) -> Option<String> {
+    pub(crate) fn host_avatar_url(&self) -> Option<String> {
         (!self.host_avatar_pattern.is_empty()).then(|| expand_avatar(&self.host_avatar_pattern, ""))
     }
 
     /// The first line of a person's profile text, if the corpus has a profile unit for them.
-    pub fn summary(&self, id: &str) -> ApiResult<Option<String>> {
+    pub(crate) fn summary(&self, id: &str) -> ApiResult<Option<String>> {
         let templates: Vec<&str> = self
             .manifest
             .template_shapes
@@ -417,7 +431,7 @@ impl Corpus {
         })
     }
 
-    pub fn with_folio<R>(&self, f: impl FnOnce(&Folio) -> folio::Result<R>) -> ApiResult<R> {
+    pub(crate) fn with_folio<R>(&self, f: impl FnOnce(&Folio) -> folio::Result<R>) -> ApiResult<R> {
         let folio = self.folio.lock().unwrap_or_else(|e| e.into_inner());
         f(&folio).map_err(io)
     }
@@ -443,13 +457,13 @@ impl Corpus {
         Index::new(folio, params).map_err(|e| e.to_string())
     }
 
-    pub fn agent_index(&self) -> ApiResult<Index> {
+    fn agent_index(&self) -> ApiResult<Index> {
         self.open_index(self.retrieve.clone())
             .map_err(|detail| ApiError::Io { detail })
     }
 
     /// Run against the retrieval index, building it first if nobody has yet.
-    pub fn with_index<R>(&self, f: impl FnOnce(&Index) -> index::Result<R>) -> ApiResult<R> {
+    pub(crate) fn with_index<R>(&self, f: impl FnOnce(&Index) -> index::Result<R>) -> ApiResult<R> {
         let slot = self.index.get_or_init(|| {
             // Lists render hits only. The reader asks for context via get(id, around).
             let mut params = self.retrieve.clone();
@@ -469,7 +483,7 @@ impl Corpus {
     }
 
     /// Build the index now, so the first search does not wait for it.
-    pub fn warm(&self) {
+    pub(crate) fn warm(&self) {
         let _ = self.with_index(|_| Ok(()));
     }
 }
@@ -493,7 +507,10 @@ fn read_overrides(dir: &Path) -> HashMap<String, BTreeMap<String, String>> {
         return HashMap::new();
     };
     let mut out = HashMap::new();
-    for path in entries.filter_map(Result::ok).map(|e| e.path()) {
+    let mut files: Vec<_> = entries.filter_map(Result::ok).map(|e| e.path()).collect();
+    // Deterministic even when both spellings exist. Prefer .yaml.
+    files.sort_unstable_by(|a, b| b.cmp(a));
+    for path in files {
         let yaml = path.extension().is_some_and(|x| x == "yaml" || x == "yml");
         let Some(subject) = path.file_stem().and_then(|s| s.to_str()) else {
             continue;

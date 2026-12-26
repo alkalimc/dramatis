@@ -1,7 +1,7 @@
 //! Sermo launches a terminal session or the desktop app on the main thread.
 //! The window, the tray and the engine behind the `api` seam run in one
-//! process that opens no port. Closing the window hides it and takes the app out of the Dock (macOS), leaving the tray
-//! icon; the app quits from the tray.
+//! process that opens no port. Closing the window keeps the tray running. On macOS
+//! the Dock remains available if the system has hidden the menu bar item.
 //!
 //! Startup opens the corpus from `$SERMO_FOLIO`, else the one chosen in the
 //! window, else the newest `.folio` in `$SERMO_HOME` (default `~/.sermo`), else the window asks for a file and the home
@@ -14,6 +14,8 @@ mod banner;
 #[cfg(any(target_os = "macos", windows, test))]
 mod grid;
 mod launch;
+mod native;
+mod picker;
 mod presence;
 mod shell;
 
@@ -22,6 +24,10 @@ use tauri::RunEvent;
 use tauri::{Manager, WindowEvent};
 
 fn main() -> anyhow::Result<()> {
+    #[cfg(target_os = "macos")]
+    if picker::run_panel()? {
+        return Ok(());
+    }
     if let Some(terminal) = launch::terminal() {
         return terminal.run(env!("CARGO_PKG_NAME"));
     }
@@ -31,6 +37,9 @@ fn main() -> anyhow::Result<()> {
 
 fn desktop() {
     let bindings = sermo::builder();
+    let commands = bindings.invoke_handler();
+    let desktop_commands: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool =
+        tauri::generate_handler![shell::set_native_locale, picker::pick_image];
     let builder = tauri::Builder::default();
     // The menu bar is macOS's; elsewhere it would sit inside the window.
     #[cfg(target_os = "macos")]
@@ -40,7 +49,10 @@ fn desktop() {
         .plugin(tauri_plugin_dialog::init())
         // The placeholder until `shell::start` opens the real engine.
         .manage(sermo::Handle::new(api::Stub))
-        .invoke_handler(bindings.invoke_handler())
+        .invoke_handler(move |invoke| match invoke.message.command() {
+            "set_native_locale" | "pick_image" => desktop_commands(invoke),
+            _ => commands(invoke),
+        })
         .on_window_event(|window, event| match event {
             WindowEvent::CloseRequested { api, .. } => {
                 api.prevent_close();

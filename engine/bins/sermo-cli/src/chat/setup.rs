@@ -9,7 +9,7 @@ use std::path::PathBuf;
 
 use anyhow::Result;
 use api::Api;
-use api::endpoints::WireApi;
+use api::endpoints::{EndpointPreset, Profile, WireApi};
 use api::error::ApiError;
 use api::views::{EndpointSetup, InterfaceLanguage, MonthDay};
 use application::Engine;
@@ -204,16 +204,14 @@ pub async fn endpoints(engine: &Engine, names: &Names, gap: Gap, ask: &mut dyn A
     if !presets.is_empty() {
         ask.say(&names.text("cli.setup.presets"));
         for (i, p) in presets.iter().enumerate() {
-            ask.say(&format!("  {}  {} ({})", i + 1, p.name, p.base_url));
+            ask.say(&format!("  {}  {}", i + 1, p.name));
         }
     }
     let start = ask
         .line(&names.text("cli.setup.preset_prompt"))
-        .and_then(|n| n.parse::<usize>().ok())
-        .and_then(|n| presets.get(n.checked_sub(1)?))
-        .cloned();
+        .and_then(|input| choice(&presets, &input));
     for _ in 0..TRIES {
-        let Some(setup) = form(&start, names, ask) else {
+        let Some(setup) = form(engine, &presets, start, names, ask).await else {
             return false;
         };
         match engine.setup_endpoint(setup).await {
@@ -230,8 +228,25 @@ pub async fn endpoints(engine: &Engine, names: &Names, gap: Gap, ask: &mut dyn A
     false
 }
 
-fn form(
-    start: &Option<api::endpoints::Profile>,
+fn choice<'a>(presets: &'a [EndpointPreset], input: &str) -> Option<&'a EndpointPreset> {
+    if let Ok(n) = input.parse::<usize>() {
+        return presets.get(n.checked_sub(1)?);
+    }
+    // Accept pasted paths and the previous wire names as well as the menu labels.
+    let name = match input {
+        "/v1/chat/completions" => "chat",
+        "/v1/models" => "models",
+        "/v1/responses" => "responses",
+        "messages" | "/v1/messages" => "anthropic",
+        other => other,
+    };
+    presets.iter().find(|p| p.name == name)
+}
+
+async fn form(
+    engine: &Engine,
+    presets: &[EndpointPreset],
+    start: Option<&EndpointPreset>,
     names: &Names,
     ask: &mut dyn Ask,
 ) -> Option<EndpointSetup> {
@@ -244,37 +259,47 @@ fn form(
             typed
         })
     };
-    let name = with_default(
-        ask,
-        &names.text("cli.setup.field.name"),
-        Some(start.as_ref().map_or("main", |p| &p.name)),
-    )?;
-    let base_url = with_default(
-        ask,
-        &names.text("cli.setup.field.address"),
-        start.as_ref().map(|p| p.base_url.as_str()),
-    )?;
-    let wire = with_default(
-        ask,
-        &names.text("cli.setup.field.wire"),
-        Some(match start.as_ref().map(|p| p.wire_api) {
-            Some(WireApi::Messages) => "messages",
-            Some(WireApi::Responses) => "responses",
-            _ => "chat",
-        }),
-    )?;
-    let wire_api = match wire.as_str() {
-        "responses" => WireApi::Responses,
-        "messages" => WireApi::Messages,
-        "chat" => WireApi::Chat,
-        _ => {
-            ask.say(&names.text("cli.setup.bad_wire"));
-            WireApi::Chat
+    let name = with_default(ask, &names.text("cli.setup.field.name"), Some("main"))?;
+    let base_url = with_default(ask, &names.text("cli.setup.field.address"), None)?;
+    let wire_api = if let Some(wire) = start.and_then(|p| p.wire_api) {
+        wire
+    } else {
+        let input = with_default(ask, &names.text("cli.setup.field.wire"), Some("chat"))?;
+        match choice(presets, &input).and_then(|p| p.wire_api) {
+            Some(wire) => wire,
+            None => {
+                ask.say(&names.text("cli.setup.bad_wire"));
+                WireApi::Chat
+            }
         }
     };
+    let discover = start.is_some_and(|p| p.wire_api.is_none());
+    let mut key = None;
+    if discover {
+        key = ask.secret(&names.text("cli.setup.field.key"));
+        let profile = Profile {
+            name: name.clone(),
+            base_url: base_url.clone(),
+            wire_api,
+            models: vec![],
+        };
+        match engine
+            .models_for_setup(&profile, key.as_deref().unwrap_or_default())
+            .await
+        {
+            Ok(models) => {
+                for id in models {
+                    ask.say(&format!("  {id}"));
+                }
+            }
+            Err(e) => ask.say(&endpoint_problem(&e, names)),
+        }
+    }
     let model = with_default(ask, &names.text("cli.setup.field.model"), None)?;
     let host_model = with_default(ask, &names.text("cli.setup.field.host_model"), None)?;
-    let key = ask.secret(&names.text("cli.setup.field.key"));
+    if !discover {
+        key = ask.secret(&names.text("cli.setup.field.key"));
+    }
     Some(EndpointSetup {
         name,
         base_url,
@@ -341,11 +366,11 @@ pub async fn first_run(engine: &Engine, names: &Names, ask: &mut dyn Ask) {
         }
     }
     if let Some(bio) = ask
-        .line(&names.say("cli.first.bio", &[("max", &world::settings::BIO_MAX)]))
+        .line(&names.say("cli.first.bio", &[("max", &application::BIO_MAX)]))
         .filter(|b| !b.is_empty())
     {
-        if bio.chars().count() > world::settings::BIO_MAX {
-            ask.say(&names.say("cli.bio.too_long", &[("max", &world::settings::BIO_MAX)]));
+        if bio.chars().count() > application::BIO_MAX {
+            ask.say(&names.say("cli.bio.too_long", &[("max", &application::BIO_MAX)]));
         } else {
             settings.bio = Some(bio);
         }

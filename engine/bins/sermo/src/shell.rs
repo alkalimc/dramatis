@@ -15,13 +15,14 @@ use runtime::{AgentBridge, Options, Runtime};
 #[cfg(target_os = "macos")]
 use tauri::menu::{AboutMetadataBuilder, MenuItemKind, PredefinedMenuItem};
 use tauri::menu::{CheckMenuItem, Menu, MenuItem};
-use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager};
 use tauri_plugin_dialog::DialogExt;
 
 use crate::banner::{self, Banner};
 #[cfg(any(target_os = "macos", windows))]
 use crate::grid;
+use crate::native::{Labels, Language};
 use crate::presence;
 
 /// How often idle conversations are wrapped up and due seeds looked at.
@@ -120,13 +121,7 @@ impl AppSink {
         let corpus = engine.corpus_handle();
         let (host_name, scene) = corpus.as_ref().map_or_else(
             || (String::from("host"), ("*".to_owned(), "*".to_owned())),
-            |c| {
-                let host = c.manifest.wording.get("host.name").cloned();
-                (
-                    host.unwrap_or_else(|| "host".into()),
-                    c.manifest.scene_marker.clone(),
-                )
-            },
+            |c| (c.host_name().to_owned(), c.scene_marker().clone()),
         );
         let style = presence::Style {
             host_name: &host_name,
@@ -189,20 +184,99 @@ impl AppSink {
 
 const TRAY: &str = "main";
 
-/// The tray's "Away" item, kept in step with the engine's away mode.
-#[derive(Default)]
-pub struct AwayItem(Mutex<Option<CheckMenuItem<tauri::Wry>>>);
+/// Owned by the application for its full lifetime, including while the window
+/// is hidden and while the engine is being replaced.
+struct Tray {
+    icon: TrayIcon,
+    show: MenuItem<tauri::Wry>,
+    away: CheckMenuItem<tauri::Wry>,
+    open: MenuItem<tauri::Wry>,
+    quit: MenuItem<tauri::Wry>,
+    language: Mutex<Language>,
+}
+
+impl Tray {
+    fn language(&self) -> Language {
+        *self.language.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn labels(&self) -> Labels {
+        self.language().labels()
+    }
+
+    fn ensure_visible(&self) -> tauri::Result<bool> {
+        self.icon.set_visible(true)?;
+        #[cfg(target_os = "macos")]
+        {
+            // A status item can exist while AppKit has restored it hidden.
+            self.icon.with_inner_tray_icon(|icon| {
+                icon.ns_status_item().is_some_and(|item| {
+                    if !item.isVisible() {
+                        item.setVisible(true);
+                    }
+                    // AppKit may keep isVisible true for an item that did
+                    // not fit. Its window is then parked off the menu bar.
+                    let Some(button) = item.button(objc2::MainThreadMarker::new().unwrap()) else {
+                        return false;
+                    };
+                    let Some(window) = button.window() else {
+                        return false;
+                    };
+                    let Some(screen) = window.screen() else {
+                        return false;
+                    };
+                    let frame = window.frame();
+                    let bounds = screen.frame();
+                    let on_bar = presence::on_menu_bar(
+                        (
+                            frame.origin.x,
+                            frame.origin.y,
+                            frame.size.width,
+                            frame.size.height,
+                        ),
+                        (
+                            bounds.origin.x,
+                            bounds.origin.y,
+                            bounds.size.width,
+                            bounds.size.height,
+                        ),
+                    );
+                    item.isVisible() && on_bar && button.image().is_some()
+                })
+            })
+        }
+        #[cfg(not(target_os = "macos"))]
+        Ok(true)
+    }
+}
+
+#[tauri::command]
+pub fn set_native_locale(app: AppHandle, locale: String) -> Result<(), String> {
+    let tray = app.state::<Tray>();
+    let language = Language::from_locale(&locale);
+    let labels = language.labels();
+    tray.show.set_text(labels.show).map_err(|e| e.to_string())?;
+    tray.away.set_text(labels.away).map_err(|e| e.to_string())?;
+    tray.open.set_text(labels.open).map_err(|e| e.to_string())?;
+    tray.quit.set_text(labels.quit).map_err(|e| e.to_string())?;
+    *tray.language.lock().unwrap_or_else(|e| e.into_inner()) = language;
+    #[cfg(debug_assertions)]
+    if std::env::var_os("SERMO_TRAY_TEST").is_some() {
+        eprintln!(
+            "sermo: tray {:?}, {:?}, {:?}, {:?}, {:?}",
+            tray.icon.rect(),
+            tray.show.text(),
+            tray.away.text(),
+            tray.open.text(),
+            tray.quit.text()
+        );
+    }
+    set_badge(&app, app.state::<Arrivals>().unseen.load(Ordering::Relaxed));
+    Ok(())
+}
 
 fn show_away(app: &AppHandle, away: bool) {
-    if let Some(item) = app
-        .state::<AwayItem>()
-        .0
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .as_ref()
-    {
-        let _ = item.set_checked(away);
-    }
+    let _ = app.state::<Tray>().away.set_checked(away);
 }
 
 /// The tray item was clicked: flip the engine's state (its event moves the check mark).
@@ -229,16 +303,21 @@ fn toggle_away(app: &AppHandle) {
 
 /// The number beside the tray icon and in its tooltip.
 fn set_badge(app: &AppHandle, unseen: u32) {
-    let Some(tray) = app.tray_by_id(TRAY) else {
-        return;
-    };
-    // A title beside the icon shows only on macOS; the tooltip carries the number elsewhere.
+    let tray = app.state::<Tray>();
     #[cfg(target_os = "macos")]
-    let _ = tray.set_title(presence::badge(unseen));
-    let _ = tray.set_tooltip(Some(match unseen {
-        0 => "Sermo".to_owned(),
-        n => format!("Sermo ({n} new)"),
-    }));
+    {
+        let _ = tray.icon.set_title(presence::badge(unseen));
+        let _ = tray.icon.with_inner_tray_icon(move |icon| {
+            if let Some(item) = icon.ns_status_item() {
+                item.setLength(if unseen == 0 {
+                    objc2_app_kit::NSSquareStatusItemLength
+                } else {
+                    objc2_app_kit::NSVariableStatusItemLength
+                });
+            }
+        });
+    }
+    let _ = tray.icon.set_tooltip(Some(tray.language().tooltip(unseen)));
 }
 
 /// The window came to the front: what arrived is seen.
@@ -248,15 +327,25 @@ pub fn seen(app: &AppHandle) {
     }
 }
 
-/// Put the Dock icon in step with the window: shown while it is open, the menu bar alone
-/// otherwise.
+/// Hide the Dock icon only when the menu bar provides a way to reopen the window.
 pub fn sync_dock(app: &AppHandle) {
+    let reachable = app.state::<Tray>().ensure_visible().unwrap_or_else(|e| {
+        eprintln!("sermo: could not show the tray icon: {e}");
+        false
+    });
     #[cfg(target_os = "macos")]
     {
         let visible = app
             .get_webview_window("main")
             .is_some_and(|w| w.is_visible().unwrap_or(false));
-        let policy = match presence::dock_for(visible) {
+        #[cfg(debug_assertions)]
+        if std::env::var_os("SERMO_TRAY_TEST").is_some() {
+            eprintln!(
+                "sermo: tray visible={reachable}, window visible={visible}, {:?}",
+                app.state::<Tray>().icon.rect()
+            );
+        }
+        let policy = match presence::dock_for(visible, reachable) {
             presence::Dock::Shown => tauri::ActivationPolicy::Regular,
             presence::Dock::Hidden => tauri::ActivationPolicy::Accessory,
         };
@@ -265,10 +354,10 @@ pub fn sync_dock(app: &AppHandle) {
         }
     }
     #[cfg(not(target_os = "macos"))]
-    let _ = app;
+    let _ = reachable;
 }
 
-/// Close to the menu bar: hide the window and leave the Dock.
+/// Keep the application running when the window closes.
 pub fn hide(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.hide();
@@ -327,7 +416,8 @@ pub fn open(app: &AppHandle, home: Home, folio: Option<PathBuf>) -> ApiResult<()
         Arc::new(move || {
             app.dialog()
                 .file()
-                .add_filter("Corpus", &["folio"])
+                .set_title(app.state::<Tray>().labels().open)
+                .add_filter(app.state::<Tray>().labels().corpus, &["folio"])
                 .blocking_pick_file()
                 .and_then(|p| p.into_path().ok())
                 .map(|p| p.display().to_string())
@@ -338,6 +428,7 @@ pub fn open(app: &AppHandle, home: Home, folio: Option<PathBuf>) -> ApiResult<()
         Arc::new(move || {
             app.dialog()
                 .file()
+                .set_title(app.state::<Tray>().labels().folder)
                 .blocking_pick_folder()
                 .and_then(|p| p.into_path().ok())
                 .map(|p| p.display().to_string())
@@ -397,7 +488,8 @@ pub fn pick_corpus(app: &AppHandle, home: Home) {
     app.clone()
         .dialog()
         .file()
-        .add_filter("Corpus", &["folio"])
+        .set_title(app.state::<Tray>().labels().open)
+        .add_filter(app.state::<Tray>().labels().corpus, &["folio"])
         .pick_file(move |picked| {
             let Some(path) = picked.and_then(|p| p.into_path().ok()) else {
                 return;
@@ -429,40 +521,13 @@ pub fn show(app: &AppHandle) {
     seen(app);
 }
 
-/// Window, tray and background steps. Called once from `setup`.
-pub fn start(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
-    let handle = app.handle().clone();
-    app.manage(Current::default());
-    app.manage(Arrivals::default());
-    app.manage(AwayItem::default());
-    let home = Home::from_env();
-    // The webview may read the cached media and the pictures the user chose, and nothing
-    // else; the home can be moved (`SERMO_HOME`, or the folder chosen in the app), so
-    // the scope is not static.
-    let scope = app.asset_protocol_scope();
-    for dir in [home.media(), home.uploads()] {
-        // The scope canonicalizes its paths, so they must exist (a fresh home has none of them yet).
-        let _ = std::fs::create_dir_all(&dir);
-        let _ = scope.allow_directory(dir, true);
-    }
-    // With no corpus the window asks for one itself (a file dialog or a typed path).
-    let folio = home.resolve_folio();
-    #[cfg(all(debug_assertions, target_os = "macos"))]
-    banner::preview(&handle, &home.avatars());
-    if let Err(e) = open(&handle, home.clone(), folio) {
-        // Leave the placeholder engine in place (library form, nothing opened).
-        eprintln!("sermo: could not start the engine: {e}");
-    }
-
-    let show_item = MenuItem::with_id(app, "show", "Show Sermo", true, None::<&str>)?;
-    let away_item = CheckMenuItem::with_id(app, "away", "Away", true, false, None::<&str>)?;
-    let open_item = MenuItem::with_id(app, "open", "Open corpus...", true, None::<&str>)?;
-    let quit_item = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
+fn install_tray(app: &tauri::App, home: Home) -> tauri::Result<()> {
+    let labels = Language::default().labels();
+    let show_item = MenuItem::with_id(app, "show", labels.show, true, None::<&str>)?;
+    let away_item = CheckMenuItem::with_id(app, "away", labels.away, true, false, None::<&str>)?;
+    let open_item = MenuItem::with_id(app, "open", labels.open, true, None::<&str>)?;
+    let quit_item = MenuItem::with_id(app, "quit", labels.quit, true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&show_item, &away_item, &open_item, &quit_item])?;
-    *app.state::<AwayItem>()
-        .0
-        .lock()
-        .unwrap_or_else(|e| e.into_inner()) = Some(away_item);
     let mut tray = TrayIconBuilder::with_id(TRAY)
         .tooltip("Sermo")
         .menu(&menu)
@@ -488,29 +553,64 @@ pub fn start(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     // elsewhere the tray shows the app icon itself.
     #[cfg(target_os = "macos")]
     {
-        tray = tray.icon_templated(tauri::include_image!("icons/tray.png"));
+        tray = tray
+            .autosave_name("io.github.alkalimc.sermo.tray")
+            .icon_templated(tauri::include_image!("icons/tray.png"));
     }
     #[cfg(not(target_os = "macos"))]
     if let Some(icon) = app.default_window_icon() {
         tray = tray.icon(icon.clone());
     }
-    tray.build(app)?;
-    // The engine may have opened before the item existed.
-    {
-        let handle = handle.clone();
-        tauri::async_runtime::spawn(async move {
-            let engine = handle
-                .state::<Current>()
-                .0
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .as_ref()
-                .map(|(engine, _)| engine.clone());
-            if let Some(engine) = engine {
-                show_away(&handle, engine.away().await.unwrap_or(false));
+    let icon = tray.build(app)?;
+    #[cfg(target_os = "macos")]
+    icon.with_inner_tray_icon(|tray| {
+        if let Some(item) = tray.ns_status_item() {
+            let button = item.button(objc2::MainThreadMarker::new().unwrap());
+            if let Some(image) = button.and_then(|button| button.image()) {
+                let mut size = image.size();
+                size.width = 18.0;
+                size.height = 18.0;
+                image.setSize(size);
             }
-        });
+            item.setLength(objc2_app_kit::NSSquareStatusItemLength);
+        }
+    })?;
+    app.manage(Tray {
+        icon,
+        show: show_item,
+        away: away_item,
+        open: open_item,
+        quit: quit_item,
+        language: Mutex::default(),
+    });
+    Ok(())
+}
+
+/// Window, tray and background steps. Called once from `setup`.
+pub fn start(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    let handle = app.handle().clone();
+    app.manage(Current::default());
+    app.manage(Arrivals::default());
+    let home = Home::from_env();
+    install_tray(app, home.clone())?;
+    // The webview may read the cached media and the pictures the user chose, and nothing
+    // else; the home can be moved (`SERMO_HOME`, or the folder chosen in the app), so
+    // the scope is not static.
+    let scope = app.asset_protocol_scope();
+    for dir in [home.media(), home.uploads()] {
+        // The scope canonicalizes its paths, so they must exist (a fresh home has none of them yet).
+        let _ = std::fs::create_dir_all(&dir);
+        let _ = scope.allow_directory(dir, true);
     }
+    // With no corpus the window asks for one itself (a file dialog or a typed path).
+    let folio = home.resolve_folio();
+    #[cfg(all(debug_assertions, target_os = "macos"))]
+    banner::preview(&handle, &home.avatars());
+    if let Err(e) = open(&handle, home.clone(), folio) {
+        // Leave the placeholder engine in place (library form, nothing opened).
+        eprintln!("sermo: could not start the engine: {e}");
+    }
+
     // The window starts shown, so the Dock icon starts shown.
     sync_dock(&handle);
 

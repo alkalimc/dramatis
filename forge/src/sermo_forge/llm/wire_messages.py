@@ -14,8 +14,8 @@ import anthropic
 import httpx
 import httpx2
 
-from .types import END_TURN, MAX_TOKENS, REFUSAL, TOOL_USE, LlmError, Request, Response, Usage
-from .wire_openai import READ_TIMEOUT, RETRY_STATUS, retry_after
+from .types import END_TURN, MAX_TOKENS, REFUSAL, TOOL_USE, LlmError, Request, Response, Usage, api_url
+from .wire_openai import READ_TIMEOUT, RETRY_STATUS, is_loopback, retry_after
 
 #: Messages requires `max_tokens`; thinking counts against it.
 DEFAULT_MAX_OUTPUT = 32_000
@@ -46,8 +46,15 @@ class _Bridge(httpx2.BaseTransport):
 
 def sdk_base_url(base_url: str) -> str:
     """The SDK appends `/v1/messages` itself and our base URL already ends in `/v1`."""
-    base = base_url.rstrip("/")
-    return base[: -len("/v1")] if base.endswith("/v1") else base
+    base = api_url(base_url, "messages").split("?", 1)[0]
+    return base.removesuffix("/messages").removesuffix("/v1")
+
+
+def headers(key: str) -> dict[str, str]:
+    result = {"anthropic-version": "2023-06-01"}
+    if key:
+        result["x-api-key"] = key
+    return result
 
 
 def kwargs(model: str, req: Request) -> dict[str, Any]:
@@ -92,18 +99,24 @@ def decode(raw: dict[str, Any]) -> Response:
     return Response(text, stop, usage, raw)
 
 
-def once(model: str, base_url: str, key: str, req: Request,
+def once(base_url: str, key: str, args: dict[str, Any],
          transport: httpx.BaseTransport | None) -> Response:
-    args = kwargs(model, req)
     timeout = httpx2.Timeout(30.0, read=READ_TIMEOUT)
-    http = None
-    if transport is not None:
-        inner = transport if isinstance(transport, httpx2.BaseTransport) else _Bridge(transport)
-        http = httpx2.Client(transport=inner, timeout=timeout)
-    # Messages-compatible gateways require x-api-key. Suppress the SDK v2 Bearer default.
+    url = httpx2.URL(api_url(base_url, "messages"))
+
+    def route(request: httpx2.Request) -> None:
+        # The SDK hardcodes /v1/messages. Keep the same custom gateway path
+        # and query parameters that the profile uses for listing.
+        request.url = url
+
+    inner = transport
+    if transport is not None and not isinstance(transport, httpx2.BaseTransport):
+        inner = _Bridge(transport)
+    http = httpx2.Client(transport=inner, timeout=timeout, trust_env=not is_loopback(base_url),
+                         follow_redirects=False, event_hooks={"request": [route]})
+    # The SDK would send Bearer by default, even to a keyless local gateway.
     client = anthropic.Anthropic(api_key=key, base_url=sdk_base_url(base_url), max_retries=0,
-                                 default_headers={"x-api-key": key, "Authorization": anthropic.omit,
-                                                  "anthropic-version": "2023-06-01"},
+                                 default_headers={**headers(key), "Authorization": anthropic.omit},
                                  http_client=http, timeout=timeout)
     try:
         with client:

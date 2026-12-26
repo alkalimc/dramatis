@@ -116,6 +116,23 @@ def check_layers(policy, test_support=None):
         require(
             not forbidden, f"{name} cannot reach system adapters: {sorted(forbidden)}"
         )
+    # A client may reach storage, agents and transports through its published
+    # application/runtime edges only. Check every other path, including helpers
+    # newly introduced alongside an edit to the direct dependency allowlist.
+    for name in ("sermo", "sermo-cli"):
+        entry_points = {"api", "application", "runtime", "media"}
+        entry_points.add("sermo-cli" if name == "sermo" else "retrieval-cli")
+        bypass = set(policy[name]) - entry_points
+        for child in bypass & policy.keys():
+            bypass.update(reachable[child])
+        internal = policy.keys() - entry_points
+        forbidden = bypass & (internal | adapters | {"rusqlite"})
+        require(not forbidden, f"{name} bypasses client ports: {sorted(forbidden)}")
+    for name in ("application", "projection", "save-store", "prompt", "media"):
+        forbidden = reachable[name] & {"llm", "model", "agent-bridge"}
+        require(not forbidden, f"{name} bypasses model or agent ports: {sorted(forbidden)}")
+    for name in ("agent", "agent-bridge"):
+        require("llm" not in policy[name], f"{name} must use the model interface")
     require(
         not set(policy["runtime"])
         & {

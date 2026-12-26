@@ -1,6 +1,6 @@
 //! Replies -> [`Response`] and [`Event`]s, for all three protocols.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use serde_json::Value;
 
@@ -104,6 +104,12 @@ fn messages_stop(reason: &str) -> Stop {
 }
 
 // ---- whole replies -------------------------------------------------------------------
+
+pub(crate) fn decode_body(protocol: Protocol, body: &[u8]) -> Result<Response> {
+    let v = serde_json::from_slice(body)
+        .map_err(|e| Error::Decode(format!("reply is not JSON: {e}")))?;
+    decode_response(protocol, &v)
+}
 
 pub fn decode_response(protocol: Protocol, v: &Value) -> Result<Response> {
     match protocol {
@@ -460,8 +466,24 @@ fn tool_event(part: &Part) -> Option<Event> {
     })
 }
 
+/// Some gateways ignore stream=true. Preserve the streaming contract without
+/// sending the request again or publishing any text before the JSON is valid.
+pub(crate) fn whole_events(reply: Response) -> Vec<Event> {
+    let mut events: Vec<_> = reply
+        .parts
+        .iter()
+        .filter_map(|part| match part {
+            Part::Text(t) if !t.is_empty() => Some(Event::TextDelta(t.clone())),
+            other => tool_event(other),
+        })
+        .collect();
+    events.push(Event::Done(reply));
+    events
+}
+
 #[derive(Default)]
 struct ResponsesStream {
+    pending_text: String,
     parts: Vec<Part>,
     refused: bool,
 }
@@ -473,6 +495,7 @@ impl ResponsesStream {
             "response.output_text.delta" => {
                 let t = s(v, "/delta");
                 if !t.is_empty() {
+                    self.pending_text.push_str(&t);
                     out.push(Event::TextDelta(t));
                 }
             }
@@ -483,6 +506,9 @@ impl ResponsesStream {
                 }
             }
             "response.output_item.done" => {
+                if v["item"]["type"] == "message" {
+                    self.pending_text.clear();
+                }
                 let before = self.parts.len();
                 self.refused |= responses_item(&v["item"], &mut self.parts);
                 out.extend(self.parts[before..].iter().filter_map(tool_event));
@@ -495,12 +521,33 @@ impl ResponsesStream {
                 if r.get("error").is_some_and(|e| !e.is_null()) || r["status"] == "failed" {
                     return Err(endpoint_error(r));
                 }
-                // Some proxies omit output_item.done and provide only the final snapshot.
-                if self.parts.is_empty() && !self.refused && r.get("output").is_some() {
-                    let reply = responses_response(r)?;
-                    out.extend(reply.parts.iter().filter_map(tool_event));
-                    out.push(Event::Done(reply));
-                    return Ok(out);
+                // A gateway may omit some or all output_item.done events. Use
+                // a complete final snapshot without announcing calls twice.
+                if let Some(items) = r.get("output").and_then(Value::as_array)
+                    && !items.is_empty()
+                {
+                    let mut parts = Vec::new();
+                    for item in items {
+                        self.refused |= responses_item(item, &mut parts);
+                    }
+                    let sent: HashSet<_> = self
+                        .parts
+                        .iter()
+                        .filter_map(|p| match p {
+                            Part::ToolCall { id, .. } => Some(id),
+                            _ => None,
+                        })
+                        .collect();
+                    out.extend(
+                        parts
+                            .iter()
+                            .filter(|p| matches!(p, Part::ToolCall {id, ..} if !sent.contains(id)))
+                            .filter_map(tool_event),
+                    );
+                    self.parts = parts;
+                } else if !self.pending_text.is_empty() && !self.refused {
+                    self.parts
+                        .push(Part::Text(std::mem::take(&mut self.pending_text)));
                 }
                 let usage = r.get("usage").map(responses_usage).unwrap_or_default();
                 let stop = responses_stop(r, &self.parts, self.refused);

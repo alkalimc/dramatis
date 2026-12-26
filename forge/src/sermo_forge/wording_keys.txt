@@ -528,7 +528,7 @@ endpoints.add
 endpoints.cancel
 endpoints.check
 endpoints.checking
-endpoints.details
+endpoints.discovery
 endpoints.edit
 endpoints.edit.label
 endpoints.empty
@@ -544,6 +544,7 @@ endpoints.invalid.key
 endpoints.invalid.name
 endpoints.invalid.pick
 endpoints.key
+endpoints.key.changed
 endpoints.key.hint
 endpoints.key.local
 endpoints.key.missing
@@ -583,8 +584,6 @@ endpoints.model.untitled
 endpoints.models
 endpoints.models.count
 endpoints.models.empty
-endpoints.preset
-endpoints.preset.custom
 endpoints.preset.name
 endpoints.preset.url
 endpoints.preset.wire
@@ -627,13 +626,6 @@ endpoints.test.network
 endpoints.test.of
 endpoints.test.ok
 endpoints.test.ok.empty
-endpoints.wire.chat
-endpoints.wire.chat.hint
-endpoints.wire.messages
-endpoints.wire.messages.hint
-endpoints.wire.option
-endpoints.wire.responses
-endpoints.wire.responses.hint
 error.busy
 error.disabled
 error.endpoint
@@ -738,6 +730,8 @@ harness.channels.group_named
 harness.channels.none
 harness.chorus
 harness.citation
+harness.claim_check
+harness.claim_cues
 harness.collective
 harness.company
 harness.context
@@ -780,6 +774,7 @@ harness.followup
 harness.forwarded
 harness.found_for
 harness.future
+harness.grounding
 harness.group.described
 harness.group.renamed
 harness.group.undescribed
@@ -854,6 +849,8 @@ harness.output
 harness.output.host
 harness.past_cues
 harness.persona
+harness.personal
+harness.personal_followup
 harness.picture_unseen
 harness.plan.owner.both
 harness.plan.owner.person

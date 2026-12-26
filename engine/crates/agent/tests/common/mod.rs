@@ -722,11 +722,14 @@ pub fn env_in(
     let clock = Arc::new(TestClock(AtomicI64::new(T0)));
     let agent = Agent::new(Parts {
         world,
+        personas: Arc::new(agent::persona::Personas::load(index.folio()).unwrap()),
         index,
         config,
         endpoints,
-        keys: Arc::new(StaticKeys(vec![("p".into(), llm::Secret::new("sk-test"))])),
-        llm: Llm::new(fake.clone(), Retry::none()),
+        models: model::Client::new(
+            Llm::new(fake.clone(), Retry::none()),
+            Arc::new(StaticKeys(vec![("p".into(), llm::Secret::new("sk-test"))])),
+        ),
         sink: sink.clone(),
         clock: clock.clone(),
     })

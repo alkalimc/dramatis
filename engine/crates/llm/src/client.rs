@@ -1,5 +1,6 @@
 //! The one interface callers use: `complete`, `stream`, `models`, `speech`, `embed`.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -8,11 +9,14 @@ use futures::stream::BoxStream;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::decode::decode_response;
+use crate::decode::decode_body;
 use crate::error::{Error, MAX_ERROR_BYTES, Result};
-use crate::render::{Rendered, auth_headers, render, render_stream, to_bytes};
+use crate::render::{Rendered, auth_headers, protocol_headers, render_for_send, to_bytes};
 use crate::transport::{Chunks, HttpRequest, HttpResponse, Method, StreamResponse, Transport};
 use crate::types::{Endpoint, Event, Protocol, Request, Response};
+
+/// A stream ends in one complete response or a single failure.
+pub type EventStream = BoxStream<'static, Result<Event>>;
 
 /// Bounded retries with exponential backoff on rate limits, server errors and network
 /// failures. Every other error is final.
@@ -144,68 +148,87 @@ impl Llm {
 
     /// One request, one whole reply.
     pub async fn complete(&self, ep: &Endpoint, req: &Request) -> Result<Response> {
-        let resp = self.send(self.request(ep, render(ep, req)?)).await?;
-        let v: Value = serde_json::from_slice(&resp.body)
-            .map_err(|e| Error::Decode(format!("reply is not JSON: {e}")))?;
-        decode_response(ep.protocol, &v)
+        let resp = self
+            .send(self.request(ep, render_for_send(ep, req, false)?))
+            .await?;
+        decode_body(ep.protocol, &resp.body)
     }
 
     /// One request, events as they arrive, ending in `Done`. Retries cover only the
     /// connection: once bytes flow, a failure is the caller's to handle. A request that
     /// carries an output schema is sent whole instead, on every wire: some proxies ignore
     /// the schema on a streamed request. The stream then holds a single `Done`.
-    pub async fn stream(
-        &self,
-        ep: &Endpoint,
-        req: &Request,
-    ) -> Result<BoxStream<'static, Result<Event>>> {
-        if req.output_schema.is_some() {
+    pub async fn stream(&self, ep: &Endpoint, req: &Request) -> Result<EventStream> {
+        if !req.streams_deltas() {
             let done = self.complete(ep, req).await?;
             return Ok(futures::stream::iter([Ok(Event::Done(done))]).boxed());
         }
-        let chunks = self.open(self.request(ep, render_stream(ep, req)?)).await?;
+        let chunks = self
+            .open(self.request(ep, render_for_send(ep, req, true)?))
+            .await?;
         Ok(crate::stream::events(chunks, ep.protocol))
     }
 
     /// Model ids from `GET {base_url}/models`. A failure carries the endpoint's own text.
     pub async fn models(&self, ep: &Endpoint) -> Result<Vec<String>> {
-        let mut url = ep.url("models");
-        if ep.protocol == Protocol::AnthropicMessages {
-            url.push_str("?limit=1000");
-        }
-        let mut headers = auth_headers(ep);
-        if ep.protocol == Protocol::AnthropicMessages {
-            headers.push((
-                "anthropic-version".into(),
-                crate::render::ANTHROPIC_VERSION.into(),
-            ));
-        }
-        let resp = self
-            .send(HttpRequest {
-                method: Method::Get,
-                url,
-                headers,
-                body: Vec::new(),
-            })
-            .await?;
         #[derive(Deserialize)]
-        struct ModelList {
+        struct Page {
             data: Option<Vec<Model>>,
             error: Option<Value>,
+            #[serde(default)]
+            has_more: bool,
+            last_id: Option<String>,
         }
         #[derive(Deserialize)]
         struct Model {
             id: String,
         }
-        let list: ModelList = serde_json::from_slice(&resp.body)
-            .map_err(|e| Error::Decode(format!("invalid model list: {e}")))?;
-        if let Some(error) = list.error {
-            return Err(crate::decode::endpoint_error(&error));
+        let base = ep.route("models")?;
+        let cursor = match ep.protocol {
+            Protocol::AnthropicMessages => "after_id",
+            Protocol::OpenAiChat | Protocol::OpenAiResponses => "after",
+        };
+        let mut headers = protocol_headers(ep);
+        headers.extend(auth_headers(ep));
+        let mut url = base.clone();
+        let mut models = Vec::new();
+        let mut seen = HashSet::new();
+        // A broken gateway can advertise an endless sequence of pages.
+        for _ in 0..100 {
+            let resp = self
+                .send(HttpRequest {
+                    method: Method::Get,
+                    url: url.into(),
+                    headers: headers.clone(),
+                    body: Vec::new(),
+                })
+                .await?;
+            let page: Page = serde_json::from_slice(&resp.body)
+                .map_err(|e| Error::Decode(format!("invalid model list: {e}")))?;
+            if let Some(error) = page.error {
+                return Err(crate::decode::endpoint_error(&error));
+            }
+            let data = page
+                .data
+                .ok_or_else(|| Error::Decode("missing model list".into()))?;
+            if data.iter().any(|m| m.id.trim().is_empty()) {
+                return Err(Error::Decode("empty model id".into()));
+            }
+            models.extend(data.into_iter().map(|m| m.id));
+            if !page.has_more {
+                return Ok(models);
+            }
+            let next = page
+                .last_id
+                .filter(|id| !id.trim().is_empty())
+                .ok_or_else(|| Error::Decode("missing model list cursor".into()))?;
+            url = base.clone();
+            url.query_pairs_mut().append_pair(cursor, &next);
+            if !seen.insert(next) {
+                return Err(Error::Decode("repeated model list cursor".into()));
+            }
         }
-        let models = list
-            .data
-            .ok_or_else(|| Error::Decode("missing model list".into()))?;
-        Ok(models.into_iter().map(|model| model.id).collect())
+        Err(Error::Decode("model list exceeds 100 pages".into()))
     }
 
     /// Spoken audio (the endpoint's default container) for `text`.
@@ -214,7 +237,7 @@ impl Llm {
             return Err(Error::Unsupported("speech"));
         }
         let body = to_bytes(json!({"model": ep.model, "input": text, "voice": voice}));
-        let resp = self.send(self.json_post(ep, "audio/speech", body)).await?;
+        let resp = self.send(self.json_post(ep, "audio/speech", body)?).await?;
         Ok(resp.body)
     }
 
@@ -223,19 +246,19 @@ impl Llm {
             return Err(Error::Unsupported("embeddings"));
         }
         let body = to_bytes(json!({"model": ep.model, "input": inputs}));
-        let resp = self.send(self.json_post(ep, "embeddings", body)).await?;
+        let resp = self.send(self.json_post(ep, "embeddings", body)?).await?;
         decode_embeddings(&resp.body, inputs.len())
     }
 
-    fn json_post(&self, ep: &Endpoint, path: &str, body: Vec<u8>) -> HttpRequest {
+    fn json_post(&self, ep: &Endpoint, path: &str, body: Vec<u8>) -> Result<HttpRequest> {
         let mut headers = vec![("content-type".to_owned(), "application/json".to_owned())];
         headers.extend(auth_headers(ep));
-        HttpRequest {
+        Ok(HttpRequest {
             method: Method::Post,
-            url: ep.url(path),
+            url: ep.route(path)?.into(),
             headers,
             body,
-        }
+        })
     }
 }
 

@@ -2,31 +2,56 @@
 //! host with its in-world layer. Everyone else is treated like a disabled person: never
 //! addressed, asked, pulled in, offered or opened with.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use folio::{Folio, Result};
 
 /// The subject the host's prompts are stored under.
 pub const HOST: &str = "host";
 
-/// The persona holders of one corpus, read once when it is opened.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+type Overrides = HashMap<String, BTreeMap<String, String>>;
+
+/// Shared by roster, chat and guest turns. Large persona bodies stay in the
+/// pinned folio until a turn actually needs them.
 pub struct Personas {
     persons: BTreeSet<String>,
-    host: bool,
+    layers: HostLayers,
+    overrides: Overrides,
 }
 
 impl Personas {
     pub fn load(folio: &Folio) -> Result<Self> {
-        let persons = folio
+        Self::with_overrides(folio, Overrides::new())
+    }
+
+    /// A blank local system slot removes the persona for this selection.
+    pub fn with_overrides(folio: &Folio, overrides: Overrides) -> Result<Self> {
+        let mut persons: BTreeSet<_> = folio
             .prompt_slots()?
             .into_iter()
             .filter_map(|(subject, slot)| (slot == "system" && subject != HOST).then_some(subject))
             .collect();
-        let host = folio
-            .prompt(HOST, "in_world")?
-            .is_some_and(|b| !b.trim().is_empty());
-        Ok(Self { persons, host })
+        for (subject, slots) in &overrides {
+            if subject != HOST
+                && let Some(body) = slots.get("system")
+            {
+                if body.trim().is_empty() {
+                    persons.remove(subject);
+                } else {
+                    persons.insert(subject.clone());
+                }
+            }
+        }
+        let host = |name| slot(folio, &overrides, HOST, name).map(Option::unwrap_or_default);
+        let layers = HostLayers {
+            in_world: host("in_world")?,
+            meta: host("meta")?,
+        };
+        Ok(Self {
+            persons,
+            layers,
+            overrides,
+        })
     }
 
     /// Whether this person may be given a session.
@@ -34,8 +59,8 @@ impl Personas {
         self.persons.contains(person)
     }
 
-    pub fn host(&self) -> bool {
-        self.host
+    pub fn layers(&self) -> &HostLayers {
+        &self.layers
     }
 
     /// Every person who may have a session, by id.
@@ -62,16 +87,32 @@ pub struct Persona {
     pub lines: String,
 }
 
-pub fn person(folio: &Folio, person: &str) -> Result<Option<Persona>> {
-    let get = |slot| folio.prompt(person, slot);
-    Ok(match get("system")?.filter(|s| !s.trim().is_empty()) {
-        Some(system) => Some(Persona {
+fn slot(folio: &Folio, overrides: &Overrides, subject: &str, name: &str) -> Result<Option<String>> {
+    if let Some(body) = overrides.get(subject).and_then(|s| s.get(name)) {
+        return Ok(Some(body.clone()));
+    }
+    folio.prompt(subject, name)
+}
+
+impl Personas {
+    pub fn system(&self, folio: &Folio, person: &str) -> Result<Option<String>> {
+        if !self.has_persona(person) {
+            return Ok(None);
+        }
+        Ok(slot(folio, &self.overrides, person, "system")?.filter(|b| !b.trim().is_empty()))
+    }
+
+    pub fn person(&self, folio: &Folio, person: &str) -> Result<Option<Persona>> {
+        let Some(system) = self.system(folio, person)? else {
+            return Ok(None);
+        };
+        let get = |name| slot(folio, &self.overrides, person, name).map(Option::unwrap_or_default);
+        Ok(Some(Persona {
             system,
-            tone: get("tone")?.unwrap_or_default(),
-            lines: get("lines")?.unwrap_or_default(),
-        }),
-        None => None,
-    })
+            tone: get("tone")?,
+            lines: get("lines")?,
+        }))
+    }
 }
 
 /// The host's two layers. `meta` is only ever read into the host's own session.
@@ -79,11 +120,4 @@ pub fn person(folio: &Folio, person: &str) -> Result<Option<Persona>> {
 pub struct HostLayers {
     pub in_world: String,
     pub meta: String,
-}
-
-pub fn host(folio: &Folio) -> Result<HostLayers> {
-    Ok(HostLayers {
-        in_world: folio.prompt(HOST, "in_world")?.unwrap_or_default(),
-        meta: folio.prompt(HOST, "meta")?.unwrap_or_default(),
-    })
 }

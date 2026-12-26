@@ -12,6 +12,16 @@ from . import wire_messages, wire_openai
 from .types import PROTOCOLS, Endpoint, LlmError, Request, Response, Usage
 
 
+def render(endpoint: Endpoint, request: Request) -> tuple[str, dict[str, Any]]:
+    """Preview a call using the same adapter that sends it."""
+    protocol = endpoint.protocol
+    if protocol not in PROTOCOLS:
+        raise ValueError(f"unknown protocol {protocol!r}")
+    if protocol == "messages":
+        return "messages", wire_messages.kwargs(endpoint.model, request)
+    return wire_openai.body(protocol, endpoint.model, request)
+
+
 def usage_of(protocol: str, raw: Any) -> Usage:
     """Normalised usage of a raw reply body."""
     if protocol == "messages":
@@ -31,8 +41,6 @@ def complete(endpoint: Endpoint, request: Request, *,
     """One call, up to `retries` attempts. Rate limits, server errors and network failures
     are retried with backoff; any other failure is final. The attempts made are in
     `Response.attempts` (or `LlmError.attempts`)."""
-    if endpoint.protocol not in PROTOCOLS:
-        raise ValueError(f"unknown protocol {endpoint.protocol!r}")
     attempts = max(1, retries)
     last: LlmError | None = None
     for attempt in range(1, attempts + 1):
@@ -56,12 +64,12 @@ def complete(endpoint: Endpoint, request: Request, *,
 
 def _once(endpoint: Endpoint, request: Request,
           transport: httpx.BaseTransport | None) -> Response:
+    path, body = render(endpoint, request)
     if endpoint.protocol == "messages":
-        return wire_messages.once(endpoint.model, endpoint.base_url, endpoint.key, request,
-                                  transport)
+        return wire_messages.once(endpoint.base_url, endpoint.key, body, transport)
     try:
-        status, raw, wait = wire_openai.once(endpoint.protocol, endpoint.model, endpoint.base_url,
-                                       endpoint.key, request, transport)
+        status, raw, wait = wire_openai.send_full(
+            "POST", endpoint.base_url, path, endpoint.key, transport, json=body)
     except httpx.TransportError as exc:
         raise LlmError(f"transport: {exc}", retryable=True) from exc
     _check(status, raw, wait)
@@ -71,24 +79,49 @@ def _once(endpoint: Endpoint, request: Request,
 
 
 def _check(status: int, raw: Any, retry_after: float | None = None) -> None:
-    if status < 400:
+    error = wire_openai._get(raw, "error")
+    if 200 <= status < 300 and error is None:
         return
-    message = wire_openai._get(raw, "error", "message") or ""
+    message = (wire_openai._get(error, "message") or wire_openai._get(raw, "message")
+               or (error if isinstance(error, str) else ""))
     raise LlmError(f"HTTP {status}: {message}", status=status, raw=raw,
                    retryable=status in wire_openai.RETRY_STATUS, retry_after=retry_after)
 
 
 def models(endpoint: Endpoint, *, transport: httpx.BaseTransport | None = None) -> list[str]:
     """Model ids from `GET {base_url}/models`. A failure carries the endpoint's own text."""
+    if endpoint.protocol not in PROTOCOLS:
+        raise ValueError(f"unknown protocol {endpoint.protocol!r}")
     headers: dict[str, str] = {}
     key = endpoint.key
     if endpoint.protocol == "messages":
-        headers = {"anthropic-version": "2023-06-01", "x-api-key": key}
+        headers = wire_messages.headers(key)
         key = ""
-    try:
-        status, raw = wire_openai.send("GET", endpoint.base_url, "models", key, transport,
-                                       headers=headers)
-    except httpx.TransportError as exc:
-        raise LlmError(f"transport: {exc}", retryable=True) from exc
-    _check(status, raw)
-    return [m["id"] for m in (raw.get("data") or []) if isinstance(m, dict) and "id" in m]
+    cursor_name = "after_id" if endpoint.protocol == "messages" else "after"
+    cursor = None
+    seen: set[str] = set()
+    ids: list[str] = []
+    for _ in range(100):
+        try:
+            status, raw, wait = wire_openai.send_full(
+                "GET", endpoint.base_url, "models", key, transport, headers=headers, cursor=cursor)
+        except httpx.TransportError as exc:
+            raise LlmError(f"transport: {exc}", retryable=True) from exc
+        _check(status, raw, wait)
+        data = wire_openai._get(raw, "data")
+        more = raw.get("has_more", False) if isinstance(raw, dict) else False
+        if not isinstance(data, list) or not isinstance(more, bool):
+            raise LlmError("invalid model list", raw=raw)
+        for item in data:
+            model = wire_openai._get(item, "id")
+            if not isinstance(model, str) or not model.strip():
+                raise LlmError("invalid model id", raw=raw)
+            ids.append(model)
+        if not more:
+            return ids
+        last = raw.get("last_id")
+        if not isinstance(last, str) or not last.strip() or last in seen:
+            raise LlmError("missing or repeated model list cursor", raw=raw)
+        seen.add(last)
+        cursor = (cursor_name, last)
+    raise LlmError("model list exceeds 100 pages")

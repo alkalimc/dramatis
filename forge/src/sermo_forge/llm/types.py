@@ -6,15 +6,17 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, field
 from typing import Any
+from urllib.parse import urlsplit, urlunsplit
 
-PROTOCOLS = ("chat", "responses", "messages")
+INTERFACES = {"/v1/chat/completions": "chat", "/v1/responses": "responses", "anthropic": "messages"}
+PROTOCOLS = tuple(INTERFACES.values())
 
 
 @dataclass(frozen=True)
 class Endpoint:
     #: One of PROTOCOLS. Named like the endpoints file's `wire_api`.
     protocol: str
-    #: API root including the version segment.
+    #: A host, an API root, or a full operation URL.
     base_url: str
     model: str
     key: str = field(default="", repr=False)
@@ -112,3 +114,16 @@ class LlmError(Exception):
         self.attempts = attempts
         #: Seconds the server asked to wait (`Retry-After`), when it said.
         self.retry_after = retry_after
+
+
+def api_url(base_url: str, operation: str) -> str:
+    """Match the runtime's API root and preserve gateway parameters."""
+    url = urlsplit(base_url.strip())
+    if url.scheme not in ("http", "https") or not url.hostname:
+        raise LlmError("invalid model API address")
+    root = url.path.rstrip("/") or "/v1"
+    for suffix in ("/chat/completions", "/responses", "/messages", "/models"):
+        if root.endswith(suffix):
+            root = root.removesuffix(suffix)
+            break
+    return urlunsplit((url.scheme, url.netloc, f"{root}/{operation}", url.query, ""))

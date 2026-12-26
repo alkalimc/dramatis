@@ -6,6 +6,8 @@
 //! `messages` / `input` array; every other field is a function of the request's shape.
 //! Cache policy per protocol lives here and nowhere else.
 
+use std::borrow::Cow;
+
 use serde_json::{Map, Value, json};
 
 use crate::error::{Error, Result};
@@ -34,30 +36,62 @@ impl std::fmt::Debug for Rendered {
     }
 }
 
+/// Strict inspection of a request for one wire. The client also accepts
+/// histories from other wires and more cache hints than a provider allows.
 pub fn render(ep: &Endpoint, req: &Request) -> Result<Rendered> {
-    render_with(ep, req, false)
+    render_strict(ep, req, false)
 }
 
 /// The same request asking for a stream of events.
 pub fn render_stream(ep: &Endpoint, req: &Request) -> Result<Rendered> {
-    render_with(ep, req, true)
+    render_strict(ep, req, true)
 }
 
-fn render_with(ep: &Endpoint, req: &Request, stream: bool) -> Result<Rendered> {
-    let (path, body) = match ep.protocol {
-        Protocol::OpenAiChat => ("chat/completions", chat(ep, req, stream)?),
-        Protocol::OpenAiResponses => ("responses", responses(ep, req, stream)?),
-        Protocol::AnthropicMessages => ("messages", messages(ep, req, stream)?),
-    };
-    let mut headers = vec![("content-type".to_owned(), "application/json".to_owned())];
-    if ep.protocol == Protocol::AnthropicMessages {
-        headers.push(("anthropic-version".to_owned(), ANTHROPIC_VERSION.to_owned()));
+fn render_strict(ep: &Endpoint, req: &Request, stream: bool) -> Result<Rendered> {
+    for part in req.messages.iter().flat_map(|m| &m.parts) {
+        if let Part::Native(v) = part
+            && !accepts_native(ep.protocol, v)
+        {
+            return Err(Error::ForeignNative {
+                kind: v["type"].as_str().unwrap_or_default().to_owned(),
+                protocol: ep.protocol,
+            });
+        }
     }
+    if ep.protocol == Protocol::AnthropicMessages
+        && breakpoints(ep) > 0
+        && excess_marks(ep, req) > 0
+    {
+        return Err(Error::Invalid(format!(
+            "cache marks and the automatic breakpoint exceed the {} allowed",
+            breakpoints(ep)
+        )));
+    }
+    render_for_send(ep, req, stream)
+}
+
+pub(crate) fn render_for_send(ep: &Endpoint, req: &Request, stream: bool) -> Result<Rendered> {
+    check_choice(ep, req)?;
+    let (path, body) = match ep.protocol {
+        Protocol::OpenAiChat => ("chat/completions", chat(ep, req, stream)),
+        Protocol::OpenAiResponses => ("responses", responses(ep, req, stream)),
+        Protocol::AnthropicMessages => ("messages", messages(ep, req, stream)),
+    };
+    let mut headers = protocol_headers(ep);
+    headers.push(("content-type".into(), "application/json".into()));
     Ok(Rendered {
-        url: ep.url(path),
+        url: ep.route(path)?.into(),
         headers,
         body: to_bytes(body),
     })
+}
+
+pub(crate) fn protocol_headers(ep: &Endpoint) -> Vec<(String, String)> {
+    let mut headers = Vec::new();
+    if ep.protocol == Protocol::AnthropicMessages {
+        headers.push(("anthropic-version".to_owned(), ANTHROPIC_VERSION.to_owned()));
+    }
+    headers
 }
 
 /// The authentication headers of an endpoint; empty for a keyless one.
@@ -81,8 +115,8 @@ pub fn to_bytes(mut v: Value) -> Vec<u8> {
 }
 
 fn check_choice(ep: &Endpoint, req: &Request) -> Result<()> {
-    if let ToolChoice::Tool(_) = req.tool_choice
-        && (ep.protocol == Protocol::AnthropicMessages || !ep.caps.forced_tool)
+    if let ToolChoice::Tool(name) = &req.tool_choice
+        && !matches!(ep.requested_tool(name), Some(ToolChoice::Tool(_)))
     {
         return Err(Error::ForcedToolNotAllowed);
     }
@@ -96,16 +130,26 @@ fn args_value(args_json: &str) -> Value {
     serde_json::from_str(args_json).unwrap_or(Value::String(args_json.to_owned()))
 }
 
-fn native<'a>(ep: &Endpoint, v: &'a Value, accepted: &[&str]) -> Result<&'a Value> {
-    let kind = v.get("type").and_then(Value::as_str).unwrap_or_default();
-    if accepted.contains(&kind) {
-        Ok(v)
-    } else {
-        Err(Error::ForeignNative {
-            kind: kind.to_owned(),
-            protocol: ep.protocol,
-        })
+fn accepts_native(protocol: Protocol, v: &Value) -> bool {
+    let kind = v.get("type").and_then(Value::as_str);
+    match protocol {
+        Protocol::OpenAiChat => false,
+        Protocol::OpenAiResponses => kind == Some("reasoning"),
+        Protocol::AnthropicMessages => matches!(kind, Some("thinking" | "redacted_thinking")),
     }
+}
+
+/// A session can outlive its provider. Borrow unchanged messages (especially
+/// images) and filter only the entries containing foreign native blocks.
+fn history(protocol: Protocol, req: &Request) -> impl Iterator<Item = Cow<'_, Message>> {
+    req.messages.iter().filter_map(move |message| {
+        let mut message = Cow::Borrowed(message);
+        let keep = |part: &Part| !matches!(part, Part::Native(v) if !accepts_native(protocol, v));
+        if !message.parts.iter().all(keep) {
+            message.to_mut().parts.retain(keep);
+        }
+        (!message.parts.is_empty()).then_some(message)
+    })
 }
 
 fn text_of(parts: &[Part]) -> String {
@@ -133,15 +177,14 @@ fn chat_effort(e: Effort) -> &'static str {
     }
 }
 
-fn chat(ep: &Endpoint, req: &Request, stream: bool) -> Result<Value> {
-    check_choice(ep, req)?;
+fn chat(ep: &Endpoint, req: &Request, stream: bool) -> Value {
     let mut messages: Vec<Value> = req
         .system
         .iter()
         .map(|b| json!({"role": "system", "content": b.text}))
         .collect();
-    for m in &req.messages {
-        chat_message(ep, m, &mut messages)?;
+    for m in history(ep.protocol, req) {
+        chat_message(&m, &mut messages);
     }
     let mut body = Map::new();
     body.insert("model".into(), ep.model.clone().into());
@@ -170,7 +213,7 @@ fn chat(ep: &Endpoint, req: &Request, stream: bool) -> Result<Value> {
             "tool_choice".into(),
             match &req.tool_choice {
                 ToolChoice::Auto => json!("auto"),
-                ToolChoice::None => json!("none"),
+                ToolChoice::None | ToolChoice::PreferNone => json!("none"),
                 ToolChoice::Tool(n) => json!({"type": "function", "function": {"name": n}}),
             },
         );
@@ -182,10 +225,10 @@ fn chat(ep: &Endpoint, req: &Request, stream: bool) -> Result<Value> {
                    "json_schema": {"name": "output", "schema": schema, "strict": true}}),
         );
     }
-    Ok(body.into())
+    body.into()
 }
 
-fn chat_message(ep: &Endpoint, m: &Message, out: &mut Vec<Value>) -> Result<()> {
+fn chat_message(m: &Message, out: &mut Vec<Value>) {
     match m.role {
         Role::User => {
             let content = if has_image(&m.parts) {
@@ -218,18 +261,15 @@ fn chat_message(ep: &Endpoint, m: &Message, out: &mut Vec<Value>) -> Result<()> 
         Role::Assistant => {
             let mut calls = Vec::new();
             for p in &m.parts {
-                match p {
-                    Part::ToolCall {
-                        id,
-                        name,
-                        args_json,
-                    } => calls.push(json!({
+                if let Part::ToolCall {
+                    id,
+                    name,
+                    args_json,
+                } = p
+                {
+                    calls.push(json!({
                         "id": id, "type": "function",
-                        "function": {"name": name, "arguments": args_json}})),
-                    Part::Native(v) => {
-                        native(ep, v, &[])?;
-                    }
-                    _ => {}
+                        "function": {"name": name, "arguments": args_json}}));
                 }
             }
             let text = text_of(&m.parts);
@@ -249,20 +289,18 @@ fn chat_message(ep: &Endpoint, m: &Message, out: &mut Vec<Value>) -> Result<()> 
             out.push(msg.into());
         }
     }
-    Ok(())
 }
 
 // ---- OpenAI responses ----------------------------------------------------------------
 
-fn responses(ep: &Endpoint, req: &Request, stream: bool) -> Result<Value> {
-    check_choice(ep, req)?;
+fn responses(ep: &Endpoint, req: &Request, stream: bool) -> Value {
     let mut input: Vec<Value> = req
         .system
         .iter()
         .map(|b| json!({"role": "system", "content": b.text}))
         .collect();
-    for m in &req.messages {
-        responses_message(ep, m, &mut input)?;
+    for m in history(ep.protocol, req) {
+        responses_message(&m, &mut input);
     }
     let mut body = Map::new();
     body.insert("model".into(), ep.model.clone().into());
@@ -299,7 +337,7 @@ fn responses(ep: &Endpoint, req: &Request, stream: bool) -> Result<Value> {
             "tool_choice".into(),
             match &req.tool_choice {
                 ToolChoice::Auto => json!("auto"),
-                ToolChoice::None => json!("none"),
+                ToolChoice::None | ToolChoice::PreferNone => json!("none"),
                 ToolChoice::Tool(n) => json!({"type": "function", "name": n}),
             },
         );
@@ -311,10 +349,10 @@ fn responses(ep: &Endpoint, req: &Request, stream: bool) -> Result<Value> {
                               "schema": schema, "strict": true}}),
         );
     }
-    Ok(body.into())
+    body.into()
 }
 
-fn responses_message(ep: &Endpoint, m: &Message, out: &mut Vec<Value>) -> Result<()> {
+fn responses_message(m: &Message, out: &mut Vec<Value>) {
     match m.role {
         Role::User => {
             let content = if has_image(&m.parts) {
@@ -367,7 +405,7 @@ fn responses_message(ep: &Endpoint, m: &Message, out: &mut Vec<Value>) -> Result
                     }
                     Part::Native(v) => {
                         flush(&mut text, out);
-                        out.push(native(ep, v, &["reasoning"])?.clone());
+                        out.push(v.clone());
                     }
                     _ => {}
                 }
@@ -375,7 +413,6 @@ fn responses_message(ep: &Endpoint, m: &Message, out: &mut Vec<Value>) -> Result
             flush(&mut text, out);
         }
     }
-    Ok(())
 }
 
 // ---- Anthropic messages --------------------------------------------------------------
@@ -384,30 +421,44 @@ fn cache_control() -> Value {
     json!({"type": "ephemeral"})
 }
 
-fn messages(ep: &Endpoint, req: &Request, stream: bool) -> Result<Value> {
-    check_choice(ep, req)?;
-    let allowed = ep.caps.cache_breakpoints.unwrap_or(MESSAGES_BREAKPOINTS);
-    let marks = req.system.iter().filter(|b| b.cache_mark).count();
-    // One breakpoint is always left for the automatic one on the growing tail.
-    if marks > usize::from(allowed.saturating_sub(1)) && allowed > 0 {
-        return Err(Error::Invalid(format!(
-            "{marks} cache marks and the automatic breakpoint exceed the {allowed} allowed"
-        )));
-    }
+fn breakpoints(ep: &Endpoint) -> u8 {
+    ep.caps
+        .cache_breakpoints
+        .unwrap_or(MESSAGES_BREAKPOINTS)
+        .min(MESSAGES_BREAKPOINTS)
+}
+
+/// Reserve the moving breakpoint and keep the longest stable prefixes.
+fn excess_marks(ep: &Endpoint, req: &Request) -> usize {
+    let budget = usize::from(breakpoints(ep).saturating_sub(1));
+    req.system
+        .iter()
+        .filter(|b| b.cache_mark)
+        .count()
+        .saturating_sub(budget)
+}
+
+fn messages(ep: &Endpoint, req: &Request, stream: bool) -> Value {
+    let allowed = breakpoints(ep);
+    let mut skip = excess_marks(ep, req);
     let system: Vec<Value> = req
         .system
         .iter()
         .map(|b| {
             let mut v = json!({"type": "text", "text": b.text});
-            if b.cache_mark && allowed > 0 {
-                v["cache_control"] = cache_control();
+            if b.cache_mark {
+                if skip > 0 {
+                    skip -= 1;
+                } else {
+                    v["cache_control"] = cache_control();
+                }
             }
             v
         })
         .collect();
     let mut msgs = Vec::with_capacity(req.messages.len());
-    for m in &req.messages {
-        msgs.push(messages_message(ep, m)?);
+    for m in history(ep.protocol, req) {
+        msgs.push(messages_message(&m));
     }
     let mut body = Map::new();
     body.insert("model".into(), ep.model.clone().into());
@@ -455,16 +506,16 @@ fn messages(ep: &Endpoint, req: &Request, stream: bool) -> Result<Value> {
         body.insert(
             "tool_choice".into(),
             match &req.tool_choice {
-                ToolChoice::Auto => json!({"type": "auto"}),
+                ToolChoice::Auto | ToolChoice::PreferNone => json!({"type": "auto"}),
                 ToolChoice::None => json!({"type": "none"}),
                 ToolChoice::Tool(_) => unreachable!("rejected by check_choice"),
             },
         );
     }
-    Ok(body.into())
+    body.into()
 }
 
-fn messages_message(ep: &Endpoint, m: &Message) -> Result<Value> {
+fn messages_message(m: &Message) -> Value {
     let mut content = Vec::with_capacity(m.parts.len());
     for p in &m.parts {
         content.push(match p {
@@ -490,7 +541,7 @@ fn messages_message(ep: &Endpoint, m: &Message) -> Result<Value> {
                 }
                 v
             }
-            Part::Native(v) => native(ep, v, &["thinking", "redacted_thinking"])?.clone(),
+            Part::Native(v) => v.clone(),
         });
     }
     // Tool results travel in a user turn on this protocol.
@@ -499,5 +550,5 @@ fn messages_message(ep: &Endpoint, m: &Message) -> Result<Value> {
     } else {
         "user"
     };
-    Ok(json!({"role": role, "content": content}))
+    json!({"role": role, "content": content})
 }

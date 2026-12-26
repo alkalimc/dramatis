@@ -1,6 +1,6 @@
 //! The wire renderer handles each provider's native tool list, calls and results.
 //! Never interpret examples in the model's prose as executable calls.
-use llm::{Part, Request, Response, ToolChoice};
+use model::{Part, Request, Response, ToolChoice};
 pub(super) fn prepare(req: &mut Request) {
     if req.tools.is_empty() {
         req.tool_choice = ToolChoice::Auto;

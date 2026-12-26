@@ -1,4 +1,4 @@
-//! Profile keys in the system keychain: service `dramatis`, account `profile.<name>`.
+//! Profile keys in the system keychain: service `sermo`, account `profile.<name>`.
 //! A key is never read from the environment or a file, and never printed.
 //!
 //! Each read of a legacy keychain item can raise a macOS password prompt, so a key is
@@ -11,7 +11,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use llm::{Error, Result, Secret};
 
-pub const SERVICE: &str = "dramatis";
+pub const SERVICE: &str = "sermo";
+const LEGACY: &str = "dramatis";
 
 pub fn account(profile: &str) -> String {
     format!("profile.{profile}")
@@ -118,30 +119,20 @@ fn failed(e: impl ToString) -> Error {
 struct System;
 
 impl System {
-    fn entry(profile: &str) -> Result<keyring::Entry> {
-        keyring::Entry::new(SERVICE, &account(profile)).map_err(failed)
-    }
-}
-
-impl Store for System {
-    fn read(&self, profile: &str) -> Result<Option<Secret>> {
-        match Self::entry(profile)?.get_password() {
-            Ok(k) => Ok(Some(Secret::new(k))),
-            Err(keyring::Error::NoEntry) => Ok(None),
-            Err(e) => Err(failed(e)),
-        }
+    fn entry(service: &str, profile: &str) -> Result<keyring::Entry> {
+        keyring::Entry::new(service, &account(profile)).map_err(failed)
     }
 
     /// A search that returns attributes and not data does not need the item's access
     /// grant, so it does not prompt.
     #[cfg(target_os = "macos")]
-    fn exists(&self, profile: &str) -> Result<bool> {
+    fn has_item(service: &str, profile: &str) -> Result<bool> {
         use security_framework::item::{ItemClass, ItemSearchOptions};
         /// `errSecItemNotFound`
         const NOT_FOUND: i32 = -25300;
         match ItemSearchOptions::new()
             .class(ItemClass::generic_password())
-            .service(SERVICE)
+            .service(service)
             .account(&account(profile))
             .load_attributes(true)
             .search()
@@ -154,23 +145,85 @@ impl Store for System {
 
     /// Ask for metadata only, including on Secret Service and Credential Manager.
     #[cfg(not(target_os = "macos"))]
-    fn exists(&self, profile: &str) -> Result<bool> {
-        match Self::entry(profile)?.inner.get_attributes() {
+    fn has_item(service: &str, profile: &str) -> Result<bool> {
+        match Self::entry(service, profile)?.inner.get_attributes() {
             Ok(_) => Ok(true),
             Err(keyring::Error::NoEntry) => Ok(false),
             Err(e) => Err(failed(e)),
         }
     }
 
+    /// Change only metadata. The password and the item's access control stay
+    /// in the keychain. SecItemUpdate refuses a conflicting destination.
+    #[cfg(target_os = "macos")]
+    fn rename_legacy(profile: &str) -> Result<()> {
+        use security_framework::item::{
+            ItemClass, ItemSearchOptions, ItemUpdateOptions, update_item,
+        };
+        let mut search = ItemSearchOptions::new();
+        search
+            .class(ItemClass::generic_password())
+            .service(LEGACY)
+            .account(&account(profile));
+        let mut update = ItemUpdateOptions::new();
+        update.set_service(SERVICE).set_label(SERVICE);
+        update_item(&search, &update).map_err(failed)
+    }
+
+    /// Prefer a current item. If migration is denied, keep using the
+    /// original. Checking for a key never requests password data.
+    fn service(profile: &str) -> Result<Option<&'static str>> {
+        if Self::has_item(SERVICE, profile)? {
+            return Ok(Some(SERVICE));
+        }
+        if !Self::has_item(LEGACY, profile)? {
+            return Ok(None);
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let _ = Self::rename_legacy(profile);
+            if Self::has_item(SERVICE, profile)? {
+                return Ok(Some(SERVICE));
+            }
+        }
+        Ok(Some(LEGACY))
+    }
+}
+
+impl Store for System {
+    fn read(&self, profile: &str) -> Result<Option<Secret>> {
+        let Some(service) = Self::service(profile)? else {
+            return Ok(None);
+        };
+        match Self::entry(service, profile)?.get_password() {
+            Ok(k) => Ok(Some(Secret::new(k))),
+            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(e) => Err(failed(e)),
+        }
+    }
+
+    fn exists(&self, profile: &str) -> Result<bool> {
+        Ok(Self::service(profile)?.is_some())
+    }
+
     fn write(&self, profile: &str, key: &str) -> Result<()> {
-        Self::entry(profile)?.set_password(key).map_err(failed)
+        let service = Self::service(profile)?.unwrap_or(SERVICE);
+        Self::entry(service, profile)?
+            .set_password(key)
+            .map_err(failed)
     }
 
     fn remove(&self, profile: &str) -> Result<()> {
-        match Self::entry(profile)?.delete_credential() {
-            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-            Err(e) => Err(failed(e)),
+        // Do not let a legacy duplicate resurface after an explicit delete.
+        for service in [LEGACY, SERVICE] {
+            if Self::has_item(service, profile)? {
+                match Self::entry(service, profile)?.delete_credential() {
+                    Ok(()) | Err(keyring::Error::NoEntry) => {}
+                    Err(e) => return Err(failed(e)),
+                }
+            }
         }
+        Ok(())
     }
 }
 

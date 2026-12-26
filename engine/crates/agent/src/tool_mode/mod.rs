@@ -5,7 +5,7 @@ mod text;
 
 use crate::text::Wording;
 use api::tools::ToolSpec;
-use llm::{Request, Response};
+use model::{Request, Response};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Mode {

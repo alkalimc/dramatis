@@ -155,8 +155,17 @@ def test_key_comes_from_the_keychain_account_only(monkeypatch):
     e = Endpoints.from_toml(ENDPOINTS.format(wire="responses"))
     lookup = key_lookup()
     target = persona_target(e, lookup)
-    assert target.key == KEY and lookup.seen == [("dramatis", "profile.primary")]
+    assert target.key == KEY and lookup.seen == [("sermo", "profile.primary")]
     assert KEY not in repr(target)
+
+
+@pytest.mark.parametrize(("label", "protocol"), [
+    ("/v1/chat/completions", "chat"), ("/v1/responses", "responses"), ("anthropic", "messages"),
+])
+def test_canonical_interfaces_and_legacy_key_fallback(label, protocol):
+    e = Endpoints.from_toml(ENDPOINTS.format(wire=label))
+    target = persona_target(e, lambda service, _account: KEY if service == "dramatis" else None)
+    assert target.key == KEY and target.profile.bind(target.role.model).protocol == protocol
 
 
 def test_missing_key_names_the_fix():
@@ -164,7 +173,7 @@ def test_missing_key_names_the_fix():
     with pytest.raises(EndpointsError) as exc:
         persona_target(e, key_lookup(None))
     assert exc.value.hint.endswith(
-        "security add-generic-password -s dramatis -a profile.primary -w")
+        "security add-generic-password -s sermo -a profile.primary -w")
 
 
 def test_missing_persona_role_is_a_usage_error(toy, paths, tmp_path):

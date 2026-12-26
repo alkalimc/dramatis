@@ -1,8 +1,7 @@
-//! Endpoint access: which model a role points at, where its key comes from, and the
-//! [`llm::Endpoint`] a call goes to.
+//! Resolve the selected role and its pricing for the session.
 
 use api::endpoints::{Endpoints, Model, Profile};
-pub use model::{Keys, StaticKeys, endpoint, protocol};
+pub use model::{Keys, StaticKeys};
 use world::quota::Prices;
 
 use crate::error::{Error, Result};
@@ -37,30 +36,12 @@ impl ChatRole {
             .profile(&role.profile)
             .ok_or(Error::NoEndpoint)?
             .clone();
-        let model = profile
-            .models
-            .iter()
-            .find(|m| m.id == role.model)
-            .cloned()
-            .unwrap_or_else(|| Model {
-                id: role.model.clone(),
-                ..Model::default()
-            });
+        let model = model::resolve(&profile, &role.model);
         Ok(Self {
             profile,
             model,
             reasoning: role.reasoning.clone(),
         })
-    }
-
-    pub fn forced_tool(&self) -> bool {
-        self.model.forced_tool == Some(true)
-    }
-
-    /// Request a JSON document when choosing a single tool is unavailable.
-    pub(crate) fn structured_wrapup(&self) -> bool {
-        self.model.emulated_tools()
-            || (self.profile.wire_api.may_force_tool() && !self.forced_tool())
     }
 
     /// Whether this role's model is billed per call rather than per token.
@@ -107,7 +88,6 @@ mod tests {
         )
         .unwrap();
         let r = ChatRole::resolve(&e).unwrap();
-        assert!(r.forced_tool());
         assert_eq!(r.prices().unwrap().cached_input, 0.1);
         assert_eq!(r.cache_write_ratio(), Some(1.5));
         let unlisted = Endpoints::from_toml(
@@ -115,7 +95,6 @@ mod tests {
         )
         .unwrap();
         let r = ChatRole::resolve(&unlisted).unwrap();
-        assert!(!r.forced_tool());
         assert_eq!(r.model.id, "typed");
         assert_eq!(r.cache_write_ratio(), None);
         assert!(matches!(

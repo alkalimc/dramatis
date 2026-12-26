@@ -32,10 +32,10 @@ use world::{ChannelId, SegmentId, World};
 
 use crate::assemble;
 use crate::channel_locks::ChannelLocks;
-use crate::endpoint::{self, ChatRole, Keys};
+use crate::endpoint::ChatRole;
 use crate::error::{Error, Result};
 use crate::params;
-use crate::persona::{self, HostLayers, Personas};
+use crate::persona::Personas;
 use crate::session::LogKind;
 use crate::text::{Names, Wording};
 
@@ -58,11 +58,10 @@ pub struct Config {
 pub struct Parts {
     pub world: World,
     pub index: Index,
+    pub personas: Arc<Personas>,
     pub config: Config,
     pub endpoints: Endpoints,
-    /// Credential reader supplied by the host.
-    pub keys: Arc<dyn Keys>,
-    pub llm: llm::Llm,
+    pub models: model::Client,
     pub sink: Arc<dyn Sink>,
     pub clock: Arc<dyn Clock>,
 }
@@ -72,9 +71,8 @@ pub(crate) struct Corpus {
     pub wording: Wording,
     pub placeholder: String,
     pub scene: (String, String),
-    pub personas: Personas,
+    pub personas: Arc<Personas>,
     pub host_name: String,
-    pub host: HostLayers,
     pub year_offset: i32,
     /// The pack's holiday table by local date (`YYYY-MM-DD`); empty when it has none.
     pub holidays: std::collections::BTreeMap<String, Vec<folio::Holiday>>,
@@ -86,11 +84,6 @@ pub(crate) struct Corpus {
     pub host_tools: Vec<ToolSpec>,
     pub rules: Rules,
     pub leaks: Leaks,
-}
-
-/// The model a listing call names: any, since `GET /models` takes none.
-fn llm_model(p: &api::endpoints::Profile) -> api::endpoints::Model {
-    p.models.first().cloned().unwrap_or_default()
 }
 
 /// A message the host asked to post in a group it is a member of. It goes out once the
@@ -114,8 +107,7 @@ pub struct Agent {
     pub(crate) corpus: Corpus,
     pub(crate) config: Config,
     pub(crate) endpoints: Mutex<Endpoints>,
-    pub(crate) keys: Arc<dyn Keys>,
-    pub(crate) llm: llm::Llm,
+    pub(crate) models: model::Client,
     pub(crate) sink: Arc<dyn Sink>,
     pub(crate) clock: Arc<dyn Clock>,
     locks: ChannelLocks,
@@ -163,8 +155,7 @@ impl Agent {
             host_name: wording.get("host.name").to_owned(),
             placeholder: manifest.user_placeholder.clone(),
             scene: manifest.scene_marker.clone(),
-            personas: Personas::load(folio)?,
-            host: persona::host(folio)?,
+            personas: parts.personas,
             year_offset: manifest.year_offset as i32,
             holidays: manifest
                 .holidays
@@ -195,8 +186,7 @@ impl Agent {
             corpus,
             config: parts.config,
             endpoints: Mutex::new(parts.endpoints),
-            keys: parts.keys,
-            llm: parts.llm,
+            models: parts.models,
             sink: parts.sink,
             clock: parts.clock,
             locks: ChannelLocks::default(),
@@ -320,14 +310,14 @@ impl Agent {
             .clone()
     }
 
-    pub(crate) fn chat(&self) -> Result<(ChatRole, llm::Endpoint)> {
+    pub(crate) fn chat(&self) -> Result<(ChatRole, model::Target)> {
         self.role_for(LogKind::Person)
     }
 
     /// The role and endpoint of a log kind: the host's own log uses the host role
     /// (the chat role where none is set), every other log the chat role. A group log
     /// belongs to its persons, whoever else is a member.
-    pub(crate) fn role_for(&self, kind: LogKind) -> Result<(ChatRole, llm::Endpoint)> {
+    pub(crate) fn role_for(&self, kind: LogKind) -> Result<(ChatRole, model::Target)> {
         let role = {
             let endpoints = self.endpoints.lock().unwrap_or_else(|e| e.into_inner());
             match kind {
@@ -335,12 +325,11 @@ impl Agent {
                 LogKind::Host => ChatRole::resolve_host(&endpoints)?,
             }
         };
-        let key = self.keys.get(&role.profile.name)?;
-        let ep = endpoint::endpoint(&role.profile, &role.model, key);
-        Ok((role, ep))
+        let target = self.models.bind(&role.profile, &role.model.id)?;
+        Ok((role, target))
     }
 
-    /// `GET {base_url}/models` for a profile.
+    /// Model ids available to a profile.
     pub async fn fetch_models(&self, profile: &str) -> Result<Vec<String>> {
         let p = self
             .endpoints
@@ -349,9 +338,7 @@ impl Agent {
             .profile(profile)
             .ok_or_else(|| Error::Invalid(format!("no profile `{profile}`")))?
             .clone();
-        let key = self.keys.get(&p.name)?;
-        let ep = endpoint::endpoint(&p, &llm_model(&p), key);
-        Ok(self.llm.models(&ep).await?)
+        Ok(self.models.models(&p).await?)
     }
 
     /// Display name of a person, the id when the roster lacks him.

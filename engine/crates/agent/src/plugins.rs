@@ -256,29 +256,25 @@ impl Agent {
             return Err(Error::Busy);
         }
         let (role, ep) = self.role_for(LogKind::Person)?;
-        let req = llm::Request {
-            system: vec![llm::SystemBlock {
+        let req = model::Request {
+            system: vec![model::SystemBlock {
                 text: persona,
                 cache_mark: false,
             }],
-            messages: vec![llm::Message::user(&prompt)],
-            tool_choice: llm::ToolChoice::None,
+            messages: vec![model::Message::user(&prompt)],
+            tool_choice: model::ToolChoice::None,
             max_output: Some(300),
             ..Default::default()
         };
-        let reply = tokio::time::timeout(
-            std::time::Duration::from_secs(45),
-            self.llm.complete(&ep, &req),
-        )
-        .await
-        .map_err(|_| Error::Busy)??;
-        let model = self.shape_for(&role, LogKind::Person, &self.names()?).model;
+        let reply = tokio::time::timeout(std::time::Duration::from_secs(45), ep.complete(&req))
+            .await
+            .map_err(|_| Error::Busy)??;
         crate::meter::record(
             &self.db(),
             self.now().ms,
             world::Shape::Interject,
             Some(ch),
-            &model,
+            &role.model.id,
             reply.usage,
             role.prices(),
             role.cache_write_ratio(),
@@ -287,7 +283,7 @@ impl Agent {
             &self.config.agent.cost,
         )?;
         self.emit_quota()?;
-        if reply.stop != llm::Stop::EndTurn {
+        if reply.stop != model::Stop::EndTurn {
             return Err(Error::Invalid("incomplete reply".into()));
         }
         Ok(reply.text())

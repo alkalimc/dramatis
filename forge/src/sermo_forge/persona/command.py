@@ -144,12 +144,13 @@ def execute(
         rep = run(ctx, subjects, counter_name)
         written = listed + report_mod.write(rep, root, probe=probe)
         if probe:
+            endpoint = profile.bind(role.model)
             for o in rep.outcomes:
                 schema = gen.schema(o.subject == HOST)
                 written += report_mod.write_probe(
                     o, root / "probe", db=db,
                     render=lambda system, user, schema=schema: request(
-                        profile.wire_api, role, system, user, schema))
+                        endpoint, role, system, user, schema))
     finally:
         db.close()
     return Result(report=rep, written=written, stale=found)

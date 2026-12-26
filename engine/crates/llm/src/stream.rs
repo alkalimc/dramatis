@@ -5,7 +5,7 @@ use futures::StreamExt;
 use futures::stream::BoxStream;
 use serde_json::Value;
 
-use crate::decode::Decoder;
+use crate::decode::{Decoder, decode_body, whole_events};
 use crate::error::{Error, Result};
 use crate::transport::Chunks;
 use crate::types::{Event, Protocol};
@@ -40,6 +40,7 @@ struct StreamState {
     remaining: usize,
     sse: Sse,
     decoder: Decoder,
+    initial: Option<Protocol>,
     pending: std::vec::IntoIter<Event>,
     eof: bool,
 }
@@ -53,9 +54,21 @@ impl StreamState {
             remaining: MAX_STREAM_BYTES,
             sse: Sse::default(),
             decoder: Decoder::new(protocol),
+            initial: Some(protocol),
             pending: std::vec::IntoIter::default(),
             eof: false,
         }
+    }
+
+    async fn read_chunk(&mut self) -> Result<Option<Vec<u8>>> {
+        let Some(chunk) = self.chunks.next().await.transpose()? else {
+            return Ok(None);
+        };
+        self.remaining = self
+            .remaining
+            .checked_sub(chunk.len())
+            .ok_or_else(|| Error::Decode("event stream exceeds 64 MiB".into()))?;
+        Ok(Some(chunk))
     }
 
     /// Decode at most one frame ahead. A malformed later frame must not erase
@@ -71,12 +84,21 @@ impl StreamState {
             let payload = match payload {
                 Some(bytes) => bytes,
                 None => {
-                    if let Some(chunk) = self.chunks.next().await {
-                        let chunk = chunk?;
-                        self.remaining = self
-                            .remaining
-                            .checked_sub(chunk.len())
-                            .ok_or_else(|| Error::Decode("event stream exceeds 64 MiB".into()))?;
+                    if let Some(mut chunk) = self.read_chunk().await? {
+                        // A whole JSON object instead of SSE is possible only
+                        // at the start, never after an event or a heartbeat.
+                        if let Some(protocol) = self.initial {
+                            let Some(first) = chunk.trim_ascii_start().first() else {
+                                continue;
+                            };
+                            self.initial = None;
+                            if *first == b'{' {
+                                while let Some(rest) = self.read_chunk().await? {
+                                    chunk.extend_from_slice(&rest);
+                                }
+                                return decode_body(protocol, &chunk).map(whole_events);
+                            }
+                        }
                         self.chunk = chunk;
                         self.offset = 0;
                         continue;

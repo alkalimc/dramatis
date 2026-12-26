@@ -1,17 +1,13 @@
 //! A model call in protocol-neutral terms: the session log's entries as stored, and the
-//! [`llm::Request`] built from a segment.
+//! [`model::Request`] built from a segment.
 //!
-//! The log stores [`llm::Message`]s, serialised one per entry. A provider-native block
+//! The log stores [`model::Message`]s, serialised one per entry. A provider-native block
 //! (a thinking block with its signature, a reasoning item) is kept as the JSON value it
-//! arrived as and handed back unchanged. `llm::render` is a pure function of the request,
-//! so a log that is only appended to yields bodies that each extend the previous one.
+//! arrived as. The model service decides which blocks it can replay.
 
-use api::endpoints::WireApi;
-use llm::{Effort, Endpoint, Message, Part, Protocol, Request, Role, SystemBlock, ToolChoice};
+use model::{Effort, Message, Part, Request, Role, SystemBlock, ToolChoice};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-
-use crate::error::{Error, Result};
 
 pub use api::views::ImagePart as Image;
 
@@ -249,6 +245,13 @@ pub fn private_host_tool(name: &str) -> bool {
 /// Extract full material blocks in the format written by `assemble`. A recommendation
 /// ends with a citation and a repeat consists of just the id. Neither supplies a body.
 pub fn full_ids(text: &str) -> impl Iterator<Item = &str> {
+    material_ids(text, None)
+}
+
+pub(crate) fn material_ids<'a>(
+    text: &'a str,
+    terms: Option<&[String]>,
+) -> impl Iterator<Item = &'a str> {
     let mut lines = text.lines().peekable();
     std::iter::from_fn(move || {
         while let Some(line) = lines.next() {
@@ -262,6 +265,20 @@ pub fn full_ids(text: &str) -> impl Iterator<Item = &str> {
                     .strip_prefix("msg")
                     .is_some_and(|n| n.parse::<i64>().is_ok())
             {
+                continue;
+            }
+            if heading.starts_with(" [excerpt] ") {
+                // A different passage of this unit may answer the new question.
+                if let Some(terms) = terms {
+                    let visible = heading.to_ascii_lowercase();
+                    if !terms
+                        .iter()
+                        .all(|t| visible.contains(&t.to_ascii_lowercase()))
+                    {
+                        continue;
+                    }
+                    return Some(id);
+                }
                 continue;
             }
             let fact = id
@@ -280,8 +297,7 @@ pub fn full_ids(text: &str) -> impl Iterator<Item = &str> {
 /// What must stay byte-identical for a segment's lifetime.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Shape {
-    pub wire: WireApi,
-    pub model: String,
+    pub identity: model::Identity,
     /// The session's one reasoning value (an effort level); `None` sends nothing.
     pub reasoning: Option<String>,
     pub tools: Vec<api::tools::ToolSpec>,
@@ -294,14 +310,14 @@ pub struct Shape {
 /// A segment's `shape` column: the shape with the tool list as a digest.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StoredShape {
+    #[serde(flatten)]
+    pub identity: model::Identity,
     /// Earlier group logs may contain private host tool results.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub projected: bool,
     /// Plans described as pending in this frozen prefix, not in later messages.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pending: Vec<i64>,
-    pub wire: WireApi,
-    pub model: String,
     pub reasoning: Option<String>,
     pub tools: String,
     pub user: String,
@@ -313,10 +329,9 @@ pub struct StoredShape {
 impl Shape {
     pub fn stored(&self) -> StoredShape {
         StoredShape {
+            identity: self.identity.clone(),
             projected: true,
             pending: Vec::new(),
-            wire: self.wire,
-            model: self.model.clone(),
             reasoning: self.reasoning.clone(),
             tools: digest(&serde_json::to_vec(&self.tools).expect("tools serialise")),
             user: self.user.clone(),
@@ -369,41 +384,6 @@ pub struct Call<'a> {
     pub choice: ToolChoice,
 }
 
-/// Whether a native block belongs to a protocol: only the one that produced it can take
-/// it back.
-fn native_fits(protocol: Protocol, block: &Value) -> bool {
-    let kind = block
-        .get("type")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    match protocol {
-        Protocol::AnthropicMessages => matches!(kind, "thinking" | "redacted_thinking"),
-        Protocol::OpenAiResponses => kind == "reasoning",
-        _ => false,
-    }
-}
-
-/// The log as one protocol can take it. A log goes on across a change of endpoint; the
-/// native blocks of the old protocol are left out of what is sent, and stay in the log.
-fn for_protocol(messages: &[Message], protocol: Protocol) -> Vec<Message> {
-    let kept: Vec<Message> = messages
-        .iter()
-        .filter_map(|m| {
-            let parts: Vec<Part> = m
-                .parts
-                .iter()
-                .filter(|p| !matches!(p, Part::Native(v) if !native_fits(protocol, v)))
-                .cloned()
-                .collect();
-            (!parts.is_empty()).then_some(Message {
-                role: m.role,
-                parts,
-            })
-        })
-        .collect();
-    close_calls(kept)
-}
-
 /// Every tool call answered: a call without an output gets an error output right after its
 /// reply, in the same entry as the outputs it has. The log itself is left as it is.
 fn close_calls(messages: Vec<Message>) -> Vec<Message> {
@@ -444,74 +424,37 @@ fn close_calls(messages: Vec<Message>) -> Vec<Message> {
     out
 }
 
-/// The protocol-neutral request. Blocks A and B end cacheable prefixes (the host's log has
-/// no B); C and the growing tail are left to the protocol's own moving breakpoint. When
-/// the endpoint allows fewer explicit breakpoints than that, the later block keeps its
-/// mark.
-pub fn build(call: &Call<'_>, ep: &Endpoint) -> Result<Request> {
-    if matches!(call.choice, ToolChoice::Tool(_))
-        && (ep.protocol == Protocol::AnthropicMessages || !ep.caps.forced_tool)
-    {
-        return Err(Error::ForcedToolNotAllowed);
-    }
-    let mut budget = ep
-        .caps
-        .cache_breakpoints
-        .map_or(usize::MAX, |n| usize::from(n.saturating_sub(1)));
-    let mut system: Vec<SystemBlock> = Vec::with_capacity(3);
-    for (i, text) in call.system.iter().enumerate().rev() {
-        if text.is_empty() {
-            continue;
-        }
-        let mark = i < 2 && budget > 0;
-        budget -= usize::from(mark);
-        system.push(SystemBlock {
-            text: (*text).to_owned(),
-            cache_mark: mark,
-        });
-    }
-    system.reverse();
-    Ok(Request {
-        system,
-        messages: for_protocol(call.messages, ep.protocol),
-        tools: call
-            .shape
-            .tools
+/// A and B are stable prefixes. The model service chooses which hints fit
+/// the endpoint and which parts of the history it can replay.
+pub fn build(call: &Call<'_>) -> Request {
+    Request {
+        system: call
+            .system
             .iter()
-            .map(|t| llm::ToolSpec {
-                name: t.name.to_owned(),
-                description: t.description.clone(),
-                schema: t.parameters.clone(),
+            .enumerate()
+            .filter(|(_, text)| !text.is_empty())
+            .map(|(i, text)| SystemBlock {
+                text: (*text).to_owned(),
+                cache_mark: i < 2,
             })
             .collect(),
+        messages: close_calls(call.messages.to_vec()),
+        tools: model::tools(&call.shape.tools),
         tool_choice: call.choice.clone(),
         effort: call.shape.reasoning.as_deref().and_then(Effort::parse),
         max_output: None,
         cache_key: Some(call.cache_key.clone()),
         output_schema: None,
-    })
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use llm::Caps;
-    use serde_json::json;
-
-    fn ep(protocol: Protocol, caps: Caps) -> Endpoint {
-        Endpoint {
-            protocol,
-            base_url: "http://127.0.0.1:1/v1".into(),
-            model: "m".into(),
-            key: Default::default(),
-            caps,
-        }
-    }
 
     fn shape() -> Shape {
         Shape {
-            wire: WireApi::Messages,
-            model: "m".into(),
+            identity: serde_json::from_str(r#"{"wire":"chat","model":"m"}"#).unwrap(),
             reasoning: Some("high".into()),
             tools: api::tools::shared_tools(&Default::default()),
             user: "u".into(),
@@ -580,7 +523,7 @@ mod tests {
             Message::assistant(vec![call("c3")]),
             Message::user("b"),
         ];
-        let sent = for_protocol(&log, Protocol::OpenAiChat);
+        let sent = close_calls(log.to_vec());
         fn answered(m: &Message) -> Vec<&str> {
             m.parts
                 .iter()
@@ -594,44 +537,21 @@ mod tests {
         assert_eq!(answered(&sent[2]), ["c1", "c2"], "merged into one entry");
         assert_eq!(answered(&sent[4]), ["c3"]);
         assert_eq!(sent[5], log[4]);
+        assert_eq!(close_calls(sent.clone()), sent, "idempotent");
+    }
+
+    #[test]
+    fn old_segment_shapes_keep_their_original_json_fields() {
+        let old =
+            r#"{"wire":"messages","model":"m","reasoning":null,"tools":"a","user":"u","about":""}"#;
         assert_eq!(
-            for_protocol(&sent, Protocol::OpenAiChat),
-            sent,
-            "idempotent"
+            serde_json::to_string(&Shape::parse(old).unwrap()).unwrap(),
+            old
         );
     }
 
     #[test]
-    fn native_blocks_go_back_only_to_their_own_protocol() {
-        let thinking = json!({"type": "thinking", "thinking": "", "signature": "s"});
-        let reasoning = json!({"type": "reasoning", "id": "rs", "encrypted_content": "e"});
-        let log = [
-            Message::user("hi"),
-            Message::assistant(vec![Part::Native(thinking.clone()), Part::Text("a".into())]),
-            Message::assistant(vec![Part::Native(reasoning.clone())]),
-        ];
-        let kept = |p| for_protocol(&log, p);
-        let on_messages = kept(Protocol::AnthropicMessages);
-        assert_eq!(
-            on_messages.len(),
-            2,
-            "a reply of foreign blocks only is dropped"
-        );
-        assert_eq!(on_messages[1].parts[0], Part::Native(thinking));
-        assert_eq!(kept(Protocol::OpenAiResponses).len(), 3);
-        assert_eq!(
-            kept(Protocol::OpenAiResponses)[1].parts,
-            [Part::Text("a".into())]
-        );
-        assert_eq!(
-            kept(Protocol::OpenAiChat)[1].parts,
-            [Part::Text("a".into())]
-        );
-        assert_eq!(log[1].parts.len(), 2, "the log itself is untouched");
-    }
-
-    #[test]
-    fn requests_mark_a_and_b_and_refuse_forcing_where_it_is_not_allowed() {
+    fn requests_mark_stable_prefixes_and_keep_the_session_settings() {
         let s = shape();
         let msgs = [Message::user("u")];
         let call = |choice| Call {
@@ -641,8 +561,7 @@ mod tests {
             messages: &msgs,
             choice,
         };
-        let open = ep(Protocol::OpenAiResponses, Caps::default());
-        let r = build(&call(ToolChoice::Auto), &open).unwrap();
+        let r = build(&call(ToolChoice::Auto));
         assert_eq!(
             r.system,
             [
@@ -658,44 +577,5 @@ mod tests {
         );
         assert_eq!(r.cache_key.as_deref(), Some("seg.7"));
         assert_eq!(r.effort, Some(Effort::High));
-        // One explicit breakpoint is left for the moving one: no marks at all.
-        let few = ep(
-            Protocol::AnthropicMessages,
-            Caps {
-                cache_breakpoints: Some(1),
-                ..Caps::default()
-            },
-        );
-        assert!(
-            build(&call(ToolChoice::Auto), &few)
-                .unwrap()
-                .system
-                .iter()
-                .all(|b| !b.cache_mark)
-        );
-        let forced = ToolChoice::Tool("wrapup".into());
-        assert!(matches!(
-            build(&call(forced.clone()), &open),
-            Err(Error::ForcedToolNotAllowed)
-        ));
-        let can = ep(
-            Protocol::OpenAiChat,
-            Caps {
-                forced_tool: true,
-                ..Caps::default()
-            },
-        );
-        assert!(build(&call(forced.clone()), &can).is_ok());
-        let messages = ep(
-            Protocol::AnthropicMessages,
-            Caps {
-                forced_tool: true,
-                ..Caps::default()
-            },
-        );
-        assert!(matches!(
-            build(&call(forced), &messages),
-            Err(Error::ForcedToolNotAllowed)
-        ));
     }
 }

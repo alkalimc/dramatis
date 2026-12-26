@@ -3,7 +3,7 @@
 //! untouched), sent whole with a response schema. An unusable answer means "no answer"
 //! and the caller falls back to the plain rule.
 
-use llm::{Message, Request, SystemBlock};
+use model::{Message, Request, SystemBlock};
 use serde_json::{Value, json};
 use world::{Actor, ChannelId, MessageId, PersonId, message};
 
@@ -295,16 +295,15 @@ impl Agent {
             ..Request::default()
         };
         // Whole reply or nothing: a failure here only costs the refinement.
-        let Ok(reply) = self.llm.complete(&ep, &req).await else {
+        let Ok(reply) = ep.complete(&req).await else {
             return Ok(None);
         };
-        let model = self.shape_for(&role, LogKind::Person, &names).model;
         crate::meter::record(
             &self.db(),
             self.now().ms,
             world::Shape::Group,
             Some(channel),
-            &model,
+            &role.model.id,
             reply.usage,
             role.prices(),
             role.cache_write_ratio(),

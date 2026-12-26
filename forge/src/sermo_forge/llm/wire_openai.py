@@ -11,7 +11,7 @@ from typing import Any
 
 import httpx
 
-from .types import END_TURN, MAX_TOKENS, REFUSAL, TOOL_USE, Request, Response, Usage
+from .types import END_TURN, MAX_TOKENS, REFUSAL, TOOL_USE, Request, Response, Usage, api_url
 
 #: Read timeout for one call. High reasoning effort on a long input can think for minutes.
 READ_TIMEOUT = 600.0
@@ -109,27 +109,11 @@ def decode(raw: dict, protocol: str) -> Response:
     return Response(message.get("content") or "", stop, usage, raw)
 
 
-def once(protocol: str, model: str, base_url: str, key: str, req: Request,
-         transport: httpx.BaseTransport | None) -> tuple[int, Any, float | None]:
-    """One POST: (status, decoded JSON body or {"body": text}, seconds named by a
-    `Retry-After` header, if any). Network failure raises `httpx.TransportError`."""
-    path, payload = body(protocol, model, req)
-    return send_full("POST", base_url, path, key, transport, json=payload)
-
-
 def is_loopback(base_url: str) -> bool:
     """Whether the endpoint runs on this machine. Such a call must not go through a system
     proxy: the proxy cannot reach this machine's loopback and answers 404."""
     host = httpx.URL(base_url).host
     return host in ("localhost", "127.0.0.1", "::1") or host.endswith(".localhost")
-
-
-def send(method: str, base_url: str, path: str, key: str,
-         transport: httpx.BaseTransport | None, *, json: Any = None,
-         headers: dict[str, str] | None = None) -> tuple[int, Any]:
-    status, raw, _ = send_full(method, base_url, path, key, transport, json=json,
-                               headers=headers)
-    return status, raw
 
 
 def retry_after(value: str | None) -> float | None:
@@ -143,14 +127,18 @@ def retry_after(value: str | None) -> float | None:
 
 def send_full(method: str, base_url: str, path: str, key: str,
               transport: httpx.BaseTransport | None, *, json: Any = None,
-              headers: dict[str, str] | None = None) -> tuple[int, Any, float | None]:
+              headers: dict[str, str] | None = None,
+              cursor: tuple[str, str] | None = None) -> tuple[int, Any, float | None]:
     all_headers = dict(headers or {})
     if key:
         all_headers.setdefault("Authorization", f"Bearer {key}")
-    with httpx.Client(base_url=base_url.rstrip("/") + "/", headers=all_headers,
+    url = httpx.URL(api_url(base_url, path))
+    if cursor:
+        url = url.copy_add_param(*cursor)
+    with httpx.Client(headers=all_headers,
                       timeout=httpx.Timeout(30.0, read=READ_TIMEOUT),
                       transport=transport, trust_env=not is_loopback(base_url)) as http:
-        resp = http.request(method, path, json=json)
+        resp = http.request(method, url, json=json)
     wait = retry_after(resp.headers.get("retry-after"))
     try:
         return resp.status_code, resp.json(), wait

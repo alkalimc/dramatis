@@ -7,8 +7,7 @@ use std::path::PathBuf;
 
 use api::types::Author;
 
-/// Whether the Dock shows the app: only while the main window is open. Hidden, the app
-/// lives in the menu bar alone.
+/// Keep a way back into the app if the menu bar is unavailable.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Dock {
@@ -17,12 +16,28 @@ pub enum Dock {
 }
 
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub fn dock_for(window_visible: bool) -> Dock {
-    if window_visible {
+pub fn dock_for(window_visible: bool, tray_visible: bool) -> Dock {
+    if window_visible || !tray_visible {
         Dock::Shown
     } else {
         Dock::Hidden
     }
+}
+
+/// AppKit can park a blocked status item below the screen. Screen origins
+/// are not necessarily zero when multiple displays are attached.
+#[cfg(any(target_os = "macos", test))]
+pub fn on_menu_bar(
+    (x, y, width, height): (f64, f64, f64, f64),
+    (left, bottom, screen_width, screen_height): (f64, f64, f64, f64),
+) -> bool {
+    let top = bottom + screen_height;
+    width > 0.0
+        && height > 0.0
+        && x < left + screen_width
+        && x + width > left
+        && y < top
+        && y + height >= top - height
 }
 
 /// A notification is for someone who is not looking: the window is hidden or another
@@ -235,8 +250,23 @@ mod tests {
 
     #[test]
     fn the_dock_follows_the_window() {
-        assert_eq!(dock_for(true), Dock::Shown);
-        assert_eq!(dock_for(false), Dock::Hidden);
+        assert_eq!(dock_for(true, true), Dock::Shown);
+        assert_eq!(dock_for(true, false), Dock::Shown);
+        assert_eq!(dock_for(false, true), Dock::Hidden);
+        assert_eq!(dock_for(false, false), Dock::Shown);
+    }
+
+    #[test]
+    fn only_a_status_item_on_the_display_counts_as_a_way_back() {
+        let main = (0., 0., 1280., 832.);
+        assert!(!on_menu_bar((0., -22., 42., 22.), main));
+        assert!(!on_menu_bar((0., 832., 42., 0.), main));
+        assert!(!on_menu_bar((-42., 810., 42., 22.), main));
+        assert!(on_menu_bar((900., 803., 36., 22.), main));
+        assert!(on_menu_bar(
+            (-100., 1078., 36., 22.),
+            (-1440., 200., 1440., 900.)
+        ));
     }
 
     #[test]

@@ -50,7 +50,7 @@ compiler-version = "1.0.0"
 
 [tool.hatch.build.targets.sdist]
 only-include = [
-    "src/sermo_forge", "compiler/origo_compiler", "compiler/tests/fixtures/segment_vectors.json",
+    "src/sermo_forge", "compiler/origo_compiler", "compiler/tests/fixtures",
     "tests", "uv.lock", "hatch_build.py",
 ]
 # This cross-check reads the full repository's Rust and TypeScript sources.

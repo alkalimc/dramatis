@@ -191,6 +191,12 @@ impl Engine {
         self.ports.keys.delete(name)
     }
 
+    /// The terminal wizard can list models before saving the profile or its key.
+    pub async fn models_for_setup(&self, profile: &Profile, key: &str) -> ApiResult<Vec<String>> {
+        Self::check(profile)?;
+        self.ports.llm.models_for_setup(profile, key.trim()).await
+    }
+
     pub(crate) async fn fetch_models_impl(&self, name: &str) -> ApiResult<Vec<String>> {
         let profile = self
             .current_endpoints()

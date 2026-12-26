@@ -8,6 +8,7 @@
 
 mod address;
 pub mod agent;
+mod budget;
 mod channel_locks;
 mod conversation;
 pub mod diag;

@@ -944,7 +944,8 @@ async fn memories_and_events_in_the_opening_block_carry_their_dates() {
 /// time it covers, in absolute dates; the old segment's bytes are untouched.
 #[tokio::test]
 async fn a_rolled_segment_dates_its_recent_lines_and_its_summary() {
-    let e = env_with(endpoints(WireApi::Chat, true, None), |c| {
+    // This fixture rolls for accumulated material after the 80 KB turn.
+    let e = env_with(endpoints(WireApi::Chat, true, Some(64_000)), |c| {
         c.agent.roll.k = 1000.0
     });
     let ch = direct(&e, "ann");
@@ -969,6 +970,17 @@ async fn a_rolled_segment_dates_its_recent_lines_and_its_summary() {
     let segs = segments(&e.agent, ch);
     assert_eq!(segs.len(), 2);
     let c = body_text(&segs[1].prefix_c);
+    assert!(
+        c.len() < 10_000 && c.contains('…'),
+        "the huge turn was clipped"
+    );
+    assert!(
+        e.agent
+            .history(ch, None, 10)
+            .unwrap()
+            .iter()
+            .any(|m| m.text == long)
+    );
     // Each carried line follows the moment it was said.
     assert!(
         c.contains("[2026-03-10 Tuesday 12:00]\nDoc: how should I brew jasmine tea?"),

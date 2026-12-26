@@ -1024,8 +1024,8 @@ pub struct StorageUsage {
 pub struct EndpointsView {
     pub profiles: Vec<ProfileView>,
     pub roles: Option<Roles>,
-    /// Starting points for "add".
-    pub presets: Vec<Profile>,
+    /// Model operations for setup and editing.
+    pub presets: Vec<crate::endpoints::EndpointPreset>,
 }
 
 /// The first-run form: one endpoint, the model the people talk with, optionally another for

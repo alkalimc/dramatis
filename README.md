@@ -20,7 +20,7 @@ The name comes from Latin *sermō*, conversation. In [Virgil’s *Aeneid* 1.748�
 
 Use `sermo` for both interfaces. For scripts previously invoking `sermo-cli`, change the executable name to `sermo` and keep the arguments. The migration tool and Forge remain separate as `sermo-migrate` and `sermo-forge`. Existing releases and their packaged executables keep their original names.
 
-New installations default to `~/.sermo`. If only `~/.dramatis` exists, Sermo uses it in place. The desktop and terminal clients also check the previous configuration directory for the home pointer when the new directory is absent. No files are moved. Existing keychain entries keep the `dramatis` service name and the app keeps its bundle identifier. The `.folio` and save formats are unchanged by the rename.
+New installations default to `~/.sermo`. If only `~/.dramatis` exists, Sermo uses it in place. The desktop and terminal clients also check the previous configuration directory for the home pointer when the new directory is absent. On macOS, the desktop and terminal clients rename legacy `dramatis` keychain items to `sermo` in place when checking or using them. An existing `sermo` entry takes priority. The bundle identifier stays the same. The `.folio` and save formats are unchanged by the rename.
 
 Use `SERMO_HOME`, `SERMO_CONFIG` and `SERMO_FOLIO` for new setups. The corresponding `DRAMATIS_` settings remain fallbacks. For a relocated home, pass `--endpoints` to Forge or set `SERMO_HOME` explicitly. Update external packs to import `sermo_forge`. Plugins that check the client name should accept `sermo` in the [initialization message](docs/plugins.md#handshake).
 
@@ -83,13 +83,13 @@ On macOS, run `brew bundle` at the product root. On other platforms, install the
 
 ## Endpoints and API keys
 
-Both Sermo interfaces and `forge persona` share `$SERMO_HOME/endpoints.toml` (default `~/.sermo/endpoints.toml`). Store each profile's API key in **Settings → Endpoints**. The client writes it to the OS keychain under service `dramatis` and account `profile.<name>`. Leave keys out of the TOML file.
+Both Sermo interfaces and `forge persona` share `$SERMO_HOME/endpoints.toml` (default `~/.sermo/endpoints.toml`). Store each profile's API key in **Settings → Endpoints**. The client writes it to the OS keychain under service `sermo` and account `profile.<name>`. Leave keys out of the TOML file.
 
 ```toml
 [[profile]]
 name = "example"
 base_url = "https://api.example.com/v1"
-wire_api = "chat"                # "chat" | "responses" | "messages" (Anthropic-style)
+wire_api = "/v1/chat/completions"  # "/v1/chat/completions" | "/v1/responses" | "anthropic"
 
 [[profile.model]]
 id = "model-a"
@@ -109,6 +109,8 @@ host = { profile = "example", model = "model-a" }       # optional; defaults to 
 persona = { profile = "example", model = "model-a" }    # required for `forge persona`
 # tts = { profile = "example", model = "tts-1", voice = "alloy" }
 ```
+
+Choose `chat` (Chat Completions), `responses` or `anthropic` for conversation. Choose `models` to list models using the selected interface’s authentication. Listing leaves the chat route unchanged. Enter your own base URL for any provider, including local servers. Existing files using `chat`, `responses` or `messages` still load. Saving writes the new names.
 
 ### Choosing a tool mode
 

@@ -59,6 +59,10 @@ sermo-cli = { version = "=1.2.0", path = "bins/sermo-cli" }
 # Enable capabilities in the consumers that actually need them.
 tauri-plugin-notification = "=2.8.1"
 tauri-plugin-dialog = "=2.9.0"
+objc2 = "=0.6.5"
+objc2-app-kit = { version = "=0.3.2", default-features = false }
+objc2-foundation = { version = "=0.3.2", default-features = false }
+rfd = { version = "=0.18.0", default-features = false }
 mac-notification-sys = "=0.6.16"
 tauri-winrt-notification = "=0.9.0"
 ratatui = { version = "=0.30.2", default-features = false, features = ["crossterm_0_29"] }
@@ -77,6 +81,7 @@ image = { version = "=0.25.10", default-features = false }
 chrono = { version = "=0.4.46", default-features = false, features = ["clock", "std"] }
 sha2 = "=0.11.3"
 rpassword = "=8.0.0"
+url = "=2.5.9"
 reqwest = { version = "=0.13.5", default-features = false, features = ["native-tls", "http2", "socks", "system-proxy"] }
 keyring = "=4.2.0"
 security-framework = "=3.7.0"
@@ -132,20 +137,20 @@ api = ["async-trait", "schemars", "serde", "serde_json", "specta", "thiserror", 
 world = ["rusqlite", "serde", "serde_json", "sha2", "tempfile", "thiserror"]
 plugin-api = ["serde", "serde_json"]
 plugin = ["parking_lot", "plugin-api", "semver", "serde", "serde_json", "toml"]
-llm = ["async-trait", "futures", "serde", "serde_json", "thiserror", "tokio"]
-model = ["api", "llm"]
+llm = ["async-trait", "futures", "serde", "serde_json", "thiserror", "tokio", "url"]
+model = ["api", "llm", "serde"]
 model-service = ["api", "async-trait", "futures", "keyring", "llm", "model", "reqwest", "security-framework", "tokio"]
 media = ["api", "base64", "image", "serde", "sha2"]
 projection = ["api", "chrono", "folio", "index", "media", "semver", "serde", "serde_json", "world"]
-save-store = ["api", "projection", "serde", "serde_json", "toml", "windows-sys", "world"]
-application = ["api", "async-trait", "chrono", "folio", "index", "md-5", "media", "plugin-api", "projection", "save-store", "serde", "serde_json", "serde_norway", "sha2", "tokio", "toml", "world"]
+save-store = ["api", "projection", "serde", "serde_json", "tempfile", "toml", "windows-sys", "world"]
+application = ["api", "async-trait", "chrono", "folio", "index", "md-5", "media", "plugin-api", "projection", "prompt", "save-store", "serde", "serde_json", "serde_norway", "sha2", "tokio", "toml", "world"]
 prompt = ["api", "folio", "index", "serde_json", "world"]
-agent = ["api", "folio", "futures", "index", "llm", "media", "model", "plugin-api", "projection", "prompt", "serde", "serde_json", "thiserror", "tokio", "world"]
-agent-bridge = ["agent", "api", "async-trait", "index", "llm", "model", "plugin-api", "projection", "tokio", "world"]
+agent = ["api", "folio", "futures", "index", "media", "model", "plugin-api", "projection", "prompt", "serde", "serde_json", "thiserror", "tokio", "world"]
+agent-bridge = ["agent", "api", "async-trait", "index", "model", "plugin-api", "projection", "tokio", "world"]
 runtime = ["agent-bridge", "api", "application", "llm", "model", "model-service", "plugin"]
-sermo-cli = ["anyhow", "api", "application", "clap", "media", "ratatui", "retrieval-cli", "rpassword", "runtime", "rustyline", "serde_json", "tokio", "unicode-segmentation", "unicode-width", "world"]
+sermo-cli = ["anyhow", "api", "application", "clap", "media", "ratatui", "retrieval-cli", "rpassword", "runtime", "rustyline", "serde_json", "tokio", "unicode-segmentation", "unicode-width"]
 sermo-migrate = ["anyhow", "clap", "folio", "projection", "rpassword", "rusqlite", "serde_json", "world"]
-sermo = ["anyhow", "api", "application", "clap", "image", "mac-notification-sys", "media", "runtime", "serde", "serde_json", "sermo-cli", "specta", "specta-typescript", "tauri", "tauri-build", "tauri-plugin-dialog", "tauri-plugin-notification", "tauri-specta", "tauri-winrt-notification", "tokio", "windows-sys"]
+sermo = ["anyhow", "api", "application", "clap", "image", "mac-notification-sys", "media", "objc2", "objc2-app-kit", "objc2-foundation", "rfd", "runtime", "serde", "serde_json", "sermo-cli", "specta", "specta-typescript", "tauri", "tauri-build", "tauri-plugin-dialog", "tauri-plugin-notification", "tauri-specta", "tauri-winrt-notification", "tokio", "windows-sys"]
 
 # Only dependencies added exclusively for tests. Features may also be enabled
 # on a production edge by a test. Keep the portable crates independent.
@@ -154,9 +159,10 @@ folio = ["anyhow", "folio"]
 index = ["anyhow"]
 eval = ["anyhow"]
 world = ["proptest"]
-save-store = ["rusqlite", "tempfile"]
+model = ["futures", "serde_json", "tokio"]
+save-store = ["rusqlite"]
 application = ["plugin", "rusqlite"]
-agent = ["async-trait", "image", "model-service", "plugin"]
-agent-bridge = ["folio"]
-sermo-cli = ["agent", "async-trait", "folio", "futures", "llm"]
+agent = ["async-trait", "image", "llm", "model-service", "plugin"]
+agent-bridge = ["folio", "llm"]
+sermo-cli = ["agent", "async-trait", "folio", "futures", "llm", "world"]
 sermo = ["tempfile"]

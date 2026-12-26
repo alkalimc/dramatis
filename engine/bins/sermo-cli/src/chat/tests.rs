@@ -33,7 +33,7 @@ enum Reply {
 
 /// Answers chat-completion streams from a script, cutting each text in two deltas.
 #[derive(Default)]
-struct Scripted(Mutex<VecDeque<Reply>>);
+struct Scripted(Mutex<VecDeque<Reply>>, Mutex<Vec<String>>);
 
 fn sse(events: &[serde_json::Value]) -> String {
     let mut s: String = events.iter().map(|e| format!("data: {e}\n\n")).collect();
@@ -65,7 +65,9 @@ impl Transport for Scripted {
         })
     }
 
-    async fn open(&self, _: HttpRequest) -> llm::Result<StreamResponse> {
+    async fn open(&self, req: HttpRequest) -> llm::Result<StreamResponse> {
+        let payload: serde_json::Value = serde_json::from_slice(&req.body).unwrap();
+        self.1.lock().unwrap().push(payload["messages"].to_string());
         let reply = self.0.lock().unwrap().pop_front().expect("script ran out");
         let body = match reply {
             Reply::Say(text) => {
@@ -252,7 +254,16 @@ async fn rig_over(
     recorded: Option<&str>,
     endpoints: bool,
 ) -> Rig {
-    let home = TempHome::new();
+    rig_at(TempHome::new(), folio, with_save, recorded, endpoints).await
+}
+
+async fn rig_at(
+    home: TempHome,
+    folio: TempFolio,
+    with_save: bool,
+    recorded: Option<&str>,
+    endpoints: bool,
+) -> Rig {
     if endpoints {
         std::fs::write(
             home.0.join("endpoints.toml"),
@@ -1301,6 +1312,62 @@ fn answers(r: &mut Rig, typed: &[&str]) -> Arc<std::sync::Mutex<Vec<String>>> {
     asked
 }
 
+#[tokio::test]
+async fn startup_unlocks_only_the_save_selected_by_the_engine() {
+    let dir = TempHome::new();
+    let home = Home::new(&dir.0);
+    home.create().unwrap();
+    let path = home.save_path("vault");
+    drop(world::World::open(&path).unwrap());
+    world::cipher::encrypt(&path, "correct").unwrap();
+    home.set_current_save("vault").unwrap();
+    let engine = Engine::open(home.clone(), None, application::Ports::default()).unwrap();
+    // Another process changes the next launch. The current one still owns vault.
+    home.clear_current_save().unwrap();
+    assert!(super::unlock_at_start(&engine, |_| None).await.is_err());
+    let mut prompts = Vec::new();
+    let error = super::unlock_at_start(&engine, |prompt| {
+        prompts.push(prompt.to_owned());
+        Some("wrong".into())
+    })
+    .await
+    .unwrap_err();
+    assert_eq!(prompts, ["password for vault: "; 3]);
+    assert_eq!(error.to_string(), "wrong password three times");
+    assert!(engine.app_status().await.unwrap().locked);
+    let mut answers = ["wrong", "correct"].into_iter();
+    super::unlock_at_start(&engine, |_| answers.next().map(str::to_owned))
+        .await
+        .unwrap();
+    let status = engine.app_status().await.unwrap();
+    assert!(!status.locked);
+    assert_eq!(status.save.as_deref(), Some("vault"));
+    super::unlock_at_start(&engine, |_| panic!("already unlocked"))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn unlocking_an_older_save_at_start_leaves_it_at_the_picker() {
+    let dir = TempHome::new();
+    let home = Home::new(&dir.0);
+    home.create().unwrap();
+    let path = home.save_path("default");
+    {
+        let w = world::World::open(&path).unwrap();
+        world::meta::write(&w, "0.9.0", None).unwrap();
+    }
+    world::cipher::encrypt(&path, "pw").unwrap();
+    let engine = Engine::open(home, None, application::Ports::default()).unwrap();
+    super::unlock_at_start(&engine, |_| Some("pw".into()))
+        .await
+        .unwrap();
+    let status = engine.app_status().await.unwrap();
+    assert!(!status.locked && status.save.is_none());
+    let saved = engine.check_save("default".into()).await.unwrap().saved;
+    assert_eq!(saved.app.as_deref(), Some("0.9.0"));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn password_turns_encryption_on_changes_it_and_turns_it_off() {
     let mut r = rig().await;
@@ -1639,6 +1706,48 @@ fn the_corpus_step_explains_a_bad_path_and_remembers_a_good_one() {
         None
     );
     assert_eq!(oh.chosen_corpus(), None);
+}
+
+#[tokio::test]
+async fn setup_offers_four_operations_and_discovery_keeps_the_chat_interface() {
+    let home = TempHome::new();
+    let engine = Engine::open(Home::new(&home.0), None, application::Ports::default()).unwrap();
+    let names = Names::load(&engine).await.unwrap();
+    let mut ask = Script::new(
+        &[
+            "y",
+            "2",
+            "mine",
+            "https://api.example.invalid/v1",
+            "4",
+            "typed",
+            "",
+        ],
+        &["sk-test"],
+    );
+    // Offline discovery fails, so a manually entered id still works.
+    assert!(super::setup::endpoints(&engine, &names, super::setup::Gap::Endpoint, &mut ask).await);
+    let items: Vec<_> = ask
+        .said
+        .iter()
+        .filter(|s| s.starts_with("  "))
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        items,
+        [
+            "  1  chat",
+            "  2  models",
+            "  3  responses",
+            "  4  anthropic"
+        ]
+    );
+    let view = engine.endpoints().await.unwrap();
+    assert_eq!(
+        view.profiles[0].profile.wire_api,
+        api::endpoints::WireApi::Messages
+    );
+    assert_eq!(view.roles.unwrap().chat.model, "typed");
 }
 
 #[tokio::test]
@@ -2551,4 +2660,52 @@ for raw in sys.stdin:
         "guest generation failed {:?}",
         r.engine.plugins().await.unwrap()
     );
+}
+
+#[tokio::test]
+async fn roster_and_lazy_agent_use_the_same_personas_even_after_a_save_switch() {
+    let home = TempHome::new();
+    let prompts = home.0.join("prompts");
+    std::fs::create_dir_all(&prompts).unwrap();
+    let set = |name: &str, body: &str| std::fs::write(prompts.join(name), body).unwrap();
+    set(
+        "ann.yaml",
+        "system: Local version of Ann\ntone: Speak concisely",
+    );
+    set("bo.yaml", "system: Local version of Bo");
+    set("cy.yaml", "system: '   '");
+    set("host.yaml", "in_world: Local host\nmeta: For the host only");
+    let mut r = rig_at(home, corpus(WORDING, true), true, None, true).await;
+    // A lazy agent must never read selections from the filesystem again.
+    set("bo.yaml", "system: Only on reopen");
+    assert!(r.run("/talk cy").await.contains("has no persona"));
+    for (person, expected) in [
+        ("ann", "Local version of Ann"),
+        ("bo", "Local version of Bo"),
+    ] {
+        if person == "bo" {
+            assert!(r.run("/save new second").await.contains("created second"));
+            r.run("/save switch second").await;
+            assert_eq!(
+                r.engine.app_status().await.unwrap().save.as_deref(),
+                Some("second")
+            );
+        }
+        let opened = r.run(&format!("/talk {person}")).await;
+        assert!(opened.contains(&format!("talking to {person}")), "{opened}");
+        r.script
+            .0
+            .lock()
+            .unwrap()
+            .push_back(Reply::Say("Hi there."));
+        let out = r.run("Hello.").await;
+        assert!(out.contains("Hi there."), "{out}");
+        let sent = r.script.1.lock().unwrap();
+        let request = sent.last().unwrap();
+        assert!(request.contains(expected), "{request}");
+        assert!(!request.contains("Only on reopen") && !request.contains("For the host only"));
+        if person == "ann" {
+            assert!(request.contains("Speak concisely") && !request.contains("You are a person."));
+        }
+    }
 }

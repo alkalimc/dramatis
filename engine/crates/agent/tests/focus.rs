@@ -95,6 +95,10 @@ async fn a_followup_uses_its_topic_or_quoted_message_and_a_switch_stands_alone()
 }
 
 fn fixture(wording: Value, chunks: &[(&str, &str)], low: bool) -> Env {
+    fixture_window(wording, chunks, low, None)
+}
+
+fn fixture_window(wording: Value, chunks: &[(&str, &str)], low: bool, window: Option<u32>) -> Env {
     let mut b = Builder::new().manifest("wording", &wording.to_string());
     b.person("ann", None);
     b.conn()
@@ -123,7 +127,7 @@ fn fixture(wording: Value, chunks: &[(&str, &str)], low: bool) -> Env {
     env_in(
         b.finish(),
         World::in_memory().unwrap(),
-        endpoints(WireApi::Chat, true, None),
+        endpoints(WireApi::Chat, true, window),
         params,
         |_| {},
     )
@@ -241,4 +245,297 @@ async fn oversized_utf8_preview_still_allows_a_full_read() {
     assert_eq!(result["results"][0]["id"], "unit0");
     assert!(!entry(&e, 1).contains("END_MARK"));
     assert!(entry(&e, 2).contains("END_MARK"));
+}
+
+#[tokio::test]
+async fn long_ranked_passages_share_space_and_keep_late_matches_readable() {
+    let first = format!("FIRST {}\nAnn: copper compass at dusk", "雾".repeat(1900));
+    let second = format!("SECOND {}\nBo: copper compass at dawn", "海".repeat(1900));
+    let e = fixture(json!({}), &[("a", &first), ("b", &second)], false);
+    let ch = e.agent.open_direct(&p("ann")).unwrap();
+    e.fake.push([
+        call("get_chunk", json!({"id":"unit1"})),
+        say("Dawn.\n[#unit1]"),
+    ]);
+    e.agent.send(ch, "copper compass", None).await.unwrap();
+    let line = entry(&e, 0);
+    for phrase in ["Ann: copper compass at dusk", "Bo: copper compass at dawn"] {
+        assert!(line.contains(phrase), "{line}");
+    }
+    assert!(!line.contains("FIRST") && !line.contains("SECOND"));
+    assert_eq!(agent::request::full_ids(&line).count(), 0);
+    assert!(entry(&e, 1).contains("SECOND"));
+    let reply = e.agent.history(ch, None, 2).unwrap().pop().unwrap();
+    assert_eq!(reply.cites.len(), 1);
+}
+
+#[tokio::test]
+async fn a_personal_followup_changes_subject_and_keeps_the_attribute() {
+    let mut b = Builder::new();
+    b.person("ann", None)
+        .person("bo", None)
+        .alias("bo·winter", "bo", "form");
+    b.conn()
+        .execute(
+            "INSERT INTO prompts(subject,slot,body) VALUES ('ann','system','You are ann.')",
+            [],
+        )
+        .unwrap();
+    for (id, person, text) in [
+        ("first", "bo", "bo birthday May"),
+        ("second", "ann", "birthday June"),
+        ("noise", "ann", "bo bo bo bo winter winter winter blue"),
+    ] {
+        b.unit(UnitSpec {
+            id,
+            template: "profile",
+            page: id,
+            text,
+            persons: &[person],
+            ..Default::default()
+        });
+    }
+    let e = env_in(
+        b.finish(),
+        World::in_memory().unwrap(),
+        endpoints(WireApi::Chat, true, None),
+        retrieve(),
+        |_| {},
+    );
+    let ch = e.agent.open_direct(&p("ann")).unwrap();
+    e.agent.post(ch, "bo·winter birthday?", None).unwrap();
+    e.fake.push([say("June.")]);
+    e.agent
+        .send(ch, "ann, What about you?", None)
+        .await
+        .unwrap();
+    let line = entry(&e, 0);
+    assert!(
+        line.contains("birthday June") && line.contains("What about you?"),
+        "{line}"
+    );
+    assert!(!line.contains("May") && !line.contains("blue"), "{line}");
+}
+
+#[tokio::test]
+async fn scoped_personal_search_can_fall_back_to_other_accounts() {
+    let e = env(WireApi::Chat);
+    let ch = e.agent.open_direct(&p("ann")).unwrap();
+    e.fake.push([say("Steel.")]);
+    e.agent
+        .send(ch, "Your forge blade steel?", None)
+        .await
+        .unwrap();
+    let line = entry(&e, 0);
+    assert!(line.contains("hammered the blade"), "{line}");
+}
+
+#[tokio::test]
+async fn repeated_excerpts_shrink_to_ids_without_hiding_the_full_source() {
+    let article = format!("start {}\nlate agate compass at noon", "石".repeat(2000));
+    let e = fixture(json!({}), &[("stone", &article)], false);
+    let ch = e.agent.open_direct(&p("ann")).unwrap();
+    e.fake.push([
+        say("Yes."),
+        call("search", json!({"query": "agate compass"})),
+        call("get_chunk", json!({"id":"unit0"})),
+        say("At noon."),
+    ]);
+    for _ in 0..2 {
+        e.agent.send(ch, "agate compass", None).await.unwrap();
+    }
+    assert!(entry(&e, 0).contains("at noon"));
+    assert!(entry(&e, 1).contains("[#unit0]") && !entry(&e, 1).contains("at noon"));
+    assert!(entry(&e, 2).contains("at noon") && !entry(&e, 2).contains("start 石"));
+    assert!(entry(&e, 3).contains("start 石"));
+    assert_prefix_chain(&e.fake.bodies());
+}
+
+#[tokio::test]
+async fn transient_guidance_preserves_the_shared_prefix() {
+    let e = env(WireApi::Chat);
+    let ch = e.agent.open_direct(&p("ann")).unwrap();
+    e.fake
+        .push([say("Hi."), say("Of course."), say("Cooler water.")]);
+    for text in ["Hi!", "I'm tired. Sit with me for a bit.", "jasmine tea?"] {
+        e.agent.send(ch, text, None).await.unwrap();
+    }
+    let bodies = e.fake.json();
+    let (first, quiet, next) = (list(&bodies[0]), list(&bodies[1]), list(&bodies[2]));
+    assert!(quiet.starts_with(first));
+    assert!(next.starts_with(&quiet[..quiet.len() - 1]));
+    assert!(entry(&e, 1).contains("quiet gesture"));
+    assert!(!bodies[2].to_string().contains("quiet gesture"));
+    assert!(bodies[1].get("tools").is_none());
+}
+
+#[tokio::test]
+async fn missing_input_usage_and_undeclared_window_still_roll_and_restore_evidence() {
+    let mut ep = endpoints(WireApi::Chat, true, None);
+    ep.profiles[0].models[0].billing = Some(api::endpoints::Billing::Request);
+    let e = env_with(ep, |c| {
+        c.agent.roll.fallback_window = 8_000;
+    });
+    let ch = e.agent.open_direct(&p("ann")).unwrap();
+    let oversized = format!("Earlier {} final correction", "茶".repeat(7800));
+    e.fake.push([
+        Reply::Raw(sse(&[
+            json!({"choices":[{"index":0,"delta":{"content":oversized},"finish_reason":"stop"}]}),
+            json!({"choices":[],"usage":{"prompt_tokens":0,"completion_tokens":1}})
+        ],true)),
+        call("wrapup", json!({"facts":[], "summary":"Tea needs cooler water."})),
+        say("Cooler water."),
+    ]);
+    for _ in 0..2 {
+        e.agent.send(ch, "jasmine tea", None).await.unwrap();
+    }
+    let logs = segments(&e.agent, ch);
+    assert_eq!(logs.len(), 2);
+    assert!(e.fake.json()[1].to_string().contains("final correction"));
+    let opening = String::from_utf8_lossy(&logs[1].prefix_c);
+    assert!(opening.contains("Tea needs cooler water.") && opening.contains("final correction"));
+    assert!(opening.len() < 4_000 && opening.contains('…'));
+    let first = entry(&e, 0);
+    let id = agent::request::full_ids(&first).next().unwrap();
+    assert!(agent::request::full_ids(&entry(&e, 2)).any(|next| next == id));
+}
+
+#[tokio::test]
+async fn the_next_question_can_trigger_roll_before_it_is_sent() {
+    let e = env_with(endpoints(WireApi::Chat, true, Some(9_000)), |c| {
+        c.agent.roll.k = 1_000_000.0;
+    });
+    let ch = e.agent.open_direct(&p("ann")).unwrap();
+    e.fake.push([
+        say("One."),
+        call("wrapup", json!({"facts":[], "summary":"Hello."})),
+        say("Two."),
+    ]);
+    e.agent.send(ch, "Hi!", None).await.unwrap();
+    let question = format!("New message {}", "雨".repeat(7000));
+    e.agent.send(ch, &question, None).await.unwrap();
+    assert_eq!(segments(&e.agent, ch).len(), 2);
+    assert!(!e.fake.json()[1].to_string().contains("New message"));
+    assert_eq!(
+        e.fake.json()[2].to_string().matches("New message").count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn an_overflowing_summary_falls_back_once_without_leaking_the_instruction() {
+    let e = env_with(endpoints(WireApi::Chat, true, Some(200)), |_| {});
+    let ch = e.agent.open_direct(&p("ann")).unwrap();
+    e.fake.push([
+        say("Saved reply."),
+        Reply::Rejected(400, "maximum context length exceeded".into()),
+        say("Recovered."),
+    ]);
+    e.agent.send(ch, "Hi!", None).await.unwrap();
+    e.agent.send(ch, "Next question", None).await.unwrap();
+    let logs = segments(&e.agent, ch);
+    assert_eq!(logs.len(), 2);
+    assert!(String::from_utf8_lossy(&logs[1].prefix_c).contains("Saved reply."));
+    assert!(
+        !e.fake.json()[2]
+            .to_string()
+            .contains("The conversation is closing")
+    );
+}
+
+#[tokio::test]
+async fn new_terms_can_recover_a_different_excerpt_of_the_same_long_unit() {
+    let article = format!("agate at dawn {}\ncopper at sunset", "石".repeat(3000));
+    let e = fixture(json!({}), &[("stone", &article)], false);
+    let ch = e.agent.open_direct(&p("ann")).unwrap();
+    e.fake.push([say("Early."), say("Late.")]);
+    e.agent.send(ch, "agate", None).await.unwrap();
+    e.agent.send(ch, "copper", None).await.unwrap();
+    assert!(!entry(&e, 0).contains("sunset"));
+    assert!(entry(&e, 1).contains("sunset"));
+    assert_prefix_chain(&e.fake.bodies());
+}
+
+#[tokio::test]
+async fn an_oversized_tool_result_fits_and_remains_a_preview() {
+    let article = format!("agate at dawn {}\ncopper at sunset", "石".repeat(30_000));
+    let e = fixture_window(json!({}), &[("stone", &article)], false, Some(8000));
+    let ch = e.agent.open_direct(&p("ann")).unwrap();
+    e.fake.push([
+        call("get_chunk", json!({"id":"unit0"})),
+        call("get_chunk", json!({"id":"unit0"})),
+        say("At noon."),
+    ]);
+    e.agent.send(ch, "agate", None).await.unwrap();
+    for i in [1, 2] {
+        let last = entry(&e, i);
+        let doc: Value = serde_json::from_str(&last).unwrap();
+        assert_eq!(doc["results"][0]["truncated"], true);
+        assert!(last.contains("dawn") && last.contains("sunset"));
+        assert!(e.fake.bodies()[i].len() < 8000 * 3);
+    }
+}
+
+#[tokio::test]
+async fn a_context_rejection_retries_the_live_exchange_once_without_editing_history() {
+    let e = env(WireApi::Chat);
+    let ch = e.agent.open_direct(&p("ann")).unwrap();
+    e.fake.push([
+        say("Saved answer."),
+        Reply::Rejected(400, "maximum context length exceeded".into()),
+        say("Recovered."),
+    ]);
+    e.agent.send(ch, "Hi!", None).await.unwrap();
+    e.agent.send(ch, "Second question", None).await.unwrap();
+    let bodies = e.fake.json();
+    assert!(bodies[1].to_string().contains("Saved answer."));
+    assert!(!bodies[2].to_string().contains("Saved answer."));
+    assert!(entry(&e, 2).contains("Second question"));
+    assert!(
+        e.agent
+            .history(ch, None, 10)
+            .unwrap()
+            .iter()
+            .any(|m| m.text == "Saved answer.")
+    );
+}
+
+#[tokio::test]
+async fn pressure_retry_restores_the_body_behind_a_repeat_reference() {
+    let e = fixture(json!({}), &[("tea", "jasmine tea at dawn")], false);
+    let ch = e.agent.open_direct(&p("ann")).unwrap();
+    e.fake.push([
+        say("Yes."),
+        Reply::Rejected(400, "maximum context length exceeded".into()),
+        call("get_chunk", json!({"id":"unit0"})),
+        say("At dawn."),
+    ]);
+    for _ in 0..2 {
+        e.agent.send(ch, "jasmine tea", None).await.unwrap();
+    }
+    assert!(!entry(&e, 1).contains("at dawn"));
+    assert!(
+        entry(&e, 2).contains("at dawn"),
+        "{:?}",
+        (entry(&e, 0), entry(&e, 1), entry(&e, 2))
+    );
+    assert!(entry(&e, 3).contains("at dawn"));
+}
+
+#[tokio::test]
+async fn verification_guidance_applies_to_the_reported_claim_only() {
+    let e = env(WireApi::Chat);
+    let ch = e.agent.open_direct(&p("ann")).unwrap();
+    e.fake.push([say("Tea."), say("Unknown."), say("Rain.")]);
+    for q in [
+        "jasmine tea?",
+        "I heard the jasmine tea was stolen, can you confirm?",
+        "rain today?",
+    ] {
+        e.agent.send(ch, q, None).await.unwrap();
+    }
+    for i in 0..3 {
+        assert_eq!(entry(&e, i).contains("directly established facts"), i == 1);
+    }
+    assert_prefix_chain(&e.fake.bodies());
 }

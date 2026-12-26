@@ -18,7 +18,6 @@ use schemars::{JsonSchema, generate::SchemaSettings};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::endpoints::WireApi;
 use crate::types::Mode;
 
 // ---- shared ----
@@ -522,38 +521,6 @@ pub fn host_tools(overrides: &Descriptions) -> Vec<ToolSpec> {
     ]
 }
 
-/// The `tools` array in the request shape of the given wire API.
-pub fn to_wire(tools: &[ToolSpec], wire: WireApi) -> Value {
-    let mut out = Value::Array(
-        tools
-            .iter()
-            .map(|t| match wire {
-                WireApi::Chat => json!({
-                    "type": "function",
-                    "function": {
-                        "name": t.name,
-                        "description": t.description,
-                        "parameters": t.parameters,
-                    },
-                }),
-                WireApi::Responses => json!({
-                    "type": "function",
-                    "name": t.name,
-                    "description": t.description,
-                    "parameters": t.parameters,
-                }),
-                WireApi::Messages => json!({
-                    "name": t.name,
-                    "description": t.description,
-                    "input_schema": t.parameters,
-                }),
-            })
-            .collect(),
-    );
-    out.sort_all_objects();
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -678,16 +645,5 @@ mod tests {
             host[4].parameters["properties"]["query"]["description"],
             "param override"
         );
-    }
-
-    #[test]
-    fn wire_shapes() {
-        let tools = shared_tools(&Descriptions::new());
-        let chat = to_wire(&tools, WireApi::Chat);
-        assert_eq!(chat[0]["function"]["name"], "search");
-        let resp = to_wire(&tools, WireApi::Responses);
-        assert_eq!(resp[3]["name"], "wrapup");
-        // Same bytes every time: part of a cached prefix.
-        assert_eq!(chat.to_string(), to_wire(&tools, WireApi::Chat).to_string());
     }
 }

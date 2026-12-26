@@ -33,7 +33,7 @@ The Rust workspace lives under `engine/`. Engine libraries are in `crates/`, cli
 | Client data | `projection` converts IDs, errors and domain values into API types. Its `messages` feature adds message metadata, retrieval and media dependencies. `media` handles image processing and the bounded local cache. |
 | Conversation | `agent` schedules turns per channel, chooses tools, manages budgets and records usage. `prompt` loads personas, assembles cached prefixes and turn text, and checks replies. |
 | Task lifetime | `agent-bridge` implements `AgentPort`, constructs the agent lazily and tracks background jobs. The application receives a command port. Clients receive only task controls and metering. A save transition holds an `AgentPause` guard until both connections have switched. A cancelled caller releases its reservation only after the blocking task finishes opening the database. |
-| Models and network | `model` resolves a profile and exposes credential access. `llm` handles wire formats, streaming and retries over `Transport`. `model-service` supplies HTTP, proxy configuration and the system keychain. |
+| Models and network | `model::Client` binds a model to its profile and credentials. `llm` handles compatibility, streaming and retries over `Transport`. `model-service` supplies HTTP, proxy configuration and the system keychain. |
 | Extensions | `plugin-api` separates settings management from conversation hooks. `plugin` owns manifest discovery, child processes, time limits and protocol validation. |
 | Startup | `runtime::Runtime::open` assembles the engine, bridge, system services, plugin host and shared event sink. The [launcher](../engine/bins/sermo/src/launch.rs) chooses the interface before opening the runtime. `sermo` owns Tauri and links the `sermo-cli` library for terminal interaction and visibility checks. |
 | Corpus and retrieval | `folio` reads the compiled corpus. `index` searches it, `eval` scores results and `retrieval-cli` implements inspection, search, evaluation, calibration and benchmarks. |
@@ -43,6 +43,32 @@ For example, the desktop and terminal clients both call `send_message`. The engi
 Each client opens its own runtime in its own process. Both use the same Rust implementation and save format. The desktop adapts the API and events through Tauri in `engine/bins/sermo/src/lib.rs`. The terminal calls the API directly in `engine/bins/sermo-cli/src/chat/session.rs`. Its full-screen, line editor and scripted modes share the session, including confirmations, interruption and usage reporting. The terminal reads its session meter through the agent bridge.
 
 The full-screen adapter in `chat/session/panel.rs` builds a view of the current channel and translates selections into session operations. `chat/tui/` owns terminal I/O, drafts, keyboard and mouse input, layout and colors. `chat/show.rs` routes streamed events to the visible conversation so arrivals elsewhere keep their unread badges. Keep domain rules in the shared engine. Run `cargo test --locked -p sermo-cli` from `engine/` to exercise the scripted engine and in-memory terminal.
+
+### Calling a model
+
+Use the [profile client](../engine/crates/model/src/lib.rs) from `model_service::connect`. Settings can call `client.models(&profile).await?` before a model is selected. A typed model id also works when listing is unavailable. Bind the selected id at the start of each operation so profile or key changes take effect on the next call.
+
+```rust
+let target = client.bind(&profile, &model_id)?;
+let request = model::Request {
+    messages: vec![model::Message::user("Hello")],
+    ..Default::default()
+};
+let reply = target.complete(&request).await?;
+let text = reply.text();
+```
+
+For streaming, use `target.stream(&request).await?` in place of `complete`. Read `model::Event` until `Done(response)` or an error. The final response owns the text, tool calls, stop reason and usage. Only the final response goes into history. Requests with an output schema yield one `Done`. A gateway that replies with whole JSON to a streaming request produces events from that same reply.
+
+| Profile setting | Generation | Discovery |
+| --- | --- | --- |
+| `wire_api = "/v1/chat/completions"` | `POST /v1/chat/completions` | `GET /v1/models` |
+| `wire_api = "/v1/responses"` | `POST /v1/responses` | `GET /v1/models` |
+| `wire_api = "anthropic"` | Anthropic `POST /v1/messages` | `GET /v1/models` |
+
+The table shows the default paths for a bare host. An explicit root such as `https://example.org/proxy/v1` keeps its path. A pasted operation URL is reduced to its API root before the configured operation is appended. Gateway query parameters survive both listing and generation. Protocol selection comes from the profile, so a failure never triggers a second generation request on a different route.
+
+The agent supplies cache hints and the complete stored history. The adapter budgets cache marks, replays only compatible native reasoning blocks, and preserves the originals for a later switch back. Use `target.requested_tool(name)` when a text instruction can accompany the request, or `ToolChoice::PreferNone` for the last tool step. The [service tests](../engine/crates/model/tests/service.rs) exercise the same calls on all three profiles. Forge uses `sermo_forge.llm.models`, `complete` and `render` for listing, generation and request previews.
 
 ### Forge and UI
 
@@ -156,7 +182,7 @@ git -C frontend diff -- ui/src/api/gen.ts
 For intentional tool or wording changes regenerate the tool snapshot first, then the wording list, which also reads the snapshot.
 
 ```sh
-UPDATE_SNAPSHOTS=1 cargo test --locked --manifest-path engine/Cargo.toml -p api --test tools
+UPDATE_SNAPSHOTS=1 cargo test --locked --manifest-path engine/Cargo.toml -p model --test tools
 (cd forge && UPDATE_SNAPSHOTS=1 .venv/bin/python -m pytest -q tests/test_wording_keys.py)
 git diff -- engine/crates/api/tests/tools.snapshot.json forge/src/sermo_forge/wording_keys.txt
 ```
@@ -181,6 +207,14 @@ For the macOS app bundle, use the following command instead of the Cargo build a
 ```
 
 Open the app from the desktop, then run the executable inside the installed app in a terminal. Confirm that it starts chat and that `--help` and `leaks` work with redirected output. The Windows executable uses the console subsystem so the shell waits for chat. When launched with its own console it detaches before opening the window. A console may appear briefly. Use `--tui` for terminals that start Sermo in a new console.
+
+### Desktop checks on macOS
+
+Launch the built app in Finder and check the Sermo icon in the menu bar. Left-click it to restore the window. Right-click it to open the menu. Close the window, then repeat both checks. If macOS hides the item, the Dock should still offer a way to reopen Sermo. Check **System Settings → Menu Bar** for the app that launched Sermo as well as Sermo itself. A terminal or editor launch can have a different menu bar permission from a Finder launch.
+
+Switch between the corpus language and English. Check the tray labels and the unread tooltip. Open the paperclip and check the panel title, sidebar, Open and Cancel. Try canceling a replacement and confirm that both the first picture and the caption remain. The app declares its localizations in `engine/bins/sermo/Info.plist`. When AppKit's launch language differs, the picker runs in a separate process with its own language argument.
+
+Set `SERMO_TRAY_TEST=1` for a debug build to print the status item position, window visibility and translated menu labels to standard error. Check the position again when closing the window, after macOS has placed the icon.
 
 ## macOS code signing
 

@@ -5,7 +5,7 @@ The engine's serde types are the contract; these dataclasses mirror them field f
 The forge needs only `roles.persona` and the profile it names.
 
 The file holds no secret. A profile's key lives only in the system keychain, service
-`dramatis`, account `profile.<name>`, and is never read from the environment or a file.
+`sermo`, account `profile.<name>`, and is never read from the environment or a file.
 """
 
 from __future__ import annotations
@@ -17,9 +17,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-KEYCHAIN_SERVICE = "dramatis"
+from ..llm import PROTOCOLS as WIRE_APIS
+from ..llm import Endpoint
+from ..llm.types import INTERFACES
+
+KEYCHAIN_SERVICE = "sermo"
+LEGACY_SERVICE = "dramatis"
 ENV_HOME = "SERMO_HOME"
-WIRE_APIS = ("chat", "responses", "messages")
 
 
 class EndpointsError(Exception):
@@ -74,6 +78,9 @@ class Profile:
     base_url: str
     wire_api: str
     models: tuple[Model, ...] = ()
+
+    def bind(self, model: str, key: str = "") -> Endpoint:
+        return Endpoint(self.wire_api, self.base_url, model, key)
 
 
 @dataclass(frozen=True)
@@ -185,9 +192,10 @@ def _profile(raw: Any) -> Profile:
     name = _need(raw, "name", str, "[[profile]]")
     where = f"profile `{name}`"
     wire = _need(raw, "wire_api", str, where)
+    wire = INTERFACES.get(wire, wire)
     if wire not in WIRE_APIS:
         raise EndpointsError(f"endpoints file: {where} has wire_api `{wire}`; "
-                             f"expected one of {', '.join(WIRE_APIS)}")
+                             f"expected one of {', '.join(INTERFACES)}")
     models = []
     for m in raw.get("model", []):
         _only(m, {f.name for f in Model.__dataclass_fields__.values()}, f"{where} model")
@@ -247,7 +255,8 @@ def persona_target(endpoints: Endpoints, lookup: KeyLookup | None = None) -> Tar
     account = keychain_account(profile.name)
     fix = f"security add-generic-password -s {KEYCHAIN_SERVICE} -a {account} -w"
     try:
-        key = (lookup or _keyring_lookup)(KEYCHAIN_SERVICE, account)
+        read = lookup or _keyring_lookup
+        key = read(KEYCHAIN_SERVICE, account) or read(LEGACY_SERVICE, account)
     except Exception as exc:  # no keychain backend, locked keychain, denied access
         raise EndpointsError(f"could not read the keychain entry {KEYCHAIN_SERVICE}/{account}: "
                              f"{exc}", f"store the key with: {fix}") from exc

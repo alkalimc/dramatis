@@ -12,7 +12,7 @@
 //! cargo test -p agent --test smoke -- --ignored --nocapture
 //! ```
 //!
-//! The chat role's key is read from the system keychain (service `dramatis`, account
+//! The chat role's key is read from the system keychain (service `sermo`, account
 //! `profile.<name>`). `SERMO_SMOKE_PERSON` picks who to talk to (default: the first
 //! person with a persona) and `SERMO_SMOKE_SAY` what the user says, one message per
 //! line. The world database is a throwaway in memory. It prints one meter row per call;
@@ -146,22 +146,26 @@ async fn two_turns_and_a_wrapup_hit_the_cache() {
     if recall.is_some() {
         config.agent.roll.tail = 0;
     }
+    let index = index::Index::open(&folio, Default::default()).unwrap();
     let agent = Agent::new(Parts {
         world: world::World::in_memory().unwrap(),
-        index: index::Index::open(&folio, Default::default()).unwrap(),
+        personas: Arc::new(agent::persona::Personas::load(index.folio()).unwrap()),
+        index,
         config,
         endpoints,
-        keys: Arc::new(Keys),
-        llm: if std::env::var_os("SERMO_SMOKE_USAGE").is_some()
-            || std::env::var_os("SERMO_SMOKE_DUMP").is_some()
-        {
-            llm::Llm::new(
-                Arc::new(ShowUsage(Http::new().unwrap())),
-                Default::default(),
-            )
-        } else {
-            llm::Llm::new(Arc::new(Http::new().unwrap()), Default::default())
-        },
+        models: model::Client::new(
+            if std::env::var_os("SERMO_SMOKE_USAGE").is_some()
+                || std::env::var_os("SERMO_SMOKE_DUMP").is_some()
+            {
+                llm::Llm::new(
+                    Arc::new(ShowUsage(Http::new().unwrap())),
+                    Default::default(),
+                )
+            } else {
+                llm::Llm::new(Arc::new(Http::new().unwrap()), Default::default())
+            },
+            Arc::new(Keys),
+        ),
         sink: Arc::new(NoSink),
         clock: Arc::new(UtcClock),
     })

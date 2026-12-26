@@ -520,8 +520,7 @@ impl Session {
                 forms: self
                     .names
                     .corpus()
-                    .and_then(|c| c.with_folio(|f| f.person(&r.person.id.0)).ok().flatten())
-                    .map(|p| p.forms.into_iter().map(|f| f.page).collect())
+                    .map(|c| c.forms(&r.person.id.0).to_vec())
                     .unwrap_or_default(),
                 persona: r.has_persona,
                 mode: r.mode,
@@ -547,9 +546,7 @@ impl Session {
             .collect();
         // Aliases are the corpus's own dictionary: keep those that name a talkable person.
         if let Some(corpus) = self.names.corpus() {
-            let pairs = corpus
-                .with_folio(|f| f.aliases_for_persons())
-                .unwrap_or_default();
+            let pairs = corpus.aliases().unwrap_or_default();
             names.extend(
                 pairs
                     .into_iter()
@@ -632,7 +629,7 @@ impl Session {
             let aliased = self
                 .names
                 .corpus()
-                .and_then(|c| c.with_folio(|f| f.persons_for_alias(q)).ok())
+                .and_then(|c| c.persons_for_alias(q).ok())
                 .unwrap_or_default();
             let by_alias: Vec<&Entry> = roster.iter().filter(|e| aliased.contains(&e.id)).collect();
             if !by_alias.is_empty() {
@@ -2303,7 +2300,7 @@ impl Session {
             Err(api::ApiError::Invalid { .. }) => self.term.line(
                 &self
                     .names
-                    .say("cli.bio.too_long", &[("max", &world::settings::BIO_MAX)]),
+                    .say("cli.bio.too_long", &[("max", &application::BIO_MAX)]),
             ),
             Err(e) => self.fail(&e),
         }

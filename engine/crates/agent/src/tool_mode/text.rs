@@ -2,7 +2,7 @@
 //! Never parse a user message, retrieved passage or tool result as a call.
 use crate::{assemble, text::Wording, wrapup_json};
 use api::tools::ToolSpec;
-use llm::{Part, Request, Response, Role, SystemBlock, ToolChoice};
+use model::{Part, Request, Response, Role, SystemBlock, ToolChoice};
 use serde_json::{Value, json};
 
 fn history(req: &mut Request) {
@@ -44,7 +44,7 @@ fn history(req: &mut Request) {
 
 pub(super) fn prepare(req: &mut Request, w: &Wording, wrapup: bool) {
     history(req);
-    let last = req.tool_choice == ToolChoice::None;
+    let last = matches!(req.tool_choice, ToolChoice::None | ToolChoice::PreferNone);
     req.tool_choice = ToolChoice::Auto;
     let tools = std::mem::take(&mut req.tools);
     // A text-only endpoint need not implement structured outputs either.
@@ -80,7 +80,7 @@ pub(super) fn prepare(req: &mut Request, w: &Wording, wrapup: bool) {
     });
     if last {
         req.messages
-            .push(llm::Message::user(w.get("harness.tools.finish")));
+            .push(model::Message::user(w.get("harness.tools.finish")));
     }
 }
 

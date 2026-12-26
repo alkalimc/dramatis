@@ -60,7 +60,7 @@ pub struct Caps {
 #[derive(Clone)]
 pub struct Endpoint {
     pub protocol: Protocol,
-    /// API root including the version segment.
+    /// A host (defaults to /v1), a versioned or custom API root, or a full operation URL.
     pub base_url: String,
     pub model: String,
     /// Empty: no authentication header (a local server).
@@ -80,8 +80,33 @@ impl fmt::Debug for Endpoint {
 }
 
 impl Endpoint {
-    pub fn url(&self, path: &str) -> String {
-        format!("{}/{}", self.base_url.trim_end_matches('/'), path)
+    /// Keep gateway prefixes and query parameters even when a full operation
+    /// URL was pasted into the profile. The configured protocol selects the route.
+    pub(crate) fn route(&self, path: &str) -> crate::Result<url::Url> {
+        let invalid = || crate::Error::Invalid("invalid model API address".into());
+        let mut url = url::Url::parse(self.base_url.trim()).map_err(|_| invalid())?;
+        if !matches!(url.scheme(), "https" | "http") || !url.has_host() {
+            return Err(invalid());
+        }
+        let base = url.path().trim_end_matches('/');
+        let root = ["/chat/completions", "/responses", "/messages", "/models"]
+            .iter()
+            .find_map(|suffix| base.strip_suffix(suffix))
+            .unwrap_or(base);
+        let root = if base.is_empty() { "/v1" } else { root };
+        url.set_path(&format!("{root}/{path}"));
+        url.set_fragment(None);
+        Ok(url)
+    }
+
+    /// Whether a named tool can be required, requested in the prompt only,
+    /// or cannot be relied on at all.
+    pub fn requested_tool(&self, name: &str) -> Option<ToolChoice> {
+        if self.protocol == Protocol::AnthropicMessages {
+            Some(ToolChoice::Auto)
+        } else {
+            self.caps.forced_tool.then(|| ToolChoice::Tool(name.into()))
+        }
     }
 }
 
@@ -137,6 +162,8 @@ pub enum ToolChoice {
     #[default]
     Auto,
     None,
+    /// End a tool loop without changing a cache-sensitive tool policy.
+    PreferNone,
     Tool(String),
 }
 
@@ -204,6 +231,14 @@ pub struct Request {
     pub cache_key: Option<String>,
     /// Ask for one JSON document matching this schema.
     pub output_schema: Option<Value>,
+}
+
+impl Request {
+    /// Whether a streaming call should expect a first token before completion.
+    /// Structured output uses one whole reply to preserve schema enforcement.
+    pub fn streams_deltas(&self) -> bool {
+        self.output_schema.is_none()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

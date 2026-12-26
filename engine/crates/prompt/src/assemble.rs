@@ -63,6 +63,7 @@ pub fn block_a(ctx: &Ctx<'_>, group: bool, proposing: bool) -> String {
 /// the host is reached through the terminal.
 fn block_a_with(ctx: &Ctx<'_>, rules: &str, group: bool, proposing: bool) -> String {
     let mut parts = speech_parts(ctx, rules);
+    parts.push(ctx.fill("harness.grounding", &[]));
     parts.push(ctx.fill("harness.citation", &[]));
     // Only a person quotes; the host's own turns have no such line.
     if rules == "harness.rules" {
@@ -423,6 +424,51 @@ pub fn low_note(ctx: &Ctx<'_>) -> String {
     ctx.fill("harness.low_match", &[])
 }
 
+/// Maximum rendered bytes for all passages when full hits do not fit. A preview
+/// occupies one line, so the session still permits a later full read.
+#[derive(Clone, Copy)]
+pub struct PassageBudget<'a> {
+    pub bytes: usize,
+    pub terms: &'a [String],
+}
+
+impl PassageBudget<'_> {
+    fn preview(self, block: &str, start: usize) -> Option<String> {
+        let (head, body) = block.split_at(start);
+        // A distinct inline marker keeps these previews recognisable in
+        // the replayed log, even when the original passage has no title.
+        let (label, heading) = head.trim_end().rsplit_once("[#")?;
+        let (id, title) = heading.split_once(']')?;
+        let head = format!("{label}[#{id}] [excerpt]{title}");
+        // Keep the reference and its title intact. The caller can drop a
+        // lower-ranked block and retry if even its heading does not fit.
+        let room = self
+            .bytes
+            .checked_sub(head.len() + 1 + 2 * '…'.len_utf8())?;
+        if room < 16 {
+            return None;
+        }
+        let start = index::passage_start(body, self.terms, room / 4);
+        let mut out = format!("{head} ");
+        if start > 0 {
+            out.push('…');
+        }
+        let tail = &body[start..];
+        let space = self.bytes - out.len();
+        let cut = tail.len() > space;
+        let end = if cut {
+            tail.floor_char_boundary(space - '…'.len_utf8())
+        } else {
+            tail.len()
+        };
+        out.push_str(&tail[..end].replace(['\n', '\r'], " "));
+        if cut {
+            out.push('…');
+        }
+        Some(out)
+    }
+}
+
 /// Render a search response. `seen` is what the session already carries; ids sent here
 /// are added to it. At low confidence only the best `low_hits` passages go out, without
 /// neighbours; the first such turn of a segment (`note_low`) says they may be unrelated,
@@ -435,6 +481,7 @@ pub fn material(
     low_hits: usize,
     note_low: bool,
     speaker: Option<&str>,
+    budget: Option<PassageBudget<'_>>,
 ) -> Material {
     let level = resp.confidence.level;
     let low = level == Level::Low;
@@ -453,22 +500,29 @@ pub fn material(
     if low && note_low {
         blocks.push(low_note(ctx));
     }
-    let push_unit = |u: &Unit,
-                     label: Option<&str>,
-                     out: &mut Material,
-                     blocks: &mut Vec<String>,
-                     seen: &mut HashSet<String>| {
+    let mut passages = Vec::new();
+    let mut push_unit = |u: &Unit,
+                         label: Option<&str>,
+                         out: &mut Material,
+                         blocks: &mut Vec<String>,
+                         seen: &mut HashSet<String>| {
         out.shown.push(u.id.clone());
-        if seen.insert(u.id.clone()) {
-            out.new.push(u.id.clone());
-            let block = unit_block(ctx, u);
-            blocks.push(match (speaker, label) {
-                (Some(name), Some(key)) => format!("{}\n{block}", ctx.fill(key, &[("name", name)])),
-                _ => block,
-            });
-        } else {
+        if seen.contains(&u.id) {
             blocks.push(format!("[#{}]", u.id));
+            return;
         }
+        let block = unit_block(ctx, u);
+        let block = match (speaker, label) {
+            (Some(name), Some(key)) => format!("{}\n{block}", ctx.fill(key, &[("name", name)])),
+            _ => block,
+        };
+        if budget.is_some() {
+            let start = block.len() - ctx.names.sub(u.text.trim()).len();
+            passages.push((blocks.len(), start, u.id.clone()));
+        }
+        seen.insert(u.id.clone());
+        out.new.push(u.id.clone());
+        blocks.push(block);
     };
     // Excluded ids ranked inside the window come first: they are the best matches.
     for id in &resp.excluded {
@@ -516,6 +570,30 @@ pub fn material(
                     blocks.push(format!("[#{id}]"));
                 }
             }
+        }
+    }
+    if let Some(budget) = budget {
+        // Count actual rendered bytes. Settle short passages in full first,
+        // then share the remaining space between the longer ones.
+        let mut fixed =
+            blocks.iter().map(String::len).sum::<usize>() + blocks.len().saturating_sub(1) * 2;
+        for &(i, _, _) in &passages {
+            fixed -= blocks[i].len();
+        }
+        let mut left = budget.bytes.saturating_sub(fixed);
+        passages.sort_by_key(|&(i, _, _)| blocks[i].len());
+        let mut count = passages.len();
+        for (i, start, id) in passages {
+            let bytes = left / count;
+            if blocks[i].len() > bytes
+                && let Some(short) = (PassageBudget { bytes, ..budget }).preview(&blocks[i], start)
+            {
+                blocks[i] = short;
+                seen.remove(&id);
+                out.new.retain(|s| s != &id);
+            }
+            left = left.saturating_sub(blocks[i].len());
+            count -= 1;
         }
     }
     out.text = blocks.join("\n\n");

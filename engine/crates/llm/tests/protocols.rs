@@ -824,3 +824,54 @@ fn direct_decoders_never_replay_a_terminal_event() {
         assert!(decoder.finish().unwrap().is_empty());
     }
 }
+
+#[tokio::test]
+async fn gateways_returning_whole_json_for_a_stream_still_emit_one_reply() {
+    for (wire, file) in [
+        (Protocol::OpenAiChat, "chat.json"),
+        (Protocol::OpenAiResponses, "responses.json"),
+        (Protocol::AnthropicMessages, "messages.json"),
+    ] {
+        let mut body = b" \r\n".to_vec();
+        body.extend(fixture(file));
+        for size in [1, body.len()] {
+            let events = read_stream(wire, &body, size).await;
+            assert!(matches!(events.as_slice(), [
+                Ok(Event::TextDelta(text)), Ok(Event::ToolCall { name, .. }), Ok(Event::Done(reply))
+            ] if text == "Checking." && name == "search" && *reply == fixture_reply(wire)));
+        }
+        let error = read_stream(wire, br#"{"error":{"message":"busy"}}"#, 2).await;
+        assert!(matches!(error.as_slice(), [Err(Error::Endpoint(msg))] if msg == "busy"));
+        let broken = read_stream(wire, br#"{"partial":"#, 2).await;
+        assert!(matches!(broken.as_slice(), [Err(Error::Decode(_))]));
+    }
+}
+
+#[test]
+fn responses_snapshots_fill_gaps_without_repeating_tool_events() {
+    let mut decoder = decode::Decoder::new(Protocol::OpenAiResponses);
+    let call = json!({"type":"function_call","call_id":"c","name":"search","arguments":"{}"});
+    let first = decoder
+        .push(&json!({"type":"response.output_item.done","item":call}))
+        .unwrap();
+    assert!(matches!(first.as_slice(), [Event::ToolCall { .. }]));
+    let final_events = decoder
+        .push(&json!({"type":"response.completed","response":{"output":[
+            call, {"type":"message","content":[{"type":"output_text","text":"ok"}]}
+        ]}}))
+        .unwrap();
+    assert!(
+        matches!(final_events.as_slice(), [Event::Done(r)] if r.text() == "ok" && r.tool_calls().count() == 1)
+    );
+
+    let mut decoder = decode::Decoder::new(Protocol::OpenAiResponses);
+    decoder
+        .push(&json!({"type":"response.output_text.delta","delta":"ok"}))
+        .unwrap();
+    let events = decoder
+        .push(&json!({"type":"response.completed","response":{"usage":{"output_tokens":2}}}))
+        .unwrap();
+    assert!(
+        matches!(events.as_slice(), [Event::Done(r)] if r.text() == "ok" && r.usage.output == 2)
+    );
+}

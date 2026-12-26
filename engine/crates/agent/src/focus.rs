@@ -8,7 +8,7 @@ use index::{Item, Level, SearchResponse};
 
 const PRIMARY: usize = 3;
 const NEIGHBOURS: usize = 2;
-const BYTES: usize = 4_000;
+pub(crate) const BYTES: usize = 4_000;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Intent {
@@ -74,6 +74,13 @@ pub(crate) fn past(w: &Wording, text: &str) -> bool {
     }
 }
 
+/// The speaker becomes the new subject, while the earlier topic supplies
+/// the attributes. Other follow-ups keep the original subject.
+pub(crate) fn about_speaker(w: &Wording, text: &str) -> bool {
+    let text = trim(text).to_lowercase();
+    cues(w, "harness.personal_followup").any(|cue| cue == text)
+}
+
 pub(crate) fn intent(w: &Wording, text: &str) -> Intent {
     let text = trim(text).to_lowercase().replace('\u{2019}', "'");
     let exact = |key| cues(w, key).any(|cue| text == cue);
@@ -85,7 +92,7 @@ pub(crate) fn intent(w: &Wording, text: &str) -> Intent {
         .all(smalltalk);
     if text.is_empty() || greeting || exact("harness.switch") {
         Intent::Conversation
-    } else if exact("harness.followup") {
+    } else if exact("harness.followup") || exact("harness.personal_followup") {
         Intent::Followup
     } else if past(w, &text) || mentions("harness.lookup") {
         Intent::Topic
@@ -129,20 +136,21 @@ pub(crate) fn material(
     low_hits: usize,
     note_low: bool,
     speaker: Option<&str>,
+    budget: assemble::PassageBudget<'_>,
 ) -> Material {
     let low = resp.confidence.level == Level::Low;
     let limit = if low { low_hits.min(2) } else { PRIMARY };
     resp.excluded.truncate(limit);
     let mut texts = HashSet::new();
     resp.hits.retain(|hit| match &hit.item {
-        Item::Unit(u) => texts.insert(u.text.trim().to_owned()),
+        Item::Unit(u) => texts.insert((u.persons.clone(), u.text.trim().to_owned())),
         Item::Memory { .. } => true,
     });
     resp.hits.truncate(limit);
     let mut left = if low { 0 } else { NEIGHBOURS };
     for hit in &mut resp.hits {
         hit.neighbours.retain(|n| {
-            if left == 0 || !texts.insert(n.text.trim().to_owned()) {
+            if left == 0 || !texts.insert((n.persons.clone(), n.text.trim().to_owned())) {
                 return false;
             }
             left -= 1;
@@ -150,12 +158,23 @@ pub(crate) fn material(
         });
     }
 
-    // Count rendered bytes, including the substituted names, headers and notes.
-    // Drop neighbours before ranked hits. Only the chosen blocks become citable.
+    // Drop context before shortening a ranked passage. Keep whole memory
+    // records and reserve space for repeat ids, labels, notes and separators.
     loop {
-        let mut out = assemble::material(ctx, &resp, &mut seen.clone(), limit, note_low, speaker);
-        if out.text.len() <= BYTES {
-            return out;
+        let render = |resp: &SearchResponse, budget| {
+            assemble::material(
+                ctx,
+                resp,
+                &mut seen.clone(),
+                limit,
+                note_low,
+                speaker,
+                budget,
+            )
+        };
+        let full = render(&resp, None);
+        if full.text.len() <= budget.bytes {
+            return full;
         }
         if resp
             .hits
@@ -165,28 +184,20 @@ pub(crate) fn material(
         {
             continue;
         }
-        if resp.hits.len() > 1 {
-            resp.hits.pop();
-            continue;
+        let short = render(&resp, Some(budget));
+        if short.text.len() <= budget.bytes {
+            return short;
         }
-        if resp.excluded.pop().is_some() {
-            continue;
+        if resp.hits.len() > 1 || resp.excluded.is_empty() {
+            if resp.hits.pop().is_none() {
+                return Material {
+                    level: full.level,
+                    ..Material::default()
+                };
+            }
+        } else {
+            resp.excluded.pop();
         }
-        // An exceptionally long first passage becomes a one-line preview. The
-        // next search can still load it in full (see request::full_ids).
-        if let Some(hit) = resp.hits.first()
-            && let Item::Unit(unit) = &hit.item
-        {
-            let at = out.text.find(&format!("[#{}]", unit.id)).unwrap_or(0);
-            let preview = out.text[at..].replace(['\n', '\r'], " ");
-            out.text.truncate(at);
-            out.text.push_str(&preview);
-            out.new.clear();
-        }
-        out.text
-            .truncate(out.text.floor_char_boundary(BYTES - '…'.len_utf8()));
-        out.text.push('…');
-        return out;
     }
 }
 

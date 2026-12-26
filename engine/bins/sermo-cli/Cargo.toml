@@ -24,7 +24,6 @@ api.workspace = true
 runtime.workspace = true
 application.workspace = true
 media.workspace = true
-world.workspace = true
 # Reads a password without echoing it.
 rpassword.workspace = true
 ratatui.workspace = true
@@ -34,6 +33,7 @@ rustyline = { workspace = true, features = ["custom-bindings"] }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "signal", "sync", "time"] }
 
 [dev-dependencies]
+world.workspace = true
 agent.workspace = true
 llm.workspace = true
 folio = { workspace = true, features = ["fixture"] }

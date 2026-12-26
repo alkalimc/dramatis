@@ -247,7 +247,12 @@ impl Agent {
         if gone(&unit) {
             return Ok(Err(self.refuse(names, "harness.error.not_found", &g.id)));
         }
-        let seen = self.seen(seg)?;
+        // A projection can omit a body still present in the log.
+        let seen = if turn.compacted {
+            Default::default()
+        } else {
+            self.seen(seg)?
+        };
         let mut all: Vec<folio::Unit> = around.into_iter().filter(|u| !gone(u)).collect();
         let at = all
             .iter()
@@ -730,8 +735,9 @@ impl Agent {
                     self.show_action(turn, action)?;
                 }
                 let mut results = Vec::new();
+                let terms = self.ix().segmenter().segment_for_query(&f.topic);
                 for m in &people.persons {
-                    let mut row = crate::discovery::result(names, &m.reason);
+                    let mut row = crate::discovery::result(names, &m.reason, &terms);
                     row["person_id"] = serde_json::json!(m.person);
                     row["name"] = serde_json::json!(self.display(&m.person)?);
                     row["present"] = serde_json::json!(

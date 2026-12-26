@@ -41,6 +41,15 @@ tokio = { workspace = true, features = ["time"] }
 # under it directly; same versions as the plugin's, from the lock file.
 [target.'cfg(target_os = "macos")'.dependencies]
 mac-notification-sys.workspace = true
+# Use the same AppKit and file dialog crates as Tauri for the status item and
+# the native panel when its language differs from the host's launch language.
+objc2.workspace = true
+objc2-app-kit = { workspace = true, features = [
+    "NSApplication", "NSRunningApplication", "NSStatusBar", "NSStatusItem", "NSStatusBarButton",
+    "NSButton", "NSControl", "NSImage", "NSResponder", "NSView", "NSWindow", "NSScreen",
+] }
+objc2-foundation = { workspace = true, features = ["NSBundle", "NSArray", "NSString"] }
+rfd.workspace = true
 # Draws a group's picture for a notification. The lock file has this version already,
 # for tauri; PNG is the only format the cached pictures and the user's own are stored in,
 # so no other codec is built.

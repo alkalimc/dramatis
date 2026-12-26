@@ -17,6 +17,8 @@ class ArchitectureTest(unittest.TestCase):
             ("api", "world", "dependencies"),
             ("runtime", "rusqlite", "build-dependencies"),
             ("agent", "plugin", "dependencies"),
+            ("agent", "llm", "dependencies"),
+            ("agent-bridge", "llm", "dependencies"),
             ("llm", "reqwest", "dependencies"),
             ("application", "agent", "dependencies"),
         ]:
@@ -62,6 +64,14 @@ class ArchitectureTest(unittest.TestCase):
             ("index", "world", "product"),
             ("llm", "index", "portable"),
             ("runtime", "rusqlite", "compose"),
+            ("sermo-cli", "world", "client ports"),
+            ("sermo-cli", "model-service", "client ports"),
+            ("sermo", "reqwest", "client ports"),
+            ("sermo", "agent-bridge", "client ports"),
+            ("prompt", "model", "model or agent ports"),
+            ("application", "llm", "model or agent ports"),
+            ("agent", "llm", "model interface"),
+            ("agent-bridge", "llm", "model interface"),
         ]:
             with (
                 self.subTest(name=name, dep=dep),

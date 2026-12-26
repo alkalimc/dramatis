@@ -7,7 +7,8 @@ mod tasks;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use agent::{Agent, Parts};
+use agent::{Agent, Parts, persona::Personas};
+
 use api::endpoints::Endpoints;
 use api::types::ChannelId;
 use api::{ApiError, ApiResult};
@@ -18,16 +19,17 @@ pub use agent::{Config, Frontend, diag, params::Params as AgentParams};
 use port::Port;
 pub use world::quota::Call;
 
+type CorpusSource = dyn Fn() -> ApiResult<(index::Index, Arc<Personas>)> + Send + Sync;
+
 /// Immutable inputs. The selected save and credentials are kept separately and
 /// replaced together so a switch cannot reuse the previous file's password.
 pub struct BridgeParts {
     /// Supplied by the selected corpus. A path alone cannot identify its build.
-    pub open_index: Arc<dyn Fn() -> ApiResult<index::Index> + Send + Sync>,
+    pub open_corpus: Arc<CorpusSource>,
     pub config: Config,
-    pub llm: llm::Llm,
+    pub models: model::Client,
     pub sink: Arc<dyn api::port::Sink>,
     pub clock: Arc<dyn agent::Clock>,
-    pub keys: Arc<dyn model::Keys>,
     pub quiet: bool,
     pub plugins: Option<Arc<dyn plugin_api::Hooks>>,
 }
@@ -77,14 +79,14 @@ impl BridgeParts {
             return Err(ApiError::NotFound);
         }
         let world = world::World::open_existing(path, key.as_deref()).map_err(world_err)?;
-        let index = (self.open_index)()?;
+        let (index, personas) = (self.open_corpus)()?;
         let agent = Agent::new(Parts {
             world,
             index,
+            personas,
             config: self.config.clone(),
             endpoints: Endpoints::default(),
-            keys: self.keys.clone(),
-            llm: self.llm.clone(),
+            models: self.models.clone(),
             sink: self.sink.clone(),
             clock: self.clock.clone(),
         })?;
@@ -277,15 +279,21 @@ mod tests {
     async fn switching_invalidates_builds_and_never_recreates_a_missing_save() {
         let file = folio::fixture::Builder::new().finish();
         let parts = BridgeParts {
-            open_index: {
+            open_corpus: {
                 let path = file.path().to_owned();
-                Arc::new(move || index::Index::open(&path, Default::default()).map_err(io))
+                Arc::new(move || {
+                    let index = index::Index::open(&path, Default::default()).map_err(io)?;
+                    let personas = Personas::load(index.folio()).map_err(io)?;
+                    Ok((index, Arc::new(personas)))
+                })
             },
             config: Config::default(),
-            llm: llm::Llm::new(Arc::new(llm::MemoryTransport::new([])), llm::Retry::none()),
+            models: model::Client::new(
+                llm::Llm::new(Arc::new(llm::MemoryTransport::new([])), llm::Retry::none()),
+                Arc::new(model::StaticKeys::default()),
+            ),
             sink: Arc::new(agent::NoSink),
             clock: Arc::new(Clock),
-            keys: Arc::new(model::StaticKeys::default()),
             quiet: true,
             plugins: None,
         };
