@@ -25,10 +25,11 @@ jobs:
         name: Check public source availability
         run: |
           for repo in origo-engine origo-compiler sermo-ui; do
-            code=$(curl --silent --show-error --retry 3 -o /dev/null -w '%{http_code}' "https://api.github.com/repos/alkalimc/$repo")
+            # Probe anonymous Git reads directly, without a token or REST quota.
+            code=$(curl --silent --show-error --retry 3 -o /dev/null -w '%{http_code}' "https://github.com/alkalimc/$repo.git/info/refs?service=git-upload-pack")
             case "$code" in
               200) ;;
-              404)
+              401|404)
                 echo "::notice::$repo is not publicly available. Skipping the full build matrix and running independent tests."
                 echo "complete=false" >> "$GITHUB_OUTPUT"
                 exit 0 ;;
