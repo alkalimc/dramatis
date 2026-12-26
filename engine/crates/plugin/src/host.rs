@@ -635,7 +635,7 @@ mod tests {
         std::fs::create_dir_all(&folder).unwrap();
         std::fs::write(
             folder.join("plugin.toml"),
-            "name = 'probe'\ncommand = ['unused']\nhooks = ['message']",
+            "name = 'probe'\nprotocol = 1\ncommand = ['unused']\nhooks = ['message']",
         )
         .unwrap();
         let host = Host::new(dir.clone(), None, "test");
