@@ -12,16 +12,24 @@ macro_rules! events {
         $(
             $(#[$doc])*
             #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
-            #[cfg_attr(feature = "tauri", derive(tauri_specta::Event))]
             pub struct $name $body
         )*
 
         /// Event names as the UI listens for them.
         pub const EVENTS: &[&str] = &[$(stringify!($name)),*];
 
-        #[cfg(feature = "tauri")]
-        pub(crate) fn collect() -> tauri_specta::Events {
-            tauri_specta::collect_events![$($name),*]
+        /// Everything the engine can push to a sink.
+        #[derive(Debug, Clone, PartialEq)]
+        pub enum Event {
+            $($name($name),)*
+        }
+
+        /// Pass the payload type names to a consumer macro in an adapter.
+        #[macro_export]
+        macro_rules! visit_events {
+            ($visitor:ident) => {
+                $visitor! { $($name),* }
+            };
         }
     };
 }

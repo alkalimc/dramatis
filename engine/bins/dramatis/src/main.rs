@@ -23,7 +23,7 @@ use tauri::RunEvent;
 use tauri::{Manager, WindowEvent};
 
 fn main() {
-    let bindings = api::builder();
+    let bindings = dramatis::builder();
     let builder = tauri::Builder::default();
     // The menu bar is macOS's; elsewhere it would sit inside the window.
     #[cfg(target_os = "macos")]
@@ -32,7 +32,7 @@ fn main() {
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())
         // The placeholder until `shell::start` opens the real engine.
-        .manage(api::Handle::new(api::Stub))
+        .manage(dramatis::Handle::new(api::Stub))
         .invoke_handler(bindings.invoke_handler())
         .on_window_event(|window, event| match event {
             WindowEvent::CloseRequested { api, .. } => {

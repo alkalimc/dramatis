@@ -56,38 +56,58 @@ impl<S: Store> Cached<S> {
         keys.entry(profile.to_owned()).or_default().clone()
     }
 
-    fn get(&self, profile: &str) -> Result<Option<Secret>> {
+    fn with_slot<T>(
+        &self,
+        profile: &str,
+        operation: impl FnOnce(&mut Option<Secret>) -> Result<T>,
+    ) -> Result<T> {
         let slot = self.slot(profile);
         let mut key = slot.lock().unwrap_or_else(|e| e.into_inner());
+        let result = operation(&mut key);
+        // Failed lookups, existence probes and deletes otherwise keep a mutex
+        // for every name ever seen. Never detach a slot that has a waiter.
+        // The registry is held only for lookup/removal, never during storage I/O.
         if key.is_none() {
-            *key = self.store.read(profile)?;
+            let mut keys = self.keys.lock().unwrap_or_else(|e| e.into_inner());
+            if Arc::strong_count(&slot) == 2 {
+                // registry and this operation
+                keys.remove(profile);
+            }
+            drop(key);
+            drop(slot);
         }
-        Ok(key.clone())
+        result
+    }
+
+    fn get(&self, profile: &str) -> Result<Option<Secret>> {
+        self.with_slot(profile, |key| {
+            if key.is_none() {
+                *key = self.store.read(profile)?;
+            }
+            Ok(key.clone())
+        })
     }
 
     fn has(&self, profile: &str) -> Result<bool> {
-        let slot = self.slot(profile);
-        let key = slot.lock().unwrap_or_else(|e| e.into_inner());
-        if key.is_some() {
-            return Ok(true);
-        }
-        self.store.exists(profile)
+        self.with_slot(profile, |key| {
+            Ok(key.is_some() || self.store.exists(profile)?)
+        })
     }
 
     fn set(&self, profile: &str, key: &str) -> Result<()> {
-        let slot = self.slot(profile);
-        let mut cached = slot.lock().unwrap_or_else(|e| e.into_inner());
-        *cached = None;
-        self.store.write(profile, key)?;
-        *cached = Some(Secret::new(key));
-        Ok(())
+        self.with_slot(profile, |cached| {
+            *cached = None;
+            self.store.write(profile, key)?;
+            *cached = Some(Secret::new(key));
+            Ok(())
+        })
     }
 
     fn delete(&self, profile: &str) -> Result<()> {
-        let slot = self.slot(profile);
-        let mut key = slot.lock().unwrap_or_else(|e| e.into_inner());
-        *key = None;
-        self.store.remove(profile)
+        self.with_slot(profile, |key| {
+            *key = None;
+            self.store.remove(profile)
+        })
     }
 }
 
@@ -265,6 +285,25 @@ mod tests {
         c.delete("a").unwrap();
         assert!(c.get("a").unwrap().is_none());
         assert!(!c.has("a").unwrap());
+    }
+
+    #[test]
+    fn empty_slots_retire_without_detaching_a_waiter() {
+        let (cache, _, _) = cache(&[]);
+        for i in 0..1_000 {
+            let name = i.to_string();
+            assert!(!cache.has(&name).unwrap());
+            assert!(cache.get(&name).unwrap().is_none());
+        }
+        assert!(cache.keys.lock().unwrap().is_empty());
+
+        let waiter = cache.slot("a");
+        cache.delete("a").unwrap();
+        cache.set("a", "new").unwrap();
+        assert_eq!(waiter.lock().unwrap().as_ref().unwrap().expose(), "new");
+        drop(waiter);
+        cache.delete("a").unwrap();
+        assert!(cache.keys.lock().unwrap().is_empty());
     }
 
     #[test]

@@ -877,7 +877,8 @@ async fn the_first_run_questions_are_optional_and_asked_once_per_home() {
 
 /// Two memories in the world, written the way a wrap-up would.
 async fn plant_memories(r: &Rig) {
-    r.bridge.agent().await.unwrap().with_world(|w| {
+    {
+        let w = world::World::open_existing(r.engine.home().world().unwrap(), None).unwrap();
         for text in ["Ann likes jasmine tea", "Bo works at the forge"] {
             w.execute(
                 "INSERT INTO fact(author, audience_kind, kind, text, created_at)
@@ -886,7 +887,7 @@ async fn plant_memories(r: &Rig) {
             )
             .unwrap();
         }
-    });
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -2138,7 +2139,8 @@ async fn away_shows_in_the_prompt_and_writing_ends_it() {
 #[tokio::test(flavor = "multi_thread")]
 async fn plans_are_listed_by_class_and_marked_done_or_dropped() {
     let mut r = rig().await;
-    r.bridge.agent().await.unwrap().with_world(|w| {
+    {
+        let w = world::World::open_existing(r.engine.home().world().unwrap(), None).unwrap();
         let rows = [
             ("fact", "Ann likes jasmine tea", "NULL", "NULL"),
             ("plan", "Send the supply form", "'user'", "1000"),
@@ -2160,7 +2162,7 @@ async fn plans_are_listed_by_class_and_marked_done_or_dropped() {
             )
             .unwrap();
         }
-    });
+    }
     let listed = r.run("/memories").await;
     // Grouped by class in the order facts, plans, events; numbers follow what is on screen.
     let at = |needle: &str| {

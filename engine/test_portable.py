@@ -7,18 +7,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from check_architecture import ENGINE, require, toml
-
-PORTABLE = (
-    "api",
-    "world",
-    "plugin-api",
-    "plugin",
-    "llm",
-    "model",
-    "model-service",
-    "media",
-)
+from check_architecture import ENGINE, PORTABLE, require, toml
 
 
 def packages(path):

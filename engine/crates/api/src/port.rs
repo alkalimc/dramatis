@@ -19,10 +19,7 @@ use async_trait::async_trait;
 
 use crate::endpoints::{Endpoints, Profile};
 use crate::error::{ApiError, ApiResult};
-use crate::events::{
-    AwayChanged, MessageAdded, MessageDelta, MessageRemoved, ModeChanged, Notification,
-    QuotaChanged, Rewound, RosterChanged, ToolCalled, TurnActivity, WorldChanged,
-};
+pub use crate::events::Event;
 use crate::types::{ChannelId, MessageId, PersonId};
 use crate::views::{EndpointTest, ForwardTo, ImagePart, NetworkSetting};
 
@@ -31,6 +28,25 @@ use crate::views::{EndpointTest, ForwardTo, ImagePart, NetworkSetting};
 pub enum GroupChange {
     Renamed(Option<String>),
     Described(Option<String>),
+}
+
+/// Held across a save transition. Dropping the guard resumes task admission,
+/// including when an operation returns early with an error.
+#[must_use = "keep the pause alive until both connections have switched"]
+pub struct AgentPause(Option<Box<dyn FnOnce() + Send>>);
+
+impl AgentPause {
+    pub fn new(resume: impl FnOnce() + Send + 'static) -> Self {
+        Self(Some(Box::new(resume)))
+    }
+}
+
+impl Drop for AgentPause {
+    fn drop(&mut self) {
+        if let Some(resume) = self.0.take() {
+            resume();
+        }
+    }
 }
 
 #[async_trait]
@@ -139,9 +155,13 @@ pub trait AgentPort: Send + Sync + 'static {
         true
     }
 
+    /// Atomically reject a busy agent or reserve it against new commands, ticks
+    /// and background jobs until the returned guard is dropped.
+    fn pause(&self) -> ApiResult<AgentPause>;
+
     /// Work on the world database at `path` from now on (a different save, or the same one
-    /// after its password changed; `key` is the password of an encrypted one). Only called
-    /// while [`idle`](Self::idle).
+    /// after its password changed). Call under a pause, except at startup or when
+    /// invalidating a file replaced externally.
     fn switch_world(&self, _path: &std::path::Path, _key: Option<&str>) {}
 }
 
@@ -199,23 +219,6 @@ pub trait NetPort: Send + Sync + 'static {
 /// The keychain account of the manual proxy's password (a profile name cannot be this:
 /// profile names are plain words).
 pub const PROXY_ACCOUNT: &str = "(proxy)";
-
-/// Everything the engine pushes to the window, as the seam's event types.
-#[derive(Debug, Clone, PartialEq)]
-pub enum Event {
-    MessageDelta(MessageDelta),
-    TurnActivity(TurnActivity),
-    MessageAdded(MessageAdded),
-    ToolCalled(ToolCalled),
-    WorldChanged(WorldChanged),
-    ModeChanged(ModeChanged),
-    RosterChanged(RosterChanged),
-    AwayChanged(AwayChanged),
-    QuotaChanged(QuotaChanged),
-    Rewound(Rewound),
-    MessageRemoved(MessageRemoved),
-    Notification(Notification),
-}
 
 pub trait Sink: Send + Sync + 'static {
     fn emit(&self, event: Event);
@@ -298,6 +301,10 @@ impl AgentPort for Unwired {
     }
 
     fn set_endpoints(&self, _: &Endpoints) {}
+
+    fn pause(&self) -> ApiResult<AgentPause> {
+        Ok(AgentPause::new(|| {}))
+    }
 }
 
 #[async_trait]

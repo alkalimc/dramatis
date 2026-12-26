@@ -19,11 +19,19 @@ const MESSAGES_BREAKPOINTS: u8 = 4;
 
 /// One request, ready for a transport. `headers` never carries the secret: the
 /// transport adds it with [`auth_headers`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Rendered {
     pub url: String,
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
+}
+
+impl std::fmt::Debug for Rendered {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Rendered")
+            .field("body_len", &self.body.len())
+            .finish_non_exhaustive()
+    }
 }
 
 pub fn render(ep: &Endpoint, req: &Request) -> Result<Rendered> {

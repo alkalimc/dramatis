@@ -1,6 +1,7 @@
 //! Provider-neutral types. Nothing here names a wire format except [`Protocol`].
 
 use std::fmt;
+use std::sync::Arc;
 
 use serde_json::Value;
 
@@ -16,13 +17,13 @@ pub enum Protocol {
     AnthropicMessages,
 }
 
-/// A key held only as long as a request needs it. Never printed.
+/// A shared key. Cloning an endpoint never copies the credential bytes.
 #[derive(Clone, Default)]
-pub struct Secret(String);
+pub struct Secret(Arc<String>);
 
 impl Secret {
     pub fn new(s: impl Into<String>) -> Self {
-        Self(s.into())
+        Self(Arc::new(s.into()))
     }
 
     /// For the transport only: the value goes into a request header and nowhere else.
@@ -56,7 +57,7 @@ pub struct Caps {
     pub cache_min_prefix: Option<u32>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Endpoint {
     pub protocol: Protocol,
     /// API root including the version segment.
@@ -65,6 +66,17 @@ pub struct Endpoint {
     /// Empty: no authentication header (a local server).
     pub key: Secret,
     pub caps: Caps,
+}
+
+impl fmt::Debug for Endpoint {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // A custom endpoint can embed credentials in the URL itself.
+        f.debug_struct("Endpoint")
+            .field("protocol", &self.protocol)
+            .field("model", &self.model)
+            .field("caps", &self.caps)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Endpoint {

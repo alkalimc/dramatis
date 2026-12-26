@@ -14,33 +14,21 @@ use projection::convert::{self, world_err};
 impl Engine {
     fn fact_view(
         &self,
-        conn: &world::Connection,
-        audiences: &mut HashMap<world::ChannelId, Vec<PersonRef>>,
-        f: &fact::Fact,
+        audiences: &HashMap<world::ChannelId, Vec<PersonRef>>,
+        f: fact::Fact,
         offset: i32,
-    ) -> ApiResult<FactView> {
+    ) -> FactView {
         let audience = match &f.audience {
             fact::Audience::World => Audience::World,
-            fact::Audience::Participants(ch) => {
-                let persons = match audiences.entry(*ch) {
-                    std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
-                    std::collections::hash_map::Entry::Vacant(e) => {
-                        let people = fact::audience_persons(conn, &f.audience)
-                            .map_err(world_err)?
-                            .unwrap_or_default();
-                        e.insert(people.iter().map(|p| self.person_ref(p.as_str())).collect())
-                    }
-                };
-                Audience::Participants {
-                    channel: convert::channel_id(*ch),
-                    persons: persons.clone(),
-                }
-            }
+            fact::Audience::Participants(ch) => Audience::Participants {
+                channel: convert::channel_id(*ch),
+                persons: audiences.get(ch).cloned().unwrap_or_default(),
+            },
             fact::Audience::Own(p) => Audience::Own {
                 person: self.person_ref(p.as_str()),
             },
         };
-        Ok(FactView {
+        FactView {
             id: convert::fact_id(f.id),
             author: convert::author(&f.author),
             audience,
@@ -55,24 +43,35 @@ impl Engine {
             due: f.due.map(|ms| convert::ts(ms, offset)),
             delivered: f.delivered,
             outcome: f.outcome.map(convert::fact_outcome),
-            text: f.text.clone(),
+            text: f.text,
             retracted: f.retracted,
             created_at: convert::ts(f.created_at, offset),
-        })
+        }
     }
 
     pub(crate) fn facts_impl(&self, filter: FactFilter) -> ApiResult<FactList> {
         let offset = self.now().offset_min;
         let person = filter.person.as_ref().map(convert::world_person);
-        let w = self.w();
-        let (live, deleted) = fact::counts(&w).map_err(world_err)?;
-        let mut audiences = HashMap::new();
-        let listed = fact::list(&w, convert::fact_scope(filter.scope), person.as_ref())
-            .map_err(world_err)?;
-        let mut items = Vec::with_capacity(listed.len());
-        for f in &listed {
-            items.push(self.fact_view(&w, &mut audiences, f, offset)?);
-        }
+        let ((live, deleted), listed, participants) = world::snapshot(&self.w(), |conn| {
+            let counts = fact::counts(conn)?;
+            let facts = fact::list(conn, convert::fact_scope(filter.scope), person.as_ref())?;
+            let participants = fact::participant_audiences(conn, &facts)?;
+            Ok((counts, facts, participants))
+        })
+        .map_err(world_err)?;
+        let audiences = participants
+            .into_iter()
+            .map(|(ch, people)| {
+                (
+                    ch,
+                    people.iter().map(|p| self.person_ref(p.as_str())).collect(),
+                )
+            })
+            .collect();
+        let items = listed
+            .into_iter()
+            .map(|f| self.fact_view(&audiences, f, offset))
+            .collect();
         let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
         Ok(FactList {
             total: count(live),

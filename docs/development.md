@@ -26,13 +26,13 @@ The Rust workspace lives under `engine/`. Product libraries are in `crates/`, th
 
 | Change | Owner and boundary |
 | --- | --- |
-| Client contract | `api` defines commands, events, views, errors, endpoint configuration, tool schemas and service traits. The optional `tauri` feature adds desktop bindings. |
+| Client contract | `api` defines commands, events, views, errors, endpoint configuration, tool schemas and service traits. The desktop library in `bins/dramatis` owns all Tauri bindings and the replaceable command handle. It derives handlers, event registration and dispatch from the same declarations as the Rust trait and event enum. |
 | Command execution | `application::Engine` implements `api::Api`, selects the active corpus and save, and dispatches through injected ports. Database queries belong in `world` or `folio`. |
 | Files and saves | `save-store` handles the home directory, save files, cross-process leases, relocation and update settings. `dramatis-migrate` owns historical conversion steps. |
-| World state | `world` owns the current save schema, visibility rules, time, messages, memories, conversation logs and usage queries. |
+| World state | `world` owns the save schema, visibility rules, time, messages, memories, conversation logs and usage queries. List queries read related rows in batches from one snapshot. |
 | Client data | `projection` converts IDs, errors and domain values into API types. Its `messages` feature adds message metadata, retrieval and media dependencies. `media` handles image processing and the bounded local cache. |
 | Conversation | `agent` schedules turns per channel, chooses tools, manages budgets and records usage. `prompt` loads personas, assembles cached prefixes and turn text, and checks replies. |
-| Task lifetime | `agent-bridge` implements `AgentPort`, constructs the agent lazily and tracks background jobs. It discards an obsolete build after a save switch and waits for a cancelled reply to release its channel before rewinding. |
+| Task lifetime | `agent-bridge` implements `AgentPort`, constructs the agent lazily and tracks background jobs. The application receives a command port. Clients receive only task controls and metering. A save transition holds an `AgentPause` guard until both connections have switched. A cancelled caller releases its reservation only after the blocking task finishes opening the database. |
 | Models and network | `model` resolves a profile and exposes credential access. `llm` handles wire formats, streaming and retries over `Transport`. `model-service` supplies HTTP, proxy configuration and the system keychain. |
 | Extensions | `plugin-api` separates settings management from conversation hooks. `plugin` owns manifest discovery, child processes, time limits and protocol validation. |
 | Startup | `runtime::Runtime::open` assembles the engine, bridge, system services, plugin host and shared event sink. `dramatis` owns desktop integration. `dramatis-cli` owns terminal interaction and visibility checks. |
@@ -43,7 +43,17 @@ For example, the desktop and terminal clients both call `send_message`. The engi
 ### Forge and UI
 
 - The Python wrapper in `forge/` exposes `dramatis_forge`. The product owns the entry points, model clients, persona generator and wording keys under `forge/src/dramatis_forge/`. Use `host.py` for distribution settings and `product_commands.py` to register product-specific commands. Shared parsing, build, schema and reporting code lives in `forge/compiler/spkc_compiler/`. Editable installs search the pinned source tree. Wheels package these modules under `dramatis_forge`. Packs import the product namespace in both cases.
-- The React app lives in `frontend/ui/`. See `frontend/ui/README.md` for browser fixtures and `frontend/docs/chat-ui-handoff.md` for interaction contracts. `src/store/actions.ts` issues commands, `src/store/events.ts` owns subscriptions and `src/store/reducer.ts` updates state. For an isolated browser session use `pnpm dev` from the UI directory.
+- The React app lives in `frontend/ui/`. See `frontend/ui/README.md` for browser fixtures and `frontend/docs/chat-ui-handoff.md` for interaction contracts. `src/api/bootstrap.ts` loads the active host. `src/store/core.ts` owns subscriptions independently of React, `src/store/history.ts` coalesces requests per channel and save, `src/store/actions.ts` issues commands, `src/store/events.ts` owns subscriptions and `src/store/reducer.ts` updates state. For an isolated browser session use `pnpm dev` from the UI directory.
+
+### Save transitions
+
+Hold the guard returned by `AgentPort::pause` throughout any transition that requires an idle agent. A reservation fails with `Busy` if a model command, background task or database open is in progress. While the guard lives, new work also fails with `Busy`. Dropping the guard resumes admission on success and on error.
+
+Use `LockedSave` for renames, deletes and password changes. It owns the exclusive sidecar lock. A stable `.catalog.lock` in the saves directory serializes lock conversions and name changes. Readers hold the catalog only while acquiring their shared save lock. A rename keeps the catalog reserved until commit or rollback and moves the save lock to the destination. Deletion and downgrade consume the guard. A staged database lives in its own temporary directory next to the destination, so cleanup includes the SQLite journal. New saves use no-clobber publication. An explicit export must target a path outside the managed saves directory. A verified rewrite can replace the original.
+
+### Model transport
+
+Configure the final API address for requests carrying credentials. Only header-free GET requests can follow redirects, up to ten hops with no HTTPS downgrade. The HTTP adapter limits a response or event stream to 64 MiB and reads at most 64 KiB or two seconds of an error body. The protocol decoder consumes incrementally and releases the stream at its terminal event. A Chat stream that closes without `[DONE]` must at least have reported a finish reason.
 
 ## Full checkout and version policy
 
@@ -63,7 +73,9 @@ The full check requires a clean working tree inside each submodule and a matchin
 | Forge | The project version and `dramatis_forge.__version__` match the product. The Hatch hook enforces `compiler-version = "1.0.0"` from `forge/pyproject.toml` and checks that compiler sources and their licence are present. |
 | UI | `frontend/ui/package.json` tracks the product release. It also selects the pnpm version. The UI repository owns `pnpm-lock.yaml`. |
 
-Declare every Cargo dependency once in `[workspace.dependencies]`. Consumers inherit it with `workspace = true` and select features locally. For a new production dependency, review the effect on the owning crate and update its exact list in `[workspace.metadata.boundaries]`. Optional, build and platform-specific dependencies count. Test-only dependencies inherit the same versions and stay outside that list. The checker rejects cycles, dependencies between the agent and command handlers, and indirect paths from domain logic to system adapters. Keep Tokio within the 1.53 patch series and update the Specta packages together.
+Declare every Rust dependency once in `[workspace.dependencies]` with its exact `=major.minor.patch` version (including prerelease suffixes). Consumers inherit the version with `workspace = true` and select features locally. Keep the Specta packages together. Review the release notes, update the pins, run `cargo update -p <package> --precise <version>` from `engine/` and review the lockfile. CI uses Rust 1.100.1.
+
+The crate graph determines what code can import. The review lists in `[workspace.metadata.boundaries]` and `[workspace.metadata.test-support]` record production dependencies and additional test dependencies respectively. Optional, build and platform-specific dependencies count as production edges. The checker compares the declarations with the graph in `Cargo.lock` even without the private sources. It also checks the registry, checksum format and exact direct versions. Cargo verifies downloaded content. The desktop host is the only consumer of Tauri. Shared retrieval crates cannot import the product. Portable crates must build without submodules. Product packages forbid unsafe Rust, with a scoped exception for Windows file identity in `save-store`.
 
 For a shared source change, work on a branch in the owning repository. Test and publish the source commit before recording its Git link in the product. Update affected version constraints and lockfiles in the same integration change. Review `git diff --cached --submodule=log` and verify a fresh recursive checkout. Keep build directories and compiled libraries local.
 
@@ -104,14 +116,21 @@ git -C frontend diff --exit-code -- ui/src/api/gen.ts
 
 ## Generated contracts
 
-Review local changes before running generators. The desktop binding test writes `frontend/ui/src/api/gen.ts` on each run. An unchanged interface produces an empty diff in the UI repository.
+The desktop binding test exports twice into a temporary directory and compares the result with `frontend/ui/src/api/gen.ts`. Normal tests leave the UI checkout untouched.
 
 ```sh
 cargo test --locked --manifest-path engine/Cargo.toml -p dramatis --test bindings
 git -C frontend diff --exit-code -- ui/src/api/gen.ts
 ```
 
-When changing an interface, update the UI mock and tests with the generated bindings. For intentional tool or wording changes regenerate the tool snapshot first, then the wording list, which also reads the snapshot.
+After reviewing an interface change, explicitly regenerate, inspect the UI diff and update its mock and tests.
+
+```sh
+DRAMATIS_UPDATE_BINDINGS=1 cargo test --locked --manifest-path engine/Cargo.toml -p dramatis --test bindings
+git -C frontend diff -- ui/src/api/gen.ts
+```
+
+For intentional tool or wording changes regenerate the tool snapshot first, then the wording list, which also reads the snapshot.
 
 ```sh
 UPDATE_SNAPSHOTS=1 cargo test --locked --manifest-path engine/Cargo.toml -p api --test tools

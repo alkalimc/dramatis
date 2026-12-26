@@ -8,6 +8,9 @@ license.workspace = true
 authors.workspace = true
 repository.workspace = true
 
+[lints.rust]
+unsafe_code = "deny"
+
 [dependencies]
 api.workspace = true
 projection.workspace = true
@@ -16,13 +19,10 @@ serde.workspace = true
 serde_json.workspace = true
 toml.workspace = true
 
-[target.'cfg(unix)'.dependencies]
-# `flock` for the per-save advisory lock (std's file locks need a newer toolchain).
-libc.workspace = true
-
 [target.'cfg(windows)'.dependencies]
-# `LockFileEx` for the same lock, and the file index that identifies an opened save.
-windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_IO"] }
+# Windows file identity is not yet available on stable Rust.
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
 
 [dev-dependencies]
 rusqlite.workspace = true
+tempfile.workspace = true

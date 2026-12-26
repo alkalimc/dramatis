@@ -8,6 +8,14 @@ use async_trait::async_trait;
 use futures::StreamExt;
 use llm::transport::{HttpRequest, HttpResponse, Method, StreamResponse, Transport};
 use llm::{Error, Result};
+use reqwest::header::{HeaderName, HeaderValue, LOCATION};
+
+// Complete replies include speech and public files. A declared length is
+// only a hint: enforce the same limit on chunked and decoded responses.
+const MAX_BODY_BYTES: usize = 64 * 1024 * 1024;
+const MAX_ERROR_BYTES: usize = 64 * 1024;
+const ERROR_TIMEOUT: Duration = Duration::from_secs(2);
+const MAX_REDIRECTS: usize = 10;
 
 /// How connections leave this machine.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -38,25 +46,10 @@ pub(crate) struct Proxy {
 impl fmt::Debug for Proxy {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Proxy")
-            .field("url", &redact_proxy(&self.url))
             .field("username", &self.username.is_some())
             .field("password", &self.password.is_some())
-            .field("no_proxy", &self.no_proxy)
-            .finish()
-    }
-}
-
-/// A proxy address with any login in it hidden, for messages and logs.
-fn redact_proxy(url: &str) -> String {
-    match url.split_once("://") {
-        Some((scheme, rest)) => {
-            let (authority, tail) = rest.split_at(rest.find(['/', '?', '#']).unwrap_or(rest.len()));
-            match authority.rsplit_once('@') {
-                Some((_, host)) => format!("{scheme}://***@{host}{tail}"),
-                None => url.to_owned(),
-            }
-        }
-        None => url.to_owned(),
+            .field("no_proxy", &self.no_proxy.is_some())
+            .finish_non_exhaustive()
     }
 }
 
@@ -86,6 +79,9 @@ fn build(network: &Network) -> Result<reqwest::Client> {
             env!("CARGO_PKG_VERSION"),
             " (+https://github.com/alkalimc/dramatis)"
         ))
+        // A redirect must not forward provider headers or replay a private
+        // prompt. Public file downloads follow redirects explicitly below.
+        .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(30))
         // Between chunks, not for the whole call: a thinking model can be silent for
         // minutes before its first byte.
@@ -143,23 +139,117 @@ impl Http {
             .clone()
     }
 
-    async fn start(&self, req: HttpRequest) -> Result<reqwest::Response> {
-        let client = if is_loopback(&req.url) {
+    fn client_for(&self, url: &reqwest::Url) -> reqwest::Client {
+        if is_local(url) {
             self.local.clone()
         } else {
             self.client()
-        };
-        let mut b = match req.method {
-            Method::Get => client.get(&req.url),
-            Method::Post => client.post(&req.url).body(req.body),
-        };
-        for (k, v) in &req.headers {
-            b = b.header(k, v);
         }
-        b.send()
-            .await
-            .map_err(|e| Error::Transport(e.without_url().to_string()))
     }
+
+    async fn start(&self, req: HttpRequest) -> Result<reqwest::Response> {
+        let url =
+            http_url(&req.url).ok_or_else(|| Error::Invalid("invalid HTTP address".into()))?;
+        let public = req.method == Method::Get
+            && req.headers.is_empty()
+            && url.username().is_empty()
+            && url.password().is_none();
+        let client = self.client_for(&url);
+        let mut request = match req.method {
+            Method::Get => client.get(url),
+            Method::Post => client.post(url).body(req.body),
+        };
+        for (name, value) in req.headers {
+            let name = HeaderName::try_from(name)
+                .map_err(|_| Error::Invalid("invalid HTTP header name".into()))?;
+            let mut value = HeaderValue::try_from(value)
+                .map_err(|_| Error::Invalid("invalid HTTP header value".into()))?;
+            // Custom key headers need the same protection as Authorization.
+            value.set_sensitive(true);
+            request = request.header(name, value);
+        }
+        let mut response = request.send().await.map_err(transport_error)?;
+        if !public {
+            return Ok(response);
+        }
+        for _ in 0..MAX_REDIRECTS {
+            let Some(url) = redirect_target(&response)? else {
+                return Ok(response);
+            };
+            // Resolve proxy bypass for each hop. No headers are copied across.
+            response = self
+                .client_for(&url)
+                .get(url)
+                .send()
+                .await
+                .map_err(transport_error)?;
+        }
+        if redirect_target(&response)?.is_some() {
+            return Err(Error::Invalid("too many HTTP redirects".into()));
+        }
+        Ok(response)
+    }
+}
+
+fn redirect_target(response: &reqwest::Response) -> Result<Option<reqwest::Url>> {
+    if !matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
+        return Ok(None);
+    }
+    let Some(location) = response.headers().get(LOCATION) else {
+        return Ok(None);
+    };
+    let from = response.url();
+    let to = location
+        .to_str()
+        .ok()
+        .and_then(|target| from.join(target).ok())
+        .filter(|to| {
+            matches!(to.scheme(), "http" | "https")
+                && (from.scheme() != "https" || to.scheme() == "https")
+                && to.username().is_empty()
+                && to.password().is_none()
+        })
+        .ok_or_else(|| Error::Invalid("invalid HTTP redirect".into()))?;
+    Ok(Some(to))
+}
+
+fn transport_error(err: reqwest::Error) -> Error {
+    Error::Transport(err.without_url().to_string())
+}
+
+async fn read_body(mut response: reqwest::Response) -> Result<Vec<u8>> {
+    if !response.status().is_success() {
+        // Preserve the status (and hence retry policy) even if an intermediary
+        // stalls, truncates its error page or streams a large response.
+        let mut preview = Vec::new();
+        let _ = tokio::time::timeout(ERROR_TIMEOUT, async {
+            while let Ok(Some(chunk)) = response.chunk().await {
+                let count = chunk.len().min(MAX_ERROR_BYTES - preview.len());
+                preview.extend_from_slice(&chunk[..count]);
+                if preview.len() == MAX_ERROR_BYTES {
+                    break;
+                }
+            }
+        })
+        .await;
+        return Ok(preview);
+    }
+
+    let too_large = || Error::Decode("HTTP response exceeds 64 MiB".into());
+    if response
+        .content_length()
+        .is_some_and(|n| n > MAX_BODY_BYTES as u64)
+    {
+        return Err(too_large());
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(transport_error)? {
+        if chunk.len() > MAX_BODY_BYTES - body.len() {
+            return Err(too_large());
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
 }
 
 #[async_trait]
@@ -168,13 +258,9 @@ impl Transport for Http {
         let resp = self.start(req).await?;
         let status = resp.status().as_u16();
         let retry_after = retry_after(&resp);
-        let body = resp
-            .bytes()
-            .await
-            .map_err(|e| Error::Transport(e.without_url().to_string()))?;
         Ok(HttpResponse {
             status,
-            body: body.to_vec(),
+            body: read_body(resp).await?,
             retry_after,
         })
     }
@@ -183,14 +269,15 @@ impl Transport for Http {
         let resp = self.start(req).await?;
         let status = resp.status().as_u16();
         let retry_after = retry_after(&resp);
-        let chunks = futures::stream::unfold(resp, |mut resp| async move {
-            match resp.chunk().await {
-                Ok(Some(c)) => Some((Ok(c.to_vec()), resp)),
-                Ok(None) => None,
-                Err(e) => Some((Err(Error::Transport(e.without_url().to_string())), resp)),
-            }
-        })
-        .boxed();
+        let chunks = if resp.status().is_success() {
+            futures::stream::try_unfold(resp, |mut resp| async move {
+                let chunk = resp.chunk().await.map_err(transport_error)?;
+                Ok(chunk.map(|bytes| (bytes.to_vec(), resp)))
+            })
+            .boxed()
+        } else {
+            futures::stream::iter([read_body(resp).await]).boxed()
+        };
         Ok(StreamResponse {
             status,
             chunks,
@@ -199,30 +286,38 @@ impl Transport for Http {
     }
 }
 
-/// Parse the same HTTP(S) authority for proxy bypass and reachability.
-/// Strip URL brackets before giving an IPv6 literal to the TCP resolver.
+/// Proxy bypass, transport and reachability use the same URL parser.
+fn http_url(url: &str) -> Option<reqwest::Url> {
+    let url = reqwest::Url::parse(url).ok()?;
+    matches!(url.scheme(), "http" | "https").then_some(url)
+}
+
+fn host(url: &reqwest::Url) -> Option<&str> {
+    // Strip URL brackets before giving IPv6 literals to the TCP resolver.
+    Some(
+        url.host_str()?
+            .trim_start_matches('[')
+            .trim_end_matches(']'),
+    )
+}
+
 pub(crate) fn host_port(url: &str) -> Option<(String, u16)> {
-    let parsed = reqwest::Url::parse(url).ok()?;
-    if !matches!(parsed.scheme(), "http" | "https") {
-        return None;
-    }
-    let host = parsed
-        .host_str()?
-        .trim_start_matches('[')
-        .trim_end_matches(']');
-    Some((host.to_owned(), parsed.port_or_known_default()?))
+    let parsed = http_url(url)?;
+    Some((host(&parsed)?.to_owned(), parsed.port_or_known_default()?))
 }
 
 pub(crate) fn is_loopback(url: &str) -> bool {
-    let Some((host, _)) = host_port(url) else {
-        return false;
-    };
+    http_url(url).as_ref().is_some_and(is_local)
+}
+
+fn is_local(url: &reqwest::Url) -> bool {
+    let Some(host) = host(url) else { return false };
     let host = host.trim_end_matches('.');
     host == "localhost"
         || host.ends_with(".localhost")
         || host
             .parse::<std::net::IpAddr>()
-            .is_ok_and(|ip| ip.is_loopback())
+            .is_ok_and(|ip| ip.to_canonical().is_loopback())
 }
 
 /// `Retry-After` in seconds. The date form is not read: the delay it would give is not
@@ -246,6 +341,14 @@ mod tests {
     /// A server on this machine that answers one request with `body` and sends back the
     /// request line it saw. Nothing leaves the loopback interface.
     async fn serve(body: &'static str) -> (u16, tokio::task::JoinHandle<String>) {
+        serve_reply(format!(
+            "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        ))
+        .await
+    }
+
+    async fn serve_reply(reply: String) -> (u16, tokio::task::JoinHandle<String>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let seen = tokio::spawn(async move {
@@ -253,10 +356,6 @@ mod tests {
             let mut buf = vec![0u8; 4096];
             let n = conn.read(&mut buf).await.unwrap();
             let head = String::from_utf8_lossy(&buf[..n]).into_owned();
-            let reply = format!(
-                "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
-                body.len()
-            );
             conn.write_all(reply.as_bytes()).await.unwrap();
             head
         });
@@ -279,6 +378,131 @@ mod tests {
             password: Some("hunter2".into()),
             no_proxy: no_proxy.map(str::to_owned),
         })
+    }
+
+    #[tokio::test]
+    async fn redirects_are_only_followed_for_public_files() {
+        let http = Http::with_network(&Network::Direct).unwrap();
+        for (method, with_key) in [
+            (Method::Get, true),
+            (Method::Post, false),
+            (Method::Get, false),
+        ] {
+            let (target, seen) = serve("asset").await;
+            let (port, redirect) = serve_reply(format!(
+                "HTTP/1.1 307 Temporary Redirect\r\nLocation: http://127.0.0.1:{target}/file\r\nContent-Length: 0\r\n\r\n"
+            )).await;
+            let mut request = get(format!("http://127.0.0.1:{port}/request"));
+            request.method = method;
+            if method == Method::Post {
+                request.body = b"private prompt".to_vec();
+            }
+            if with_key {
+                request
+                    .headers
+                    .push(("x-api-key".into(), "test-only".into()));
+            }
+            let reply = http.send(request).await.unwrap();
+            redirect.await.unwrap();
+            if with_key || method == Method::Post {
+                assert_eq!(reply.status, 307);
+                assert!(!seen.is_finished());
+                seen.abort();
+            } else {
+                assert_eq!(reply.body, b"asset");
+                assert!(seen.await.unwrap().starts_with("GET /file HTTP/1.1"));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn whole_replies_reject_an_excessive_length_before_reading_the_body() {
+        let http = Http::with_network(&Network::Direct).unwrap();
+        let (port, seen) = serve_reply(format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n",
+            MAX_BODY_BYTES + 1
+        ))
+        .await;
+        let error = http
+            .send(get(format!("http://127.0.0.1:{port}/")))
+            .await
+            .unwrap_err();
+        assert!(matches!(error, Error::Decode(_)));
+        assert!(!error.retryable());
+        seen.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn error_previews_are_bounded_and_truncation_preserves_retry_policy() {
+        let http = Http::with_network(&Network::Direct).unwrap();
+        let body = "x".repeat(MAX_ERROR_BYTES + 1);
+        let (port, seen) = serve_reply(format!(
+            "HTTP/1.1 400 Bad Request\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        ))
+        .await;
+        let reply = http
+            .send(get(format!("http://127.0.0.1:{port}/")))
+            .await
+            .unwrap();
+        assert_eq!(reply.status, 400);
+        assert_eq!(reply.body.len(), MAX_ERROR_BYTES);
+        seen.await.unwrap();
+
+        let (port, seen) = serve_reply(
+            "HTTP/1.1 429 Busy\r\nRetry-After: 3600\r\nContent-Length: 10\r\n\r\ncut".into(),
+        )
+        .await;
+        let mut reply = http
+            .open(get(format!("http://127.0.0.1:{port}/")))
+            .await
+            .unwrap();
+        assert_eq!(reply.status, 429);
+        assert_eq!(reply.retry_after, Some(3600));
+        assert_eq!(reply.chunks.next().await.unwrap().unwrap(), b"cut");
+        assert!(reply.chunks.next().await.is_none());
+        seen.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn stalled_error_pages_cannot_delay_a_failure_for_the_model_read_timeout() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut conn, _) = listener.accept().await.unwrap();
+            let mut buffer = [0; 4096];
+            let _ = conn.read(&mut buffer).await.unwrap();
+            conn.write_all(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 99\r\n\r\nbad")
+                .await
+                .unwrap();
+            std::future::pending::<()>().await;
+        });
+        let http = Http::with_network(&Network::Direct).unwrap();
+        let response = tokio::time::timeout(
+            ERROR_TIMEOUT + Duration::from_secs(5),
+            http.send(get(format!("http://{address}/"))),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!((response.status, response.body), (401, b"bad".to_vec()));
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn a_broken_success_stream_reports_its_failure_once() {
+        let http = Http::with_network(&Network::Direct).unwrap();
+        let (port, seen) = serve_reply("HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\n".into()).await;
+        let mut reply = http
+            .open(get(format!("http://127.0.0.1:{port}/")))
+            .await
+            .unwrap();
+        assert!(matches!(
+            reply.chunks.next().await,
+            Some(Err(Error::Transport(_)))
+        ));
+        assert!(reply.chunks.next().await.is_none());
+        seen.await.unwrap();
     }
 
     #[tokio::test]
@@ -356,6 +580,7 @@ mod tests {
             "http://127.0.0.1:1/",
             "http://127.8.9.10/",
             "http://[::1]:8083/v1",
+            "http://[::ffff:127.0.0.1]:8083/v1",
         ] {
             assert!(is_loopback(url), "{url}");
         }
@@ -398,15 +623,15 @@ mod tests {
 
     #[test]
     fn logins_are_hidden_when_a_proxy_is_printed() {
-        assert_eq!(
-            redact_proxy("http://me:hunter2@proxy.example:8080/path"),
-            "http://***@proxy.example:8080/path"
-        );
-        assert_eq!(
-            redact_proxy("socks5://10.0.0.1:1080"),
-            "socks5://10.0.0.1:1080"
-        );
-        let shown = format!("{:?}", manual(1, None));
-        assert!(!shown.contains("hunter2"), "{shown}");
+        let Network::Manual(mut proxy) = manual(1, None) else {
+            panic!()
+        };
+        for address in [
+            "http://me:hunter2@proxy.example:8080/path",
+            "invalid?token=hunter2",
+        ] {
+            proxy.url = address.into();
+            assert!(!format!("{proxy:?}").contains("hunter2"));
+        }
     }
 }

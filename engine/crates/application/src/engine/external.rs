@@ -173,30 +173,34 @@ impl Engine {
         }
         let path = self.home().save_path(&open);
         let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(lock) = held.as_ref() else {
-            return false;
-        };
         // An unlocked save is encrypted exactly when a password is known here; an
         // in-place re-key by a process that ignores the lock keeps the inode.
         let swapped = !self.locked.load(Ordering::Relaxed)
             && world::cipher::is_encrypted(&path) != self.password_of(&open).is_some();
-        if !lock.moved() && !swapped {
+        if held.as_ref().is_some_and(|lock| !lock.moved()) && !swapped {
             return false;
         }
-        held.take();
+        let lock = held.take();
         drop(held);
+        self.invalidate_open_save();
+        drop(lock);
+        drop(open);
+        self.changed(vec![WorldChange::Save]);
+        true
+    }
+
+    /// Called with the save selection held. A failed lock conversion must
+    /// disconnect both writers just like an externally replaced database.
+    pub(super) fn invalidate_open_save(&self) {
+        self.elsewhere.store(true, Ordering::Relaxed);
+        self.ports
+            .agent
+            .switch_world(std::path::Path::new(""), None);
         if let Ok(stand_in) = World::in_memory() {
             *self.w() = stand_in;
         }
         self.reset_watch();
         self.locked.store(false, Ordering::Relaxed);
-        self.elsewhere.store(true, Ordering::Relaxed);
-        self.ports
-            .agent
-            .switch_world(std::path::Path::new(""), None);
-        drop(open);
-        self.changed(vec![WorldChange::Save]);
-        true
     }
 
     /// Poll for other processes' writes every `POLL` until the engine is dropped (a

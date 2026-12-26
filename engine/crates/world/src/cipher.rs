@@ -6,7 +6,7 @@
 //! the old file.
 
 use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
 use rusqlite::{Connection, ErrorCode};
@@ -118,32 +118,21 @@ pub(crate) fn export_to(conn: &Connection, dest: &Path, key: Option<&str>) -> Re
     Ok(())
 }
 
-fn staging(path: &Path) -> PathBuf {
-    PathBuf::from(format!("{}.rewrite-{}", path.display(), std::process::id()))
-}
-
 /// Rewrite the database at `path` from key `from` to key `to` (`None`: plain), swapping the
 /// new file in only once it opens under the new key. Any failure leaves the original.
 pub fn rewrite(path: &Path, from: Option<&str>, to: Option<&str>) -> Result<()> {
-    let part = staging(path);
-    let _ = std::fs::remove_file(&part);
-    let built = (|| {
-        let conn = connect_existing(path, from)?;
-        export_to(&conn, &part, to)?;
-        drop(conn);
-        let check = connect_existing(&part, to)?;
-        let quick: String = check.pragma_query_value(None, "quick_check", |r| r.get(0))?;
-        drop(check);
-        if quick != "ok" {
-            return Err(Error::Invalid("the rewritten database is damaged".into()));
-        }
-        std::fs::rename(&part, path)?;
-        Ok(())
-    })();
-    if built.is_err() {
-        let _ = std::fs::remove_file(&part);
+    let part = crate::staging::StagedDatabase::new(path)?;
+    let conn = connect_existing(path, from)?;
+    export_to(&conn, part.path(), to)?;
+    drop(conn);
+    let check = connect_existing(part.path(), to)?;
+    let quick: String = check.pragma_query_value(None, "quick_check", |r| r.get(0))?;
+    drop(check);
+    if quick != "ok" {
+        return Err(Error::Invalid("the rewritten database is damaged".into()));
     }
-    built
+    part.replace()?;
+    Ok(())
 }
 
 /// Encrypt a plain database under `key`.
@@ -173,6 +162,7 @@ pub fn rekey(path: &Path, old: &str, new: &str) -> Result<()> {
 mod tests {
     use super::*;
     use crate::World;
+    use std::path::PathBuf;
 
     fn scratch(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("world-cipher-{}-{name}", std::process::id()));

@@ -2,9 +2,7 @@
 //!
 //! `commands!` expands one list into the [`Api`] trait (what the app implements), the
 //! [`Stub`] implementation (what builds before the engine is wired), [`COMMANDS`] (the
-//! frozen name list) and, with the `tauri` feature, one Tauri command per entry that
-//! forwards to the trait object held in app state. Adding a command is one entry here;
-//! the TypeScript side follows by regeneration.
+//! frozen name list) and a visitor for adapters such as the desktop host.
 
 use async_trait::async_trait;
 
@@ -57,22 +55,14 @@ macro_rules! commands {
         /// Command names as the UI invokes them.
         pub const COMMANDS: &[&str] = &[$(stringify!($name)),*];
 
-        #[cfg(feature = "tauri")]
-        pub(crate) mod handlers {
-            use super::*;
-            use crate::Handle;
-
-            $(
-                $(#[$doc])*
-                #[tauri::command]
-                async fn $name(api: tauri::State<'_, Handle>, $($arg: $ty),*) -> ApiResult<$ret> {
-                    api.current().$name($($arg),*).await
+        /// Pass every command signature to a consumer macro in an adapter.
+        #[macro_export]
+        macro_rules! visit_commands {
+            ($visitor:ident) => {
+                $visitor! {
+                    $( $(#[$doc])* fn $name($($arg: $ty),*) -> $ret; )*
                 }
-            )*
-
-            pub(crate) fn collect() -> tauri_specta::Commands<tauri::Wry> {
-                tauri_specta::collect_commands![$($name),*]
-            }
+            };
         }
     };
 }

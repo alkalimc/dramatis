@@ -28,6 +28,7 @@ pub mod rewind;
 pub mod seed;
 pub mod session;
 pub mod settings;
+pub mod staging;
 pub mod trust;
 pub mod types;
 pub mod wrapup;
@@ -170,6 +171,18 @@ impl DerefMut for World {
     fn deref_mut(&mut self) -> &mut Connection {
         &mut self.conn
     }
+}
+
+/// Read several related tables from one snapshot. Reuse an outer transaction
+/// when present. Reads alone never reserve the write lock.
+pub fn snapshot<T>(conn: &Connection, read: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
+    if !conn.is_autocommit() {
+        return read(conn);
+    }
+    let tx = conn.unchecked_transaction()?;
+    let value = read(&tx)?;
+    tx.commit()?;
+    Ok(value)
 }
 
 /// Run `f` all-or-nothing: if it fails, none of its writes stay. Outside a transaction

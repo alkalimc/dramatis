@@ -1,6 +1,5 @@
 //! The one interface callers use: `complete`, `stream`, `models`, `speech`, `embed`.
 
-use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -9,8 +8,8 @@ use futures::stream::BoxStream;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::decode::{Decoder, Sse, decode_response};
-use crate::error::{Error, Result};
+use crate::decode::decode_response;
+use crate::error::{Error, MAX_ERROR_BYTES, Result};
 use crate::render::{Rendered, auth_headers, render, render_stream, to_bytes};
 use crate::transport::{Chunks, HttpRequest, HttpResponse, Method, StreamResponse, Transport};
 use crate::types::{Endpoint, Event, Protocol, Request, Response};
@@ -110,7 +109,7 @@ impl Llm {
     async fn send(&self, req: HttpRequest) -> Result<HttpResponse> {
         self.attempt(req, |request| async move {
             let r = self.transport.send(request).await?;
-            if r.status >= 400 {
+            if !(200..300).contains(&r.status) {
                 return Err(Error::from_status(r.status, &r.body, r.retry_after));
             }
             Ok(r)
@@ -125,12 +124,11 @@ impl Llm {
                 mut chunks,
                 retry_after,
             } = self.transport.open(request).await?;
-            if status < 400 {
+            if (200..300).contains(&status) {
                 return Ok(chunks);
             }
             // Only an error description is needed. A proxy can return an entire
             // HTML page or even keep streaming after the failing status.
-            const MAX_ERROR_BYTES: usize = 64 * 1024;
             let mut body = Vec::new();
             while let Some(Ok(chunk)) = chunks.next().await {
                 let take = chunk.len().min(MAX_ERROR_BYTES - body.len());
@@ -166,54 +164,7 @@ impl Llm {
             return Ok(futures::stream::iter([Ok(Event::Done(done))]).boxed());
         }
         let chunks = self.open(self.request(ep, render_stream(ep, req)?)).await?;
-        let state = StreamState {
-            chunks,
-            sse: Sse::default(),
-            decoder: Decoder::new(ep.protocol),
-            pending: VecDeque::new(),
-            ended: false,
-        };
-        Ok(futures::stream::unfold(state, |mut st| async move {
-            loop {
-                if let Some(ev) = st.pending.pop_front() {
-                    return Some((Ok(ev), st));
-                }
-                if st.ended {
-                    return None;
-                }
-                let data = match st.chunks.next().await {
-                    Some(Ok(c)) => st.sse.push(&c),
-                    Some(Err(e)) => {
-                        st.ended = true;
-                        return Some((Err(e), st));
-                    }
-                    None => {
-                        st.ended = true;
-                        let mut data = st.sse.finish();
-                        data.push(String::new()); // marks the end of the body
-                        data
-                    }
-                };
-                for d in data {
-                    let step = if d.is_empty() {
-                        st.decoder.finish()
-                    } else {
-                        serde_json::from_str::<Value>(&d)
-                            .map_err(|e| Error::Decode(format!("event is not JSON: {e}")))
-                            .and_then(|v| st.decoder.push(&v))
-                    };
-                    match step {
-                        Ok(evs) => st.pending.extend(evs),
-                        Err(e) => {
-                            st.ended = true;
-                            st.pending.clear();
-                            return Some((Err(e), st));
-                        }
-                    }
-                }
-            }
-        })
-        .boxed())
+        Ok(crate::stream::events(chunks, ep.protocol))
     }
 
     /// Model ids from `GET {base_url}/models`. A failure carries the endpoint's own text.
@@ -237,14 +188,24 @@ impl Llm {
                 body: Vec::new(),
             })
             .await?;
-        let v: Value = serde_json::from_slice(&resp.body)
-            .map_err(|e| Error::Decode(format!("model list is not JSON: {e}")))?;
-        Ok(v["data"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|m| m["id"].as_str().map(str::to_owned))
-            .collect())
+        #[derive(Deserialize)]
+        struct ModelList {
+            data: Option<Vec<Model>>,
+            error: Option<Value>,
+        }
+        #[derive(Deserialize)]
+        struct Model {
+            id: String,
+        }
+        let list: ModelList = serde_json::from_slice(&resp.body)
+            .map_err(|e| Error::Decode(format!("invalid model list: {e}")))?;
+        if let Some(error) = list.error {
+            return Err(crate::decode::endpoint_error(&error));
+        }
+        let models = list
+            .data
+            .ok_or_else(|| Error::Decode("missing model list".into()))?;
+        Ok(models.into_iter().map(|model| model.id).collect())
     }
 
     /// Spoken audio (the endpoint's default container) for `text`.
@@ -321,14 +282,6 @@ fn decode_embeddings(body: &[u8], count: usize) -> Result<Vec<Vec<f32>>> {
         result[index] = row.embedding;
     }
     Ok(result)
-}
-
-struct StreamState {
-    chunks: Chunks,
-    sse: Sse,
-    decoder: Decoder,
-    pending: VecDeque<Event>,
-    ended: bool,
 }
 
 #[cfg(test)]

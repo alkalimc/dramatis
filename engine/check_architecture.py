@@ -10,6 +10,18 @@ from graphlib import TopologicalSorter
 from pathlib import Path
 
 ENGINE = Path(__file__).resolve().parent
+PORTABLE = (
+    "api",
+    "world",
+    "plugin-api",
+    "plugin",
+    "llm",
+    "model",
+    "model-service",
+    "media",
+)
+CORE = {"folio", "index", "eval", "retrieval-cli"}
+REGISTRY = "registry+https://github.com/rust-lang/crates.io-index"
 SOURCES = {
     "frontend": "dramatis-ui",
     "engine/core": "spkc-core",
@@ -30,6 +42,7 @@ def check_edges(manifest, workspace):
     name = manifest["package"]["name"]
     allowed = workspace["metadata"]["boundaries"][name]
     edges = set()
+    tests = set()
     for table in [manifest, *manifest.get("target", {}).values()]:
         for group in ("dependencies", "build-dependencies", "dev-dependencies"):
             for dep, spec in table.get(group, {}).items():
@@ -41,15 +54,19 @@ def check_edges(manifest, workspace):
                     and dep in workspace["dependencies"],
                     f"{name} -> {dep} must inherit its workspace dependency",
                 )
-                if group != "dev-dependencies":
-                    edges.add(dep)
+                (tests if group == "dev-dependencies" else edges).add(dep)
     require(
         edges == set(allowed),
         f"{name} production edges changed: {sorted(edges ^ set(allowed))}",
     )
+    support = set(workspace["metadata"]["test-support"].get(name, []))
+    require(
+        tests - edges == support,
+        f"{name} test-only edges changed: {sorted((tests - edges) ^ support)}",
+    )
 
 
-def check_layers(policy):
+def check_layers(policy, test_support=None):
     # Keep core invariants even when a new intermediary is added to the policy.
     reachable = {}
     local = {name: set(deps) & policy.keys() for name, deps in policy.items()}
@@ -58,15 +75,73 @@ def check_layers(policy):
         for child in local[name]:
             dependencies.update(reachable[child])
         reachable[name] = dependencies
+    # These rules survive an edit to both a member and its edge list.
+    tests = test_support or {}
+    require(tests.keys() <= policy.keys(), "Test policy for unknown member")
+    for name, direct in policy.items():
+        support = set(tests.get(name, []))
+        require(
+            len(set(direct)) == len(direct) and not support.intersection(direct),
+            f"Redundant dependency policy for {name}",
+        )
+        deps = set(direct) | support
+        if name != "dramatis":
+            require(
+                not any(
+                    d.startswith("tauri")
+                    or d in {"specta-typescript", "mac-notification-sys"}
+                    for d in deps
+                ),
+                f"{name} cannot depend on desktop bindings",
+            )
+        if name in CORE:
+            require(
+                deps & policy.keys() <= CORE, f"{name} cannot depend on the product"
+            )
+        if name in PORTABLE:
+            require(deps & policy.keys() <= set(PORTABLE), f"{name} must stay portable")
     for name in ("api", "llm", "plugin-api", "world"):
         require(
             not local[name], f"{name} must remain independent of other workspace crates"
         )
+    # Only the composition root and concrete clients may reach services.
     adapters = {"model-service", "keyring", "security-framework", "plugin", "reqwest"}
-    for name in ("agent", "application", "prompt", "model", "llm", "api"):
+    for name in policy.keys() - {
+        "model-service",
+        "runtime",
+        "dramatis",
+        "dramatis-cli",
+    }:
         forbidden = reachable[name] & adapters
         require(
             not forbidden, f"{name} cannot reach system adapters: {sorted(forbidden)}"
+        )
+    require(
+        not set(policy["runtime"])
+        & {
+            "agent",
+            "world",
+            "index",
+            "folio",
+            "rusqlite",
+            "tokio",
+            "reqwest",
+            "keyring",
+            "security-framework",
+        },
+        "Runtime must compose services through their interfaces",
+    )
+    for name in (
+        "projection",
+        "media",
+        "save-store",
+        "prompt",
+        "model",
+        "agent-bridge",
+    ):
+        require(
+            "application" not in reachable[name],
+            f"{name} cannot reach command handlers",
         )
     require(
         "agent" not in reachable["application"],
@@ -78,7 +153,56 @@ def check_layers(policy):
     )
 
 
+def check_lock(packages, workspace):
+    """Check the resolved graph even when Cargo cannot load the core manifests."""
+    versions = {}
+    locals_ = {}
+    for package in packages:
+        name, version = package["name"], package["version"]
+        versions.setdefault(name, set()).add(version)
+        if "source" in package:
+            require(
+                package["source"] == REGISTRY
+                and re.fullmatch(r"[0-9a-f]{64}", package.get("checksum", "")),
+                f"Unexpected source or checksum for {name}",
+            )
+        else:
+            require(name not in locals_, f"Duplicate local package {name}")
+            locals_[name] = package
+
+    policy = workspace["metadata"]["boundaries"]
+    tests = workspace["metadata"]["test-support"]
+    used = set()
+    for name, package in locals_.items():
+        require(name in policy, f"Unregistered lockfile member {name}")
+        dependencies = package.get("dependencies", [])
+        names = {d.split()[0] for d in dependencies}
+        expected = set(policy[name]) | set(tests.get(name, []))
+        require(
+            names == expected and len(names) == len(dependencies),
+            f"{name} locked edges changed: {sorted(names ^ expected)}",
+        )
+        for entry in dependencies:
+            # Cargo adds a version when multiple releases share a name.
+            dep, *suffix = entry.split()
+            spec = workspace["dependencies"][dep]
+            pin = spec["version"] if isinstance(spec, dict) else spec
+            candidates = versions.get(dep, set())
+            if suffix:
+                candidates = candidates.intersection(suffix)
+            require(
+                len(candidates) == 1
+                and pin == "=" + next(iter(candidates)).split("+")[0],
+                f"Cargo.lock does not match the exact version of {dep}",
+            )
+            used.add(dep)
+    unused = workspace["dependencies"].keys() - used - policy.keys()
+    require(not unused, f"Unused workspace dependencies: {sorted(unused)}")
+    return [(name, p["version"]) for name, p in locals_.items()]
+
+
 def check_workspace(engine, partial):
+    engine = engine.resolve()
     root = toml(engine / "Cargo.toml")
     workspace = root["workspace"]
     release = workspace["package"]["version"]
@@ -88,10 +212,21 @@ def check_workspace(engine, partial):
         len(policy) == len(members) and set(policy) == {Path(m).name for m in members},
         "Each workspace member needs its own dependency policy",
     )
-    check_layers(policy)
+    require(
+        len(members) == len(workspace["members"])
+        and all(
+            re.fullmatch(r"(bins|crates|core)/[a-z0-9-]+", member) for member in members
+        ),
+        "Use unique, explicit workspace member paths",
+    )
+    require(
+        {Path(m).name for m in members if m.startswith("core/")} == CORE,
+        "Unexpected shared core membership",
+    )
+    check_layers(policy, workspace["metadata"]["test-support"])
     require(not ({"patch", "replace"} & root.keys()), "Unexpected source override")
     for area in ("crates", "bins", "core"):
-        for path in (engine / area).glob("*/Cargo.toml"):
+        for path in (engine / area).rglob("Cargo.toml"):
             require(
                 path.parent.relative_to(engine).as_posix() in members,
                 f"Unregistered crate: {path}",
@@ -108,14 +243,11 @@ def check_workspace(engine, partial):
             )
             spec = spec.get("version")
         require(
-            isinstance(spec, str) and re.search(r"\d", spec) and "*" not in spec,
-            f"Version required for {name}",
+            isinstance(spec, str)
+            and re.fullmatch(r"=\d+\.\d+\.\d+(?:-[\w.-]+)?", spec),
+            f"Exact version required for {name}",
         )
-    locked = [
-        (p["name"], p["version"])
-        for p in toml(engine / "Cargo.lock")["package"]
-        if "source" not in p
-    ]
+    locked = check_lock(toml(engine / "Cargo.lock")["package"], workspace)
     expected = []
     for member in sorted(members):
         name = Path(member).name
@@ -140,6 +272,17 @@ def check_workspace(engine, partial):
             package["name"] == name and package["version"] == declared,
             f"Package identity or release mismatch: {member}",
         )
+        require(path.resolve() == path, f"Symlinked member: {member}")
+        require(
+            not ({"patch", "replace", "workspace"} & manifest.keys()),
+            f"Unexpected workspace or source override in {member}",
+        )
+        if not member.startswith("core/"):
+            level = "deny" if name == "save-store" else "forbid"
+            require(
+                manifest.get("lints", {}).get("rust", {}).get("unsafe_code") == level,
+                f"{name} must set unsafe_code to {level}",
+            )
         check_edges(manifest, workspace)
     require(
         sorted(locked) == sorted(expected),

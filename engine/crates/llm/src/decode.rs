@@ -1,8 +1,10 @@
 //! Replies -> [`Response`] and [`Event`]s, for all three protocols.
 
-use serde_json::{Value, json};
+use std::collections::BTreeMap;
 
-use crate::error::{Error, Result};
+use serde_json::Value;
+
+use crate::error::{Error, Result, preview};
 use crate::types::{Event, Part, Protocol, Response, Stop, Usage};
 
 fn n(v: &Value, path: &str) -> u64 {
@@ -16,13 +18,14 @@ fn s(v: &Value, path: &str) -> String {
         .to_owned()
 }
 
-fn endpoint_error(v: &Value) -> Error {
+pub(crate) fn endpoint_error(v: &Value) -> Error {
     let e = v.get("error").unwrap_or(v);
     let text = e
         .get("message")
         .and_then(Value::as_str)
-        .map(str::to_owned)
-        .unwrap_or_else(|| e.to_string());
+        .or_else(|| e.as_str())
+        .map(preview)
+        .unwrap_or_else(|| preview(&e.to_string()));
     Error::Endpoint(text)
 }
 
@@ -117,7 +120,10 @@ fn chat_response(v: &Value) -> Result<Response> {
     let choice = v
         .pointer("/choices/0")
         .ok_or_else(|| Error::Decode("no choices".into()))?;
-    let msg = &choice["message"];
+    let msg = choice
+        .get("message")
+        .filter(|msg| msg.is_object())
+        .ok_or_else(|| Error::Decode("no chat message".into()))?;
     let mut parts = Vec::new();
     if let Some(t) = msg
         .get("content")
@@ -214,8 +220,7 @@ fn responses_response(v: &Value) -> Result<Response> {
     for item in v
         .get("output")
         .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
+        .ok_or_else(|| Error::Decode("no response output".into()))?
     {
         refused |= responses_item(item, &mut parts);
     }
@@ -245,7 +250,7 @@ fn messages_block(b: &Value, parts: &mut Vec<Part>) {
 }
 
 fn messages_response(v: &Value) -> Result<Response> {
-    if v["type"] == "error" {
+    if v["type"] == "error" || v.get("error").is_some_and(|e| !e.is_null()) {
         return Err(endpoint_error(v));
     }
     let stop = messages_stop(
@@ -259,8 +264,7 @@ fn messages_response(v: &Value) -> Result<Response> {
         for b in v
             .get("content")
             .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
+            .ok_or_else(|| Error::Decode("no message content".into()))?
         {
             messages_block(b, &mut parts);
         }
@@ -274,55 +278,7 @@ fn messages_response(v: &Value) -> Result<Response> {
 
 // ---- streams -------------------------------------------------------------------------
 
-/// Incremental Server-Sent Events parser: bytes in, `data` payloads out.
-#[derive(Debug, Default)]
-pub struct Sse {
-    buf: Vec<u8>,
-}
-
-impl Sse {
-    pub fn push(&mut self, chunk: &[u8]) -> Vec<String> {
-        self.buf.extend_from_slice(chunk);
-        let mut out = Vec::new();
-        while let Some((end, skip)) = event_end(&self.buf) {
-            let raw: Vec<u8> = self.buf.drain(..end + skip).collect();
-            if let Some(d) = data_of(&String::from_utf8_lossy(&raw[..end])) {
-                out.push(d);
-            }
-        }
-        out
-    }
-
-    /// What is left when the body ends without a closing blank line.
-    pub fn finish(&mut self) -> Vec<String> {
-        let rest = std::mem::take(&mut self.buf);
-        data_of(&String::from_utf8_lossy(&rest))
-            .into_iter()
-            .collect()
-    }
-}
-
-fn event_end(buf: &[u8]) -> Option<(usize, usize)> {
-    (0..buf.len()).find_map(|i| {
-        if buf[i..].starts_with(b"\n\n") {
-            Some((i, 2))
-        } else if buf[i..].starts_with(b"\r\n\r\n") {
-            Some((i, 4))
-        } else {
-            None
-        }
-    })
-}
-
-fn data_of(raw: &str) -> Option<String> {
-    let lines: Vec<&str> = raw
-        .lines()
-        .filter_map(|l| l.strip_prefix("data:"))
-        .map(|d| d.strip_prefix(' ').unwrap_or(d))
-        .collect();
-    let joined = lines.join("\n");
-    (!lines.is_empty() && joined != "[DONE]").then_some(joined)
-}
+pub use crate::stream::Sse;
 
 /// One decoder per streamed reply.
 pub struct Decoder(Inner);
@@ -331,6 +287,7 @@ enum Inner {
     Chat(ChatStream),
     Responses(ResponsesStream),
     Messages(MessagesStream),
+    Done,
 }
 
 impl Decoder {
@@ -343,19 +300,38 @@ impl Decoder {
     }
 
     pub fn push(&mut self, event: &Value) -> Result<Vec<Event>> {
-        match &mut self.0 {
+        let events = match &mut self.0 {
             Inner::Chat(d) => d.push(event),
             Inner::Responses(d) => d.push(event),
             Inner::Messages(d) => d.push(event),
+            Inner::Done => return Ok(Vec::new()),
+        }?;
+        if matches!(events.last(), Some(Event::Done(_))) {
+            self.0 = Inner::Done;
         }
+        Ok(events)
     }
 
-    /// The body ended. Chat has no closing event of its own, so `Done` comes here.
+    // A bare EOF is ambiguous on Chat. Only accept it after a finish reason,
+    // otherwise a disconnected response could become a partial tool invocation.
+    pub(crate) fn finish_at_eof(&mut self) -> Result<Vec<Event>> {
+        if matches!(&self.0, Inner::Chat(d) if d.stop.is_none()) {
+            return Err(Error::Decode(
+                "chat stream ended without a finish reason or [DONE]".into(),
+            ));
+        }
+        self.finish()
+    }
+
+    /// Finish on the Chat sentinel or after another protocol's terminal event.
     pub fn finish(&mut self) -> Result<Vec<Event>> {
         match &mut self.0 {
-            Inner::Chat(d) => Ok(d.finish()),
-            Inner::Responses(d) if d.done => Ok(Vec::new()),
-            Inner::Messages(d) if d.done => Ok(Vec::new()),
+            Inner::Chat(d) => {
+                let events = d.finish();
+                self.0 = Inner::Done;
+                Ok(events)
+            }
+            Inner::Done => Ok(Vec::new()),
             _ => Err(Error::Decode("the stream ended without a reply".into())),
         }
     }
@@ -364,7 +340,7 @@ impl Decoder {
 #[derive(Default)]
 struct ChatStream {
     text: String,
-    calls: Vec<(u64, String, String, String)>,
+    calls: BTreeMap<u64, (String, String, String)>,
     stop: Option<Stop>,
     usage: Usage,
     refused: bool,
@@ -391,18 +367,10 @@ impl ChatStream {
             .flatten()
         {
             let index = tc.get("index").and_then(Value::as_u64).unwrap_or(0);
-            let at = match self.calls.iter().position(|c| c.0 == index) {
-                Some(p) => p,
-                None => {
-                    self.calls
-                        .push((index, String::new(), String::new(), String::new()));
-                    self.calls.len() - 1
-                }
-            };
-            let slot = &mut self.calls[at];
-            slot.1.push_str(&s(tc, "/id"));
-            slot.2.push_str(&s(tc, "/function/name"));
-            slot.3.push_str(&s(tc, "/function/arguments"));
+            let (id, name, args) = self.calls.entry(index).or_default();
+            id.push_str(tc["id"].as_str().unwrap_or_default());
+            name.push_str(tc["function"]["name"].as_str().unwrap_or_default());
+            args.push_str(tc["function"]["arguments"].as_str().unwrap_or_default());
         }
         if let Some(t) = delta
             .get("content")
@@ -440,8 +408,8 @@ impl ChatStream {
             return Vec::new();
         }
         self.calls
-            .iter()
-            .map(|(_, id, name, args)| Event::ToolCall {
+            .values()
+            .map(|(id, name, args)| Event::ToolCall {
                 id: id.clone(),
                 name: name.clone(),
                 args_json: args.clone(),
@@ -455,7 +423,7 @@ impl ChatStream {
         if !self.text.is_empty() {
             parts.push(Part::Text(std::mem::take(&mut self.text)));
         }
-        for (_, id, name, args) in std::mem::take(&mut self.calls) {
+        for (id, name, args) in std::mem::take(&mut self.calls).into_values() {
             parts.push(Part::ToolCall {
                 id,
                 name,
@@ -476,11 +444,26 @@ impl ChatStream {
     }
 }
 
+fn tool_event(part: &Part) -> Option<Event> {
+    let Part::ToolCall {
+        id,
+        name,
+        args_json,
+    } = part
+    else {
+        return None;
+    };
+    Some(Event::ToolCall {
+        id: id.clone(),
+        name: name.clone(),
+        args_json: args_json.clone(),
+    })
+}
+
 #[derive(Default)]
 struct ResponsesStream {
     parts: Vec<Part>,
     refused: bool,
-    done: bool,
 }
 
 impl ResponsesStream {
@@ -502,26 +485,25 @@ impl ResponsesStream {
             "response.output_item.done" => {
                 let before = self.parts.len();
                 self.refused |= responses_item(&v["item"], &mut self.parts);
-                for p in &self.parts[before..] {
-                    if let Part::ToolCall {
-                        id,
-                        name,
-                        args_json,
-                    } = p
-                    {
-                        out.push(Event::ToolCall {
-                            id: id.clone(),
-                            name: name.clone(),
-                            args_json: args_json.clone(),
-                        });
-                    }
-                }
+                out.extend(self.parts[before..].iter().filter_map(tool_event));
             }
             "response.completed" | "response.incomplete" => {
-                let r = &v["response"];
+                let r = v
+                    .get("response")
+                    .filter(|r| r.is_object())
+                    .ok_or_else(|| Error::Decode("missing terminal response".into()))?;
+                if r.get("error").is_some_and(|e| !e.is_null()) || r["status"] == "failed" {
+                    return Err(endpoint_error(r));
+                }
+                // Some proxies omit output_item.done and provide only the final snapshot.
+                if self.parts.is_empty() && !self.refused && r.get("output").is_some() {
+                    let reply = responses_response(r)?;
+                    out.extend(reply.parts.iter().filter_map(tool_event));
+                    out.push(Event::Done(reply));
+                    return Ok(out);
+                }
                 let usage = r.get("usage").map(responses_usage).unwrap_or_default();
                 let stop = responses_stop(r, &self.parts, self.refused);
-                self.done = true;
                 out.push(Event::Done(Response {
                     parts: std::mem::take(&mut self.parts),
                     stop,
@@ -540,14 +522,37 @@ impl ResponsesStream {
 struct MessagesStream {
     /// The block being assembled, and the argument text of a tool call.
     block: Option<Value>,
+    index: Option<u64>,
     partial: String,
     parts: Vec<Part>,
     stop: Option<Stop>,
     usage: Usage,
-    done: bool,
+}
+
+/// Append to the original block so replay retains unknown provider fields and
+/// signatures without copying an ever-growing prefix for every text delta.
+fn append_delta<'a>(block: &mut Value, delta: &'a Value, key: &str) -> Result<&'a str> {
+    let invalid = || Error::Decode(format!("invalid {key} delta"));
+    let text = delta[key].as_str().ok_or_else(invalid)?;
+    let fields = block.as_object_mut().ok_or_else(invalid)?;
+    let Value::String(target) = fields
+        .entry(key)
+        .or_insert_with(|| Value::String(String::new()))
+    else {
+        return Err(invalid());
+    };
+    target.push_str(text);
+    Ok(text)
 }
 
 impl MessagesStream {
+    fn check_index(&self, event: &Value) -> Result<()> {
+        if self.index != event.get("index").and_then(Value::as_u64) {
+            return Err(Error::Decode("unexpected content block index".into()));
+        }
+        Ok(())
+    }
+
     fn push(&mut self, v: &Value) -> Result<Vec<Event>> {
         let mut out = Vec::new();
         match v["type"].as_str().unwrap_or_default() {
@@ -557,53 +562,52 @@ impl MessagesStream {
                 }
             }
             "content_block_start" => {
+                if self.block.is_some() || !v["content_block"]["type"].is_string() {
+                    return Err(Error::Decode("invalid content block start".into()));
+                }
                 self.block = Some(v["content_block"].clone());
+                self.index = v.get("index").and_then(Value::as_u64);
                 self.partial.clear();
             }
             "content_block_delta" => {
+                self.check_index(v)?;
                 let d = &v["delta"];
                 let Some(block) = self.block.as_mut() else {
-                    return Ok(out);
+                    return Err(Error::Decode("delta outside a content block".into()));
                 };
                 match d["type"].as_str().unwrap_or_default() {
                     "text_delta" => {
-                        let t = s(d, "/text");
-                        let cur = block["text"].as_str().unwrap_or_default().to_owned();
-                        block["text"] = Value::String(cur + &t);
-                        out.push(Event::TextDelta(t));
+                        let text = append_delta(block, d, "text")?;
+                        out.push(Event::TextDelta(text.to_owned()));
                     }
                     "thinking_delta" => {
-                        let t = s(d, "/thinking");
-                        let cur = block["thinking"].as_str().unwrap_or_default().to_owned();
-                        block["thinking"] = Value::String(cur + &t);
-                        out.push(Event::ReasoningDelta(t));
+                        let text = append_delta(block, d, "thinking")?;
+                        out.push(Event::ReasoningDelta(text.to_owned()));
                     }
-                    "signature_delta" => block["signature"] = json!(s(d, "/signature")),
-                    "input_json_delta" => self.partial.push_str(&s(d, "/partial_json")),
+                    "signature_delta" => {
+                        append_delta(block, d, "signature")?;
+                    }
+                    "input_json_delta" => {
+                        let text = d["partial_json"]
+                            .as_str()
+                            .ok_or_else(|| Error::Decode("invalid tool argument delta".into()))?;
+                        self.partial.push_str(text);
+                    }
                     _ => {}
                 }
             }
             "content_block_stop" => {
-                if let Some(mut block) = self.block.take() {
-                    if block["type"] == "tool_use" && !self.partial.is_empty() {
-                        block["input"] = serde_json::from_str(&self.partial)
-                            .map_err(|e| Error::Decode(format!("tool arguments: {e}")))?;
-                    }
-                    let before = self.parts.len();
-                    messages_block(&block, &mut self.parts);
-                    if let Some(Part::ToolCall {
-                        id,
-                        name,
-                        args_json,
-                    }) = self.parts[before..].first()
-                    {
-                        out.push(Event::ToolCall {
-                            id: id.clone(),
-                            name: name.clone(),
-                            args_json: args_json.clone(),
-                        });
-                    }
+                self.check_index(v)?;
+                let Some(mut block) = self.block.take() else {
+                    return Err(Error::Decode("stop outside a content block".into()));
+                };
+                if block["type"] == "tool_use" && !self.partial.is_empty() {
+                    block["input"] = serde_json::from_str(&self.partial)
+                        .map_err(|e| Error::Decode(format!("tool arguments: {e}")))?;
                 }
+                let before = self.parts.len();
+                messages_block(&block, &mut self.parts);
+                out.extend(self.parts[before..].iter().filter_map(tool_event));
             }
             "message_delta" => {
                 if let Some(r) = v.pointer("/delta/stop_reason").and_then(Value::as_str) {
@@ -614,7 +618,9 @@ impl MessagesStream {
                 }
             }
             "message_stop" => {
-                self.done = true;
+                if self.block.is_some() {
+                    return Err(Error::Decode("message ended inside a content block".into()));
+                }
                 let stop = self.stop.take().unwrap_or(Stop::EndTurn);
                 let parts = if stop == Stop::Refusal {
                     Vec::new()

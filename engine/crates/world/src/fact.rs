@@ -5,7 +5,7 @@
 //! A retracted fact is gone from every reader but still deduplicates future writes, so a
 //! deleted error does not come back; it can be restored.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 use rusqlite::{Connection, OptionalExtension, Row};
 
@@ -370,6 +370,41 @@ pub fn audience_persons(conn: &Connection, audience: &Audience) -> Result<Option
     })
 }
 
+/// Load each channel audience once for an entire page, including deleted
+/// groups whose membership is retained for the memories they shared.
+pub fn participant_audiences(
+    conn: &Connection,
+    facts: &[Fact],
+) -> Result<HashMap<ChannelId, Vec<PersonId>>> {
+    let ids: BTreeSet<_> = facts
+        .iter()
+        .filter_map(|f| match f.audience {
+            Audience::Participants(ch) => Some(ch),
+            _ => None,
+        })
+        .collect();
+    let mut out = HashMap::with_capacity(ids.len());
+    if ids.is_empty() {
+        return Ok(out);
+    }
+    let mut stmt = conn.prepare_cached(
+        "SELECT c.id, p.participant FROM channel c
+         LEFT JOIN channel_participant p ON p.channel = c.id AND p.participant <> 'host'
+         WHERE c.id IN (SELECT value FROM json_each(?1)) ORDER BY c.id, p.participant",
+    )?;
+    let mut rows = stmt.query([serde_json::to_string(&ids)?])?;
+    while let Some(row) = rows.next()? {
+        let members = out.entry(row.get(0)?).or_insert_with(Vec::new);
+        if let Some(person) = row.get::<_, Option<PersonId>>(1)? {
+            members.push(person);
+        }
+    }
+    if let Some(id) = ids.iter().find(|&id| !out.contains_key(id)) {
+        return Err(not_found("channel", id));
+    }
+    Ok(out)
+}
+
 /// Membership in the audience, independent of the retraction state.
 const REACHES_PERSON: &str = "(
     audience_kind = 'world'
@@ -642,6 +677,20 @@ mod tests {
         assert_eq!(counts(&w).unwrap(), (2, 1));
         assert_eq!(ids(Scope::Deleted), [about]);
         assert_eq!(ids(Scope::All), [shared]);
+    }
+
+    #[test]
+    fn channel_audiences_keep_deleted_groups_and_skip_the_host() {
+        let w = world();
+        let group = channel::create_group(&w, &[p("bob"), p("amy")], None, Origin::User).unwrap();
+        channel::add_host(&w, group).unwrap();
+        for text in ["first", "second"] {
+            write(&w, &note(Audience::Participants(group), text), 1).unwrap();
+        }
+        channel::delete_group(&w, group, 2).unwrap();
+        let people = participant_audiences(&w, &all(&w, false).unwrap()).unwrap();
+        assert_eq!(people.len(), 1);
+        assert_eq!(people[&group], [p("amy"), p("bob")]);
     }
 
     #[test]

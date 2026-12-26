@@ -27,6 +27,16 @@ fn activity(a: world::presence::Activity, offset: i32) -> Activity {
     }
 }
 
+impl world::presence::Birthdays for crate::corpus::Corpus {
+    fn born_on(&self, day: world::MonthDay) -> Vec<world::PersonId> {
+        self.persons()
+            .iter()
+            .filter(|p| p.birthday == Some(day))
+            .map(|p| world::PersonId(p.id.clone()))
+            .collect()
+    }
+}
+
 impl Engine {
     /// The waiting panel: disabled people and people without a persona are left out.
     pub(crate) fn digest_impl(&self) -> ApiResult<Digest> {
@@ -34,19 +44,14 @@ impl Engine {
             return Ok(Digest::default());
         };
         let now = self.now();
-        let birthdays: Vec<(world::PersonId, world::MonthDay)> = c
-            .persons()
-            .iter()
-            .filter_map(|p| Some((world::PersonId(p.id.clone()), p.birthday?)))
-            .collect();
         let w = self.w();
-        let d = world::presence::digest(&w, now, &birthdays).map_err(world_err)?;
+        let d = world::presence::digest(&w, now, c.as_ref()).map_err(world_err)?;
         let mut items = Vec::new();
         for item in d.items {
             if !c.has_persona(item.person.as_str()) {
                 continue;
             }
-            // A click needs somewhere to go: a birthday has no channel yet.
+            // A private plan may be due before the first conversation.
             let ch = match item.channel {
                 Some(ch) => ch,
                 None => channel::direct(&w, &item.person).map_err(world_err)?,
@@ -71,15 +76,21 @@ impl Engine {
         let Some(c) = &self.corpus else {
             return Ok(Vec::new());
         };
+        if self.params.coldstart.picks == 0 || c.coldstart().is_empty() {
+            return Ok(Vec::new());
+        }
         let namer = self.namer()?;
-        let w = self.w();
+        let modes = bond::explicit_modes(&self.w()).map_err(world_err)?;
         let mut out = Vec::new();
         for (id, reason) in c.coldstart() {
             // The built list can name someone the corpus has no persona for.
             if !c.has_persona(id) {
                 continue;
             }
-            let mode = bond::mode(&w, &world::PersonId(id.clone())).map_err(world_err)?;
+            let mode = modes
+                .get(&world::PersonId(id.clone()))
+                .copied()
+                .unwrap_or_default();
             if mode == world::Mode::Disabled {
                 continue;
             }
@@ -100,18 +111,25 @@ impl Engine {
         let Some(c) = &self.corpus else {
             return Ok(Roster::default());
         };
-        let recent: HashMap<String, Activity> = {
-            let mut m = HashMap::new();
-            for item in self.digest_impl()?.items {
-                m.entry(item.person.id.0).or_insert(item.activity);
+        // Read both parts from the same save without creating channels just
+        // to show recent activity on the roster.
+        let now = self.now();
+        let (digest, bonds) = world::snapshot(&self.w(), |conn| {
+            Ok((
+                world::presence::digest(conn, now, c.as_ref())?,
+                bond::user_bonds(conn)?,
+            ))
+        })
+        .map_err(world_err)?;
+        let mut recent = HashMap::new();
+        for item in digest.items {
+            if c.has_persona(item.person.as_str()) {
+                recent
+                    .entry(item.person.0)
+                    .or_insert_with(|| activity(item.activity, now.offset_min));
             }
-            m
-        };
-        let bonds: HashMap<String, bond::Bond> = bond::user_bonds(&self.w())
-            .map_err(world_err)?
-            .into_iter()
-            .map(|b| (b.b.0.clone(), b))
-            .collect();
+        }
+        let bonds: HashMap<_, _> = bonds.into_iter().map(|b| (b.b.0.clone(), b)).collect();
         let off: HashSet<&str> = bonds
             .values()
             .filter(|b| b.mode == world::Mode::Disabled)
@@ -151,11 +169,15 @@ impl Engine {
                 .collect();
             bands[band].push(Row {
                 row: RosterRow {
-                    person: self.person_ref(&p.id),
+                    person: PersonRef {
+                        id: PersonId(p.id.clone()),
+                        name: p.display.clone(),
+                        pronoun: p.pronoun,
+                    },
                     mode: convert::mode(mode),
                     has_persona: c.has_persona(&p.id),
                     talked: seen.is_some(),
-                    recent: recent.get(&p.id).cloned(),
+                    recent: recent.remove(&p.id),
                     companions,
                 },
                 seen: seen.unwrap_or(0),
@@ -211,8 +233,11 @@ impl Engine {
         let offset = self.now().offset_min;
         let w = self.w();
         let b = bond::user_bond(&w, &wp).map_err(world_err)?;
-        let off: HashSet<world::PersonId> =
-            bond::disabled(&w).map_err(world_err)?.into_iter().collect();
+        let off: HashSet<_> = bond::disabled(&w)
+            .map_err(world_err)?
+            .into_iter()
+            .map(|p| p.0)
+            .collect();
         Ok(PersonPage {
             person: self.person_ref(&p.id),
             summary,
@@ -223,7 +248,7 @@ impl Engine {
             companions: c
                 .companions(&p.id)
                 .iter()
-                .filter(|q| !off.contains(&world::PersonId((*q).clone())))
+                .filter(|q| !off.contains(q.as_str()))
                 .take(self.params.roster.companions)
                 .map(|q| self.person_ref(q))
                 .collect(),
@@ -241,17 +266,12 @@ impl Engine {
         let c = self.corpus()?;
         let namer = self.namer()?;
         let scope = c.persona_ids();
-        let (off, bonds) = {
-            let w = self.w();
-            (
-                bond::disabled(&w)
-                    .map_err(world_err)?
-                    .into_iter()
-                    .map(|p| p.0)
-                    .collect::<Vec<String>>(),
-                bond::user_bonds(&w).map_err(world_err)?,
-            )
-        };
+        let modes = bond::explicit_modes(&self.w()).map_err(world_err)?;
+        let off: Vec<_> = modes
+            .iter()
+            .filter(|(_, mode)| **mode == world::Mode::Disabled)
+            .map(|(p, _)| p.0.clone())
+            .collect();
         let found =
             c.with_index(|ix| ix.recommend(topic, Some(&scope), &off, &self.params.find_people))?;
         Ok(found
@@ -260,10 +280,10 @@ impl Engine {
             .map(|m| Candidate {
                 person: self.person_ref(m.person.as_str()),
                 mode: convert::mode(
-                    bonds
-                        .iter()
-                        .find(|b| b.b.0 == m.person)
-                        .map_or(world::Mode::Frozen, |b| b.mode),
+                    modes
+                        .get(&world::PersonId(m.person.clone()))
+                        .copied()
+                        .unwrap_or_default(),
                 ),
                 reason: namer.show(
                     m.reason

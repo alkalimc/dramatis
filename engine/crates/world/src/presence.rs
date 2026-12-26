@@ -6,7 +6,7 @@
 //! the host says one in-world line about the items it has not announced yet (arrivals
 //! excluded). Then at most one person opens with a seed.
 
-use std::collections::BTreeMap;
+use std::collections::HashSet;
 
 use rusqlite::Connection;
 
@@ -65,7 +65,7 @@ impl Digest {
     /// most one in [`BIRTHDAY_GAP_DAYS`] days, and one at a time; the panel and the
     /// digest the user asks for still list them all.
     pub fn unannounced(&self, conn: &Connection, today: Date) -> Result<Digest> {
-        let seen = announced(conn)?;
+        let seen: HashSet<_> = announced(conn)?.into_iter().collect();
         let birthday_ok = match settings::get::<Date>(conn, BIRTHDAY_SAID)? {
             Some(last) => days_from_civil(today) - days_from_civil(last) >= BIRTHDAY_GAP_DAYS,
             None => true,
@@ -131,7 +131,7 @@ pub fn mark_announced(conn: &Connection, full: &Digest, said: &Digest, today: Da
     if said.items.iter().any(|w| w.activity == Activity::Birthday) {
         settings::set(conn, BIRTHDAY_SAID, &today)?;
     }
-    let live: Vec<String> = full.items.iter().map(|w| w.key(today)).collect();
+    let live: HashSet<String> = full.items.iter().map(|w| w.key(today)).collect();
     keys.retain(|k| live.contains(k));
     keys.sort();
     keys.dedup();
@@ -156,21 +156,42 @@ impl Birthdays for Vec<(PersonId, MonthDay)> {
 /// The digest. Disabled people never appear in it. Order: activity kind (due
 /// plans, visits, messages, birthdays), then time.
 pub fn digest(conn: &Connection, now: Now, birthdays: &dyn Birthdays) -> Result<Digest> {
-    let off = bond::disabled(conn)?;
-    let mut items = Vec::new();
+    let born = birthdays.born_on(now.local_date().month_day());
+    crate::snapshot(conn, |conn| digest_for(conn, now, born))
+}
 
-    for f in fact::due_plans(conn, now.ms)? {
-        let reach = fact::audience_persons(conn, &f.audience)?.unwrap_or_default();
-        let person = f
-            .author
-            .person()
-            .filter(|p| reach.contains(p))
-            .cloned()
-            .or_else(|| reach.first().cloned());
-        let Some(person) = person else { continue };
-        let channel = match f.audience {
-            fact::Audience::Participants(c) => Some(c),
-            _ => channel::find_direct_with(conn, &person)?,
+fn digest_for(conn: &Connection, now: Now, born: Vec<PersonId>) -> Result<Digest> {
+    let off: HashSet<_> = bond::disabled(conn)?.into_iter().collect();
+    let mut items = Vec::new();
+    let plans = fact::due_plans(conn, now.ms)?;
+    let participants = fact::participant_audiences(conn, &plans)?;
+    let people: Vec<_> = born
+        .iter()
+        .chain(plans.iter().filter_map(|plan| match &plan.audience {
+            fact::Audience::Own(p) => Some(p),
+            _ => None,
+        }))
+        .collect();
+    let direct = channel::direct_activity(conn, &people)?;
+    for f in plans {
+        let (person, channel) = match f.audience {
+            fact::Audience::World => continue,
+            fact::Audience::Own(p) => {
+                let ch = direct.get(&p).map(|&(ch, _)| ch);
+                (p, ch)
+            }
+            fact::Audience::Participants(ch) => {
+                let reach = &participants[&ch];
+                let Some(person) = f
+                    .author
+                    .person()
+                    .filter(|p| reach.contains(p))
+                    .or_else(|| reach.first())
+                else {
+                    continue;
+                };
+                (person.clone(), Some(ch))
+            }
         };
         items.push(Waiting {
             person,
@@ -196,23 +217,7 @@ pub fn digest(conn: &Connection, now: Now, birthdays: &dyn Birthdays) -> Result<
         });
     }
 
-    // Other unread messages, one row per person and channel.
-    let mut newest: BTreeMap<(PersonId, ChannelId), i64> = BTreeMap::new();
-    for ch in channel::list(conn)? {
-        // What the user saved for themselves is not waiting for them.
-        if ch.is_favorites() {
-            continue;
-        }
-        for m in message::since(conn, ch.id, ch.read_up_to)? {
-            let Some(p) = m.author.person() else { continue };
-            if visit_msgs.contains(&m.id) {
-                continue;
-            }
-            let e = newest.entry((p.clone(), ch.id)).or_insert(m.at);
-            *e = (*e).max(m.at);
-        }
-    }
-    for ((person, channel), at) in newest {
+    for (person, channel, at) in message::unread_by_person(conn, &visit_msgs)? {
         items.push(Waiting {
             person,
             channel: Some(channel),
@@ -220,21 +225,15 @@ pub fn digest(conn: &Connection, now: Now, birthdays: &dyn Birthdays) -> Result<
         });
     }
 
-    for person in birthdays.born_on(now.local_date().month_day()) {
-        // Someone the user has not talked to is not news, whoever has a birthday.
-        let Some(channel) = channel::find_direct_with(conn, &person)?
-            .filter(|c| message::last(conn, *c).is_ok_and(|m| m.is_some()))
-        else {
-            continue;
-        };
-        let channel = Some(channel);
-        items.push(Waiting {
-            person,
-            channel,
-            activity: Activity::Birthday,
-        });
+    for person in born {
+        if let Some(&(channel, true)) = direct.get(&person) {
+            items.push(Waiting {
+                person,
+                channel: Some(channel),
+                activity: Activity::Birthday,
+            });
+        }
     }
-
     items.retain(|w| !off.contains(&w.person));
     let rank = |a: &Activity| match a {
         Activity::PlanDue { due, .. } => (0, *due),
@@ -271,7 +270,7 @@ pub struct Presence {
 
 /// The whole presence step. `words` are the user's recent words that hit an enabled
 /// person's own units (the caller's retrieval over
-/// [`message::user_words_seen_by`]). Calls the quota band forbids are not planned: in
+/// [`crate::message::user_words_seen_by`]). Calls the quota band forbids are not planned: in
 /// the quiet band the host stays silent and nobody opens; exhausted, nothing is called
 /// (wrap-ups included; their sessions are closed and the conversation is simply not
 /// summarised).
@@ -362,6 +361,39 @@ mod tests {
         let fav = channel::favorites(&w).unwrap();
         message::append_saved(&w, fav, &Actor::Person(p("b")), "kept", None, T0).unwrap();
         assert!(digest(&w, at(T0 + 10), &none()).unwrap().items.is_empty());
+    }
+
+    #[test]
+    fn the_digest_separates_visits_from_speech_and_recognises_legacy_birthdays() {
+        let w = world();
+        let ch = channel::direct(&w, &p("a")).unwrap();
+        w.execute("UPDATE channel SET direct_with = NULL WHERE id = ?1", [ch])
+            .unwrap();
+        let who = Actor::Person(p("a"));
+        let say = |when| message::append(&w, ch, &who, "hello", None, None, when).unwrap();
+        let read = say(T0 + 100);
+        channel::mark_read(&w, ch, read).unwrap();
+        say(T0 + 5);
+        say(T0 + 1);
+        let visit = say(T0 + 10);
+        w.execute(
+            "INSERT INTO seed(person, kind, ref, created_at, delivered_at, channel, message)
+             VALUES ('a', 'visit', 'visit', 1, ?1, ?2, ?3)",
+            (T0 + 10, ch, visit),
+        )
+        .unwrap();
+        let born = vec![(p("a"), MonthDay { month: 3, day: 10 })];
+        let panel = digest(&w, at(T0 + 20), &born).unwrap();
+        assert_eq!(panel.items.len(), 3);
+        assert_eq!(
+            panel.items[0].activity,
+            Activity::CameBy {
+                message: visit,
+                at: T0 + 10
+            }
+        );
+        assert_eq!(panel.items[1].activity, Activity::Messaged { at: T0 + 5 });
+        assert_eq!(panel.items[2].activity, Activity::Birthday);
     }
 
     #[test]

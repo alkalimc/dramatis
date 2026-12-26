@@ -90,7 +90,7 @@ impl AppSink {
         if let port::Event::AwayChanged(changed) = &event {
             show_away(&self.app, changed.away);
         }
-        api::emit(&self.app, event);
+        dramatis::emit(&self.app, event);
     }
 
     fn notify(&self, m: &api::views::Message) {
@@ -364,7 +364,7 @@ pub fn open(app: &AppHandle, home: Home, folio: Option<PathBuf>) -> ApiResult<()
     if let Some((_, old)) = previous {
         old.cancel();
     }
-    app.state::<api::Handle>().replace(engine.clone());
+    app.state::<dramatis::Handle>().replace(engine.clone());
 
     // Off the first screen's path: the retrieval index, and the network answer the form needs.
     let warm = engine.clone();

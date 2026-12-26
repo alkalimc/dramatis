@@ -36,39 +36,34 @@ impl Cursor {
         if limit == 0 {
             return Err(crate::Error::Invalid("page limit must be positive".into()));
         }
-        let transaction = conn
-            .is_autocommit()
-            .then(|| conn.unchecked_transaction())
-            .transpose()?;
-        let newest = Self::current(conn)?;
-        let messages = if newest.message > self.message {
-            message::all_since(conn, self.message, limit)?
-        } else {
-            Vec::new()
-        };
-        let mut next = Self {
-            message: messages
-                .last()
-                .map_or(self.message.min(newest.message), |m| m.id.0),
-            fact: self.fact.min(newest.fact),
-        };
-        let more = next.message < newest.message;
-        let mut facts = Vec::new();
-        if !more && next.fact < newest.fact {
-            let mut statement =
-                conn.prepare_cached("SELECT id FROM fact WHERE id > ?1 ORDER BY id")?;
-            let rows = statement.query_map([next.fact], |row| row.get(0))?;
-            facts = rows.collect::<rusqlite::Result<_>>()?;
-            next.fact = newest.fact;
-        }
-        if let Some(transaction) = transaction {
-            transaction.commit()?;
-        }
-        Ok(Page {
-            messages,
-            facts,
-            next,
-            more,
+        crate::snapshot(conn, |conn| {
+            let newest = Self::current(conn)?;
+            let messages = if newest.message > self.message {
+                message::all_since(conn, self.message, limit)?
+            } else {
+                Vec::new()
+            };
+            let mut next = Self {
+                message: messages
+                    .last()
+                    .map_or(self.message.min(newest.message), |m| m.id.0),
+                fact: self.fact.min(newest.fact),
+            };
+            let more = next.message < newest.message;
+            let mut facts = Vec::new();
+            if !more && next.fact < newest.fact {
+                let mut statement =
+                    conn.prepare_cached("SELECT id FROM fact WHERE id > ?1 ORDER BY id")?;
+                let rows = statement.query_map([next.fact], |row| row.get(0))?;
+                facts = rows.collect::<rusqlite::Result<_>>()?;
+                next.fact = newest.fact;
+            }
+            Ok(Page {
+                messages,
+                facts,
+                next,
+                more,
+            })
         })
     }
 }
@@ -88,6 +83,25 @@ mod tests {
         Actor, FactKind, channel, fact,
         testing::{p, world},
     };
+
+    #[test]
+    fn nested_reads_stay_on_the_same_snapshot_while_another_client_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("shared.sqlite");
+        let reader = crate::World::open(&path).unwrap();
+        reader.pragma_update(None, "journal_mode", "WAL").unwrap();
+        let ch = channel::direct(&reader, &p("amy")).unwrap();
+        let writer = Connection::open(&path).unwrap();
+        let start = crate::snapshot(&reader, |conn| {
+            let start = Cursor::current(conn)?;
+            message::append(&writer, ch, &Actor::User, "hello", None, None, 1)?;
+            assert!(start.read(conn, 1)?.messages.is_empty());
+            Ok(start)
+        })
+        .unwrap();
+        assert!(reader.is_autocommit());
+        assert_eq!(start.read(&reader, 1).unwrap().messages[0].text, "hello");
+    }
 
     #[test]
     fn messages_and_facts_are_read_once_even_when_the_last_page_is_full() {

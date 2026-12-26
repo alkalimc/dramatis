@@ -2,6 +2,8 @@
 //! participant. A direct channel belongs to one person (or to the host) and keeps that
 //! owner when a colleague is pulled in.
 
+use std::collections::HashMap;
+
 use rusqlite::{Connection, OptionalExtension, Row};
 
 use crate::types::{Actor, ChannelId, ChannelKind, MessageId, Mode, Origin, PersonId, SegmentId};
@@ -64,8 +66,6 @@ impl Channel {
     }
 }
 
-const COLUMNS: &str = "id, kind, origin, topic, mode, log_segment, read_up_to, direct_with, deleted_at, name, avatar, archived";
-
 fn read(row: &Row<'_>) -> rusqlite::Result<Channel> {
     let owner: Option<String> = row.get("direct_with")?;
     Ok(Channel {
@@ -93,63 +93,183 @@ pub fn participants(conn: &Connection, channel: ChannelId) -> Result<Vec<Actor>>
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
-pub fn get(conn: &Connection, id: ChannelId) -> Result<Channel> {
-    let mut ch = conn
-        .query_row(
-            &format!("SELECT {COLUMNS} FROM channel WHERE id = ?1"),
-            [id],
-            read,
-        )
-        .optional()?
-        .ok_or_else(|| not_found("channel", id))?;
-    ch.participants = participants(conn, id)?;
-    if ch.owner.is_none() && ch.kind == ChannelKind::Direct {
-        // Schema-1 rows: the sole participant is the owner.
-        ch.owner = ch.participants.first().cloned();
+/// Every query here orders a channel's rows together, with participants
+/// sorted by id. Read the channel and its associated data once per group.
+fn joined<T>(
+    conn: &Connection,
+    sql: &str,
+    params: impl rusqlite::Params,
+    extra: impl Fn(&Row<'_>) -> rusqlite::Result<T>,
+) -> Result<Vec<(Channel, T)>> {
+    let mut stmt = conn.prepare_cached(sql)?;
+    let mut rows = stmt.query(params)?;
+    let mut out: Vec<(Channel, T)> = Vec::new();
+    while let Some(row) = rows.next()? {
+        let id: ChannelId = row.get("id")?;
+        if out.last().is_none_or(|(ch, _)| ch.id != id) {
+            out.push((read(row)?, extra(row)?));
+        }
+        if let Some(who) = row.get::<_, Option<Actor>>("participant")? {
+            let ch = &mut out.last_mut().expect("channel just read").0;
+            if ch.owner.is_none() && ch.kind == ChannelKind::Direct {
+                // Schema-1 direct channels stored the owner as their sole participant.
+                ch.owner = Some(who.clone());
+            }
+            ch.participants.push(who);
+        }
     }
-    Ok(ch)
+    Ok(out)
+}
+
+fn channels(
+    conn: &Connection,
+    filter_and_order: &str,
+    params: impl rusqlite::Params,
+) -> Result<Vec<Channel>> {
+    let sql = format!(
+        "SELECT c.*, p.participant FROM channel c
+         LEFT JOIN channel_participant p ON p.channel = c.id
+         WHERE {filter_and_order}, p.participant"
+    );
+    Ok(joined(conn, &sql, params, |_| Ok(()))?
+        .into_iter()
+        .map(|(ch, ())| ch)
+        .collect())
+}
+
+pub fn get(conn: &Connection, id: ChannelId) -> Result<Channel> {
+    channels(conn, "c.id = ?1 ORDER BY c.id", [id])?
+        .pop()
+        .ok_or_else(|| not_found("channel", id))
 }
 
 /// Every channel not deleted, newest first by last message.
 pub fn list(conn: &Connection) -> Result<Vec<Channel>> {
-    let mut stmt = conn.prepare(
-        "SELECT c.id FROM channel c WHERE c.deleted_at IS NULL
+    channels(
+        conn,
+        "c.deleted_at IS NULL
          ORDER BY (SELECT max(at) FROM message m WHERE m.channel = c.id) DESC NULLS LAST, c.id",
+        [],
+    )
+}
+
+/// Metadata needed by a list of conversations. No message bodies or pictures
+/// have to be loaded to compute these fields.
+#[derive(Debug)]
+pub struct Summary {
+    pub channel: Channel,
+    pub last_at: Option<i64>,
+    pub unread: u32,
+    pub mode: Mode,
+}
+
+/// Read participants, the owner's current mode, the latest message and read
+/// cursor from a single snapshot. Sorting uses the highest timestamp while
+/// the displayed time belongs to the last inserted message, even after a
+/// clock change.
+pub fn summaries(conn: &Connection) -> Result<Vec<Summary>> {
+    let rows = joined(
+        conn,
+        "WITH activity AS (
+           SELECT m.channel, max(m.at) AS newest, max(m.id) AS last_id,
+                  count(*) FILTER (WHERE (c.read_up_to IS NULL OR m.id > c.read_up_to)
+                    AND m.author <> 'user') AS unread
+           FROM message m JOIN channel c ON c.id = m.channel
+           WHERE c.deleted_at IS NULL GROUP BY m.channel
+         )
+         SELECT c.*, p.participant, last.at AS last_at,
+                coalesce(a.unread, 0) AS unread, b.mode AS owner_mode
+         FROM channel c
+         LEFT JOIN activity a ON a.channel = c.id
+         LEFT JOIN message last ON last.id = a.last_id
+         LEFT JOIN channel_participant p ON p.channel = c.id
+         LEFT JOIN bond b ON b.a = 'user' AND b.b = coalesce(c.direct_with, p.participant)
+         WHERE c.deleted_at IS NULL
+         ORDER BY a.newest DESC NULLS LAST, c.id, p.participant",
+        [],
+        |row| {
+            Ok((
+                row.get::<_, Option<i64>>("last_at")?,
+                row.get("unread")?,
+                row.get::<_, Option<Mode>>("owner_mode")?,
+            ))
+        },
     )?;
-    let ids: Vec<ChannelId> = stmt
-        .query_map([], |r| r.get(0))?
-        .collect::<rusqlite::Result<_>>()?;
-    ids.into_iter().map(|id| get(conn, id)).collect()
+    Ok(rows
+        .into_iter()
+        .map(|(channel, (last_at, unread, owner_mode))| {
+            let mode = match (channel.kind, channel.person()) {
+                (ChannelKind::Group, _) => channel.mode,
+                (_, Some(_)) => owner_mode.unwrap_or_default(),
+                _ => Mode::Enabled,
+            };
+            let unread = if channel.is_favorites() { 0 } else { unread };
+            Summary {
+                channel,
+                last_at,
+                unread,
+                mode,
+            }
+        })
+        .collect())
+}
+
+// Input is a row named `owner` with the person's id. A direct conversation
+// keeps its original owner. Schema-1 channels have no explicit owner, so
+// they match only when the person is the sole participant.
+const DIRECT_FOR_OWNER: &str = "coalesce(
+    (SELECT id FROM channel WHERE direct_with = owner.person),
+    (SELECT c.id FROM channel_participant p JOIN channel c ON c.id = p.channel
+     WHERE p.participant = owner.person AND c.kind = 'direct' AND c.direct_with IS NULL
+       AND (SELECT count(*) FROM channel_participant WHERE channel = c.id) = 1
+     ORDER BY c.id LIMIT 1)
+)";
+
+/// Resolve only people needed for birthdays and private plans.
+pub(crate) fn direct_activity(
+    conn: &Connection,
+    people: &[&PersonId],
+) -> Result<HashMap<PersonId, (ChannelId, bool)>> {
+    let mut direct = HashMap::new();
+    if people.is_empty() {
+        return Ok(direct);
+    }
+    let mut stmt = conn.prepare_cached(&format!(
+        "WITH owners AS MATERIALIZED (
+           SELECT person, {DIRECT_FOR_OWNER} AS ch
+           FROM (SELECT DISTINCT value AS person FROM json_each(?1)) owner
+         )
+         SELECT person, ch, EXISTS(SELECT 1 FROM message WHERE channel = ch)
+         FROM owners WHERE ch IS NOT NULL"
+    ))?;
+    let mut rows = stmt.query([serde_json::to_string(people)?])?;
+    while let Some(row) = rows.next()? {
+        direct.insert(row.get(0)?, (row.get(1)?, row.get(2)?));
+    }
+    Ok(direct)
 }
 
 fn find_direct(conn: &Connection, owner: &str) -> Result<Option<ChannelId>> {
-    let found = conn
-        .query_row(
-            "SELECT id FROM channel WHERE direct_with = ?1",
-            [owner],
-            |r| r.get(0),
-        )
-        .optional()?;
-    if found.is_some() {
-        return Ok(found);
-    }
-    // Schema-1 rows carry no owner: a direct channel whose only participant is them.
     Ok(conn
-        .query_row(
-            "SELECT c.id FROM channel c
-             WHERE c.kind = 'direct' AND c.direct_with IS NULL
-               AND (SELECT count(*) FROM channel_participant p WHERE p.channel = c.id) = 1
-               AND EXISTS (SELECT 1 FROM channel_participant p
-                           WHERE p.channel = c.id AND p.participant = ?1)
-             ORDER BY c.id LIMIT 1",
-            [owner],
-            |r| r.get(0),
-        )
-        .optional()?)
+        .prepare_cached(&format!(
+            "SELECT {DIRECT_FOR_OWNER} FROM (SELECT ?1 AS person) owner"
+        ))?
+        .query_row([owner], |r| r.get(0))?)
 }
 
-fn create_direct(conn: &Connection, owner: &str) -> Result<ChannelId> {
+fn open_direct(conn: &Connection, person: Option<&PersonId>) -> Result<ChannelId> {
+    let owner = person.map_or("host", PersonId::as_str);
+    if let Some(id) = find_direct(conn, owner)? {
+        return Ok(id);
+    }
     crate::atomic(conn, |conn| {
+        // Two processes can both miss a channel before taking the write lock.
+        if let Some(id) = find_direct(conn, owner)? {
+            return Ok(id);
+        }
+        if let Some(person) = person {
+            bond::ensure_available(conn, person)?;
+        }
         conn.execute(
             "INSERT INTO channel(kind, origin, direct_with) VALUES ('direct', 'system', ?1)",
             [owner],
@@ -171,36 +291,34 @@ pub fn find_direct_with(conn: &Connection, person: &PersonId) -> Result<Option<C
 /// The direct channel with a person, created on first use. A disabled person gets none:
 /// nothing can be sent to him.
 pub fn direct(conn: &Connection, person: &PersonId) -> Result<ChannelId> {
-    if let Some(id) = find_direct(conn, person.as_str())? {
-        return Ok(id);
-    }
-    bond::ensure_available(conn, person)?;
-    create_direct(conn, person.as_str())
+    open_direct(conn, Some(person))
 }
 
 /// The host's own channel, created on first use.
 pub fn host(conn: &Connection) -> Result<ChannelId> {
-    match find_direct(conn, "host")? {
-        Some(id) => Ok(id),
-        None => create_direct(conn, "host"),
-    }
+    open_direct(conn, None)
 }
 
 /// The user's favorites, created on first use.
 pub fn favorites(conn: &Connection) -> Result<ChannelId> {
-    let found = conn
-        .query_row("SELECT id FROM channel WHERE kind = 'favorites'", [], |r| {
-            r.get(0)
-        })
-        .optional()?;
-    if let Some(id) = found {
+    let existing = || {
+        conn.prepare_cached("SELECT id FROM channel WHERE kind = 'favorites'")?
+            .query_row([], |row| row.get(0))
+            .optional()
+    };
+    if let Some(id) = existing()? {
         return Ok(id);
     }
-    conn.execute(
-        "INSERT INTO channel(kind, origin) VALUES ('favorites', 'user')",
-        [],
-    )?;
-    Ok(ChannelId(conn.last_insert_rowid()))
+    crate::atomic(conn, |conn| {
+        if let Some(id) = existing()? {
+            return Ok(id);
+        }
+        conn.execute(
+            "INSERT INTO channel(kind, origin) VALUES ('favorites', 'user')",
+            [],
+        )?;
+        Ok(ChannelId(conn.last_insert_rowid()))
+    })
 }
 
 /// A new group. Every group starts frozen, whoever made it; disabled people cannot be
@@ -393,16 +511,13 @@ pub fn find_group_with(
 
 /// Live, unarchived groups a person is in, newest first.
 pub fn groups_of(conn: &Connection, person: &PersonId) -> Result<Vec<Channel>> {
-    let mut stmt = conn.prepare(
-        "SELECT c.id FROM channel c JOIN channel_participant p ON p.channel = c.id
-         WHERE p.participant = ?1 AND c.kind = 'group' AND c.deleted_at IS NULL
-           AND c.archived = 0
+    channels(
+        conn,
+        "c.kind = 'group' AND c.deleted_at IS NULL AND c.archived = 0
+         AND c.id IN (SELECT channel FROM channel_participant WHERE participant = ?1)
          ORDER BY c.id DESC",
-    )?;
-    let ids: Vec<ChannelId> = stmt
-        .query_map([person], |r| r.get(0))?
-        .collect::<rusqlite::Result<_>>()?;
-    ids.into_iter().map(|id| get(conn, id)).collect()
+        [person],
+    )
 }
 
 /// A group's mode. Direct channels have none of their own: their person's mode governs.
@@ -515,16 +630,13 @@ pub fn set_log_segment(conn: &Connection, channel: ChannelId, segment: SegmentId
 
 /// Live enabled groups a person is in: where he may speak unprompted.
 pub fn enabled_groups_of(conn: &Connection, person: &PersonId) -> Result<Vec<Channel>> {
-    let mut stmt = conn.prepare(
-        "SELECT c.id FROM channel c JOIN channel_participant p ON p.channel = c.id
-         WHERE p.participant = ?1 AND c.kind = 'group' AND c.mode = 'enabled'
-           AND c.deleted_at IS NULL
+    channels(
+        conn,
+        "c.kind = 'group' AND c.deleted_at IS NULL AND c.mode = 'enabled'
+         AND c.id IN (SELECT channel FROM channel_participant WHERE participant = ?1)
          ORDER BY c.id",
-    )?;
-    let ids: Vec<ChannelId> = stmt
-        .query_map([person], |r| r.get(0))?
-        .collect::<rusqlite::Result<_>>()?;
-    ids.into_iter().map(|id| get(conn, id)).collect()
+        [person],
+    )
 }
 
 /// The `as_person` a speaker's retrieval runs as in this channel. The host has none (its
@@ -654,6 +766,81 @@ pub fn round(
 mod tests {
     use super::*;
     use crate::testing::*;
+
+    #[test]
+    fn summaries_match_individual_queries_across_clock_and_owner_changes() {
+        use crate::message;
+        let w = world();
+        let ch = direct(&w, &p("zed")).unwrap();
+        add_participant(&w, ch, &Actor::Person(p("amy"))).unwrap();
+        bond::set_mode(&w, &p("zed"), Mode::Enabled).unwrap();
+        let first =
+            message::append(&w, ch, &Actor::Person(p("amy")), "first", None, None, 20).unwrap();
+        mark_read(&w, ch, first).unwrap();
+        message::append(&w, ch, &Actor::Person(p("zed")), "second", None, None, 5).unwrap();
+        message::append(&w, ch, &Actor::User, "third", None, None, 6).unwrap();
+        let legacy = direct(&w, &p("bob")).unwrap();
+        w.execute(
+            "UPDATE channel SET direct_with = NULL WHERE id = ?1",
+            [legacy],
+        )
+        .unwrap();
+        bond::set_mode(&w, &p("bob"), Mode::Disabled).unwrap();
+        let group = create_group(&w, &[p("amy")], None, Origin::User).unwrap();
+        message::append(&w, group, &Actor::User, "group", None, None, 10).unwrap();
+        set_archived(&w, group, true).unwrap();
+        let gone = create_group(&w, &[p("amy")], None, Origin::User).unwrap();
+        delete_group(&w, gone, 1).unwrap();
+        let fav = favorites(&w).unwrap();
+        message::append_saved(&w, fav, &Actor::Person(p("amy")), "copy", None, 1).unwrap();
+        let host = host(&w).unwrap();
+        let rows = summaries(&w).unwrap();
+        assert_eq!(
+            rows.iter().map(|r| r.channel.id).collect::<Vec<_>>(),
+            [ch, group, fav, legacy, host]
+        );
+        assert_eq!(rows[0].last_at, Some(6));
+        assert_eq!(rows[0].unread, 1);
+        assert_eq!(rows[0].mode, Mode::Enabled);
+        assert_eq!(rows[2].unread, 0);
+        assert_eq!(rows[3].mode, Mode::Disabled);
+        for (item, channel) in rows.iter().zip(list(&w).unwrap()) {
+            assert_eq!(item.channel, channel);
+            assert_eq!(
+                item.channel.participants,
+                participants(&w, channel.id).unwrap()
+            );
+            assert_eq!(
+                item.last_at,
+                message::last(&w, channel.id).unwrap().map(|m| m.at)
+            );
+            if !channel.is_favorites() {
+                assert_eq!(
+                    item.unread,
+                    message::unread_count(&w, channel.id, channel.read_up_to).unwrap()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn both_clients_can_open_the_same_first_conversations() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("shared.sqlite");
+        let one = crate::World::open(&path).unwrap();
+        let two = crate::World::open_existing(&path, None).unwrap();
+        let ready = std::sync::Barrier::new(2);
+        let read = |world: crate::World| {
+            ready.wait();
+            let fav = favorites(&world).unwrap();
+            let person = direct(&world, &p("amy")).unwrap();
+            (fav, person)
+        };
+        std::thread::scope(|s| {
+            let other = s.spawn(|| read(two));
+            assert_eq!(read(one), other.join().unwrap());
+        });
+    }
 
     #[test]
     fn direct_channels_are_created_once_and_keep_their_owner() {

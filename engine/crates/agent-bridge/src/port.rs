@@ -12,7 +12,7 @@ use projection::convert::{channel_id, message_id, world_channel, world_message};
 use crate::AgentBridge;
 
 /// The same bridge, held by the engine as its port.
-pub struct Port(pub Arc<AgentBridge>);
+pub(super) struct Port(pub(super) Arc<AgentBridge>);
 
 #[async_trait]
 impl AgentPort for Port {
@@ -31,7 +31,7 @@ impl AgentPort for Port {
         self.0
             .spawn_in(Some(&channel), "reply", move |a| async move {
                 a.respond(posted).await
-            });
+            })?;
         Ok(id)
     }
 
@@ -48,7 +48,7 @@ impl AgentPort for Port {
             self.0
                 .spawn_in(Some(&channel_id(ch)), "forward", move |a| async move {
                     a.respond(posted).await
-                });
+                })?;
         }
         Ok(channel_id(ch))
     }
@@ -78,36 +78,31 @@ impl AgentPort for Port {
         self.0
             .spawn_in(Some(&channel), "regenerate", move |a| async move {
                 a.finish_regenerate(started).await
-            });
-        Ok(())
+            })
     }
 
     async fn wrapup(&self, channel: ChannelId) -> ApiResult<()> {
         let ch = world_channel(&channel)?;
         self.0
-            .spawn("wrap-up", move |a| async move { a.wrapup(ch).await });
-        Ok(())
+            .spawn("wrap-up", move |a| async move { a.wrapup(ch).await })
     }
 
     async fn presence(&self, opened: bool) -> ApiResult<()> {
         self.0.spawn("presence", move |a| async move {
             a.presence(opened).await.map(drop)
-        });
-        Ok(())
+        })
     }
 
     async fn on_event(&self) -> ApiResult<()> {
         self.0.spawn(
             "event seeds",
             |a| async move { a.on_event().await.map(drop) },
-        );
-        Ok(())
+        )
     }
 
     async fn on_rename(&self) -> ApiResult<()> {
         self.0
-            .spawn("rename", |a| async move { a.on_rename().await });
-        Ok(())
+            .spawn("rename", |a| async move { a.on_rename().await })
     }
 
     async fn end_away(&self) -> ApiResult<()> {
@@ -172,16 +167,28 @@ impl AgentPort for Port {
     }
 
     fn idle(&self) -> bool {
-        // A scheduled tick or an awaited foreground command may hold an
-        // agent even when there are no queued replies.
-        self.0.tasks.empty()
-            && self.0.building.try_lock().is_ok()
-            && self
-                .0
-                .state()
-                .agent
-                .as_ref()
-                .is_none_or(|a| Arc::strong_count(a) == 1)
+        let Ok(_building) = self.0.building.try_lock() else {
+            return false;
+        };
+        let state = self.0.state();
+        state.idle() && self.0.tasks.empty()
+    }
+
+    fn pause(&self) -> ApiResult<api::port::AgentPause> {
+        let _building = self
+            .0
+            .building
+            .try_lock()
+            .map_err(|_| api::ApiError::Busy)?;
+        let mut state = self.0.state();
+        if !state.idle() || !self.0.tasks.empty() {
+            return Err(api::ApiError::Busy);
+        }
+        state.paused = true;
+        let bridge = self.0.clone();
+        Ok(api::port::AgentPause::new(move || {
+            bridge.state().paused = false
+        }))
     }
 
     fn switch_world(&self, path: &std::path::Path, key: Option<&str>) {

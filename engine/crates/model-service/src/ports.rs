@@ -31,6 +31,11 @@ pub struct Keys;
 
 impl model::Keys for Keys {
     fn get(&self, profile: &str) -> llm::Result<Option<llm::Secret>> {
+        // Credentials for the network proxy never belong in model requests,
+        // even if a hand-edited configuration bypassed profile validation.
+        if profile == PROXY_ACCOUNT {
+            return Err(llm::Error::Invalid("reserved profile name".into()));
+        }
         keychain::get(profile)
     }
 }
@@ -84,7 +89,7 @@ fn network_of(setting: &NetworkSetting, password: Option<String>) -> Network {
         NetworkMode::Manual => Network::Manual(Proxy {
             url: setting.proxy.trim().to_owned(),
             username: some(&setting.username),
-            password: password.filter(|_| some(&setting.username).is_some()),
+            password: password.filter(|_| !setting.username.trim().is_empty()),
             no_proxy: Some(match some(&setting.no_proxy) {
                 Some(list) => format!("{list},{LOOPBACK}"),
                 None => LOOPBACK.to_owned(),
@@ -94,7 +99,7 @@ fn network_of(setting: &NetworkSetting, password: Option<String>) -> Network {
 }
 
 fn proxy_password(setting: &NetworkSetting) -> Option<String> {
-    if setting.mode != NetworkMode::Manual {
+    if setting.mode != NetworkMode::Manual || setting.username.trim().is_empty() {
         return None;
     }
     keychain::get(PROXY_ACCOUNT)
@@ -163,7 +168,7 @@ impl LlmPort for Models {
             Err(e) => return Ok(failure(TestFailure::Key, e.to_string())),
         };
         // A server on this computer needs no key; any other without one would be refused.
-        if key.is_none() && !is_loopback(&profile.base_url) {
+        if key.as_ref().is_none_or(llm::Secret::is_empty) && !is_loopback(&profile.base_url) {
             return Ok(failure(TestFailure::Key, "no key is stored".into()));
         }
         let model = Model {
@@ -488,6 +493,21 @@ mod tests {
         let got = port.probe(&remote, "m").await.unwrap();
         assert_eq!(got.failure, Some(TestFailure::Key));
         assert!(t.sent().is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_empty_remote_key_stops_the_probe_before_transport() {
+        let transport = Arc::new(MemoryTransport::default());
+        let mut models = test_models(llm::Llm::new(transport.clone(), Retry::none()));
+        let mut profile = local(api::endpoints::WireApi::Chat);
+        profile.base_url = "https://example.invalid/v1".into();
+        models.keys = Arc::new(model::StaticKeys(vec![(
+            profile.name.clone(),
+            llm::Secret::default(),
+        )]));
+        let result = models.probe(&profile, "model").await.unwrap();
+        assert_eq!(result.failure, Some(TestFailure::Key));
+        assert!(transport.sent().is_empty());
     }
 
     #[test]

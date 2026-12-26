@@ -293,9 +293,18 @@ fn plugins_get_a_minimal_environment() {
     let Some(py) = python() else {
         return eprintln!("skipped: no python");
     };
+    // Seed only a child test process. Mutating the environment of the parallel
+    // test runner can race with unrelated plugin launches.
+    if std::env::var_os("DRAMATIS_TEST_SECRET").is_none() {
+        let status = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "plugins_get_a_minimal_environment"])
+            .env("DRAMATIS_TEST_SECRET", "test-only")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
     let dir = home("env");
-    // SAFETY: only this test sets this variable, before any thread reads it.
-    unsafe { std::env::set_var("DRAMATIS_TEST_SECRET", "hunter2") };
     script(
         &dir,
         py,

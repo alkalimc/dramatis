@@ -1,5 +1,11 @@
 use crate::types::Protocol;
 
+pub(crate) const MAX_ERROR_BYTES: usize = 64 * 1024;
+
+pub(crate) fn preview(text: &str) -> String {
+    text.chars().take(500).collect()
+}
+
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
 #[derive(Debug, thiserror::Error)]
@@ -73,15 +79,15 @@ impl Error {
     /// Map a non-success reply. Both OpenAI-style and Anthropic-style bodies carry the
     /// text at `error.message`; anything else is shown as received, truncated.
     pub fn from_status(status: u16, body: &[u8], retry_after: Option<u64>) -> Self {
-        let text = String::from_utf8_lossy(body);
+        let text = String::from_utf8_lossy(&body[..body.len().min(MAX_ERROR_BYTES)]);
         let message = serde_json::from_str::<serde_json::Value>(&text)
             .ok()
             .and_then(|v| {
                 v.pointer("/error/message")
                     .or_else(|| v.get("message"))
-                    .and_then(|m| m.as_str().map(str::to_owned))
+                    .and_then(|m| m.as_str().map(preview))
             })
-            .unwrap_or_else(|| text.chars().take(500).collect());
+            .unwrap_or_else(|| preview(&text));
         if status == 429 {
             return Error::RateLimited {
                 retry_after,

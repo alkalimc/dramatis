@@ -6,8 +6,10 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use world::clock::Now;
+use world::staging::StagedDatabase;
 
 use crate::home::Home;
+use crate::lock::{Catalog, Exclusive, SaveLock};
 use crate::update;
 use api::error::{ApiError, ApiResult};
 use api::views::{SaveInfo, SaveState, VersionChange, VersionStamp};
@@ -151,7 +153,7 @@ pub fn list(
         .map(|name| {
             let path = home.save_path(&name);
             let modified = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
-            let wal = PathBuf::from(format!("{}-wal", path.display()));
+            let wal = sidecar(&path, "-wal");
             let at = [modified(&path), modified(&wal)]
                 .into_iter()
                 .flatten()
@@ -224,21 +226,49 @@ pub fn stamp_view(s: world::meta::Stamp) -> VersionStamp {
     }
 }
 
-/// A path next to `final_path` to build a file in before it takes its name, so a save
-/// never exists half-written.
-fn staging(final_path: &Path) -> PathBuf {
-    PathBuf::from(format!(
-        "{}.part-{}",
-        final_path.display(),
-        std::process::id()
-    ))
+fn sidecar(path: &Path, suffix: &str) -> PathBuf {
+    let mut file = path.as_os_str().to_owned();
+    file.push(suffix);
+    file.into()
 }
 
-/// Remove a database file and the side files SQLite keeps beside it.
-fn remove_files(path: &Path) {
-    for suffix in ["", "-wal", "-shm"] {
-        let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+fn read_save(home: &Home, name: &str) -> ApiResult<(PathBuf, SaveLock)> {
+    check_name(name)?;
+    let path = path_of(home, name)?;
+    let read = SaveLock::shared(&path)?;
+    Ok((path_of(home, name)?, read))
+}
+
+fn remove_journals(path: &Path) -> ApiResult<()> {
+    for suffix in ["-wal", "-shm", "-journal"] {
+        match std::fs::remove_file(sidecar(path, suffix)) {
+            Ok(()) => (),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+            Err(e) => return Err(io(e)),
+        }
     }
+    Ok(())
+}
+
+/// The early name check is a convenience. Publication decides which writer wins.
+fn publish_new(
+    home: &Home,
+    name: &str,
+    build: impl FnOnce(&Path) -> ApiResult<()>,
+) -> ApiResult<()> {
+    let destination = home.save_path(name);
+    let part = StagedDatabase::new(&destination).map_err(io)?;
+    build(part.path())?;
+    let catalog = Catalog::reserve(&destination)?;
+    if taken(home, name) {
+        return Err(ApiError::Exists);
+    }
+    let _lock = SaveLock::exclusive(&destination, &catalog)?;
+    remove_journals(&destination)?;
+    part.publish_new().map_err(|e| match e.kind() {
+        std::io::ErrorKind::AlreadyExists => ApiError::Exists,
+        _ => io(e),
+    })
 }
 
 /// An empty save.
@@ -247,49 +277,34 @@ pub fn create(home: &Home, name: &str) -> ApiResult<()> {
     if taken(home, name) {
         return Err(ApiError::Exists);
     }
-    let path = home.save_path(name);
-    let part = staging(&path);
-    let built = world::World::open(&part).map(drop).map_err(world_err);
-    if built.is_ok() {
-        std::fs::rename(&part, &path).map_err(io)?;
-    }
-    remove_files(&part);
-    built
+    publish_new(home, name, |part| {
+        world::World::open(part).map(drop).map_err(world_err)
+    })
 }
 
 /// A consistent copy of `from` as a new save `to`, under the same `key` (its password).
 pub fn copy(home: &Home, from: &str, to: &str, key: Option<&str>) -> ApiResult<()> {
-    let src = path_of(home, from)?;
+    let (src, _read) = read_save(home, from)?;
     check_name(to)?;
     if taken(home, to) {
         return Err(ApiError::Exists);
     }
-    let dest = home.save_path(to);
-    let part = staging(&dest);
-    let copied = world::copy_file(&src, &part, key).map_err(world_err);
-    if copied.is_ok() {
-        std::fs::rename(&part, &dest).map_err(io)?;
-    }
-    remove_files(&part);
-    copied
+    publish_new(home, to, |part| {
+        world::copy_file(&src, part, key).map_err(world_err)
+    })
 }
 
 /// A consistent copy of the save `name` of `home` as the save of the same name in `dest`,
 /// under the same `key`. `dest` must not have it.
 pub fn copy_into(home: &Home, name: &str, dest: &Home, key: Option<&str>) -> ApiResult<()> {
-    let src = path_of(home, name)?;
+    let (src, _read) = read_save(home, name)?;
     if taken(dest, name) {
         return Err(ApiError::Exists);
     }
     std::fs::create_dir_all(dest.saves()).map_err(io)?;
-    let target = dest.save_path(name);
-    let part = staging(&target);
-    let copied = world::copy_file(&src, &part, key).map_err(world_err);
-    if copied.is_ok() {
-        std::fs::rename(&part, &target).map_err(io)?;
-    }
-    remove_files(&part);
-    copied
+    publish_new(dest, name, |part| {
+        world::copy_file(&src, part, key).map_err(world_err)
+    })
 }
 
 /// The names of the saves in `home`.
@@ -297,27 +312,114 @@ pub fn all_names(home: &Home) -> Vec<String> {
     names(home)
 }
 
-/// Give a save another name (its files move together).
-pub fn rename(home: &Home, from: &str, to: &str) -> ApiResult<()> {
-    let src = path_of(home, from)?;
-    check_name(to)?;
-    let dest = home.save_path(to);
-    // Changing only the case of a name is allowed when it is the same save: another save
-    // that differs from `to` only by case is in the way, and so is a file that `dest`
-    // names which is not this one (they are the same file on a case-insensitive disk).
-    let want = to.to_lowercase();
-    let other = names(home)
-        .iter()
-        .any(|n| n != from && n.to_lowercase() == want);
-    if from != to && (other || (dest.exists() && !same_file(&src, &dest))) {
-        return Err(ApiError::Exists);
+/// Exclusive permission to modify one existing save. A successful rename moves
+/// the permission to the new name. Deleting or downgrading consumes it.
+///
+/// ```compile_fail,E0382
+/// fn reuse(lease: save_store::saves::LockedSave<'_>) {
+///     let _shared = lease.downgrade().unwrap();
+///     lease.delete().unwrap();
+/// }
+/// ```
+pub struct LockedSave<'a> {
+    home: &'a Home,
+    name: String,
+    lock: Exclusive,
+    catalog: Catalog,
+}
+
+impl<'a> LockedSave<'a> {
+    pub fn acquire(home: &'a Home, name: &str) -> ApiResult<Self> {
+        let path = path_of(home, name)?;
+        let catalog = Catalog::reserve(&path)?;
+        let lock = SaveLock::exclusive(&path, &catalog)?;
+        Self::checked(home, name, lock, catalog)
     }
-    std::fs::rename(&src, &dest).map_err(io)?;
-    for suffix in ["-wal", "-shm"] {
-        let side = PathBuf::from(format!("{}{suffix}", src.display()));
-        if side.exists() {
-            std::fs::rename(&side, format!("{}{suffix}", dest.display())).map_err(io)?;
+
+    pub fn upgrade(home: &'a Home, name: &str, held: &mut Option<SaveLock>) -> ApiResult<Self> {
+        let path = path_of(home, name)?;
+        let catalog = Catalog::reserve(&path)?;
+        let lock = SaveLock::upgrade(&path, held, &catalog)?;
+        Self::checked(home, name, lock, catalog)
+    }
+
+    fn checked(home: &'a Home, name: &str, lock: Exclusive, catalog: Catalog) -> ApiResult<Self> {
+        // A different process may have moved the file before the lock was taken.
+        path_of(home, name)?;
+        Ok(Self {
+            home,
+            name: name.to_owned(),
+            lock,
+            catalog,
+        })
+    }
+
+    pub fn path(&self) -> PathBuf {
+        self.home.save_path(&self.name)
+    }
+
+    pub fn downgrade(self) -> ApiResult<SaveLock> {
+        self.lock.downgrade()
+    }
+
+    pub fn rename(&mut self, to: &str) -> ApiResult<()> {
+        check_name(to)?;
+        if self.name == to {
+            return Ok(());
         }
+        let src = self.path();
+        let dest = self.home.save_path(to);
+        let want = to.to_lowercase();
+        let other = names(self.home)
+            .iter()
+            .any(|n| n != &self.name && n.to_lowercase() == want);
+        if other {
+            return Err(ApiError::Exists);
+        }
+        // Case-only renames can already hold the destination's lock.
+        let destination = if same_file(&src, &dest) {
+            None
+        } else {
+            let next = SaveLock::exclusive(&dest, &self.catalog)?;
+            if dest.exists() {
+                return Err(ApiError::Exists);
+            }
+            Some(next)
+        };
+        move_files(&src, &dest)?;
+        if let Some(next) = destination {
+            std::mem::replace(&mut self.lock, next).retire();
+        } else {
+            self.lock.rename_in_place(dest);
+        }
+        self.name = to.to_owned();
+        Ok(())
+    }
+
+    pub fn delete(self) -> ApiResult<()> {
+        let path = self.path();
+        std::fs::remove_file(&path).map_err(io)?;
+        remove_journals(&path)?;
+        self.lock.retire();
+        Ok(())
+    }
+}
+
+fn move_files(src: &Path, dest: &Path) -> ApiResult<()> {
+    let mut moved = Vec::new();
+    for suffix in ["-wal", "-shm", "-journal", ""] {
+        let from = sidecar(src, suffix);
+        if !suffix.is_empty() && !from.exists() {
+            continue;
+        }
+        let to = sidecar(dest, suffix);
+        if let Err(error) = std::fs::rename(&from, &to) {
+            for (old, new) in moved.into_iter().rev() {
+                std::fs::rename(new, old).map_err(io)?;
+            }
+            return Err(io(error));
+        }
+        moved.push((from, to));
     }
     Ok(())
 }
@@ -331,27 +433,27 @@ fn same_file(a: &Path, b: &Path) -> bool {
     }
 }
 
-/// Delete a save for good.
-pub fn delete(home: &Home, name: &str) -> ApiResult<()> {
-    remove_files(&path_of(home, name)?);
-    Ok(())
-}
-
 /// Write a consistent single-file copy of the save to `dest`, replacing a file there. An
 /// encrypted save stays encrypted under the same password (`key`).
 pub fn export(home: &Home, name: &str, dest: &Path, key: Option<&str>) -> ApiResult<()> {
-    let src = path_of(home, name)?;
+    let (src, _read) = read_save(home, name)?;
     if dest.is_dir() || dest.file_name().is_none() {
         return Err(invalid("path"));
     }
-    let part = staging(dest);
-    let _ = std::fs::remove_file(&part);
-    let copied = world::copy_file(&src, &part, key).map_err(world_err);
-    if copied.is_ok() {
-        std::fs::rename(&part, dest).map_err(io)?;
+    let parent = dest
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    if std::fs::canonicalize(parent)
+        .map_err(io)?
+        .starts_with(std::fs::canonicalize(home.saves()).map_err(io)?)
+        || same_file(&src, dest)
+    {
+        return Err(invalid("path"));
     }
-    remove_files(&part);
-    copied
+    let part = StagedDatabase::new(dest).map_err(io)?;
+    world::copy_file(&src, part.path(), key).map_err(world_err)?;
+    part.replace().map_err(io)
 }
 
 /// Bring a world database from `file` in as a new save; it must be at this build's schema.
@@ -386,16 +488,13 @@ pub fn import(
         // wrong one then says so.
         other => world_err(other),
     })?;
-    let dest = home.save_path(&name);
-    let part = staging(&dest);
-    let built = world::copy_file(file, &part, password)
-        .and_then(|()| world::World::open_with(&part, password).map(drop))
-        .map_err(world_err);
-    if built.is_ok() {
-        std::fs::rename(&part, &dest).map_err(io)?;
-    }
-    remove_files(&part);
-    built.map(|()| name)
+    publish_new(home, &name, |part| {
+        world::copy_file(file, part, password)
+            .and_then(|()| world::check_file(part, password))
+            .and_then(|()| world::World::open_with(part, password).map(drop))
+            .map_err(world_err)
+    })?;
+    Ok(name)
 }
 
 #[cfg(test)]
@@ -546,14 +645,58 @@ mod tests {
         }
         marker(&h, "Beta", "first");
         if both {
-            assert_eq!(rename(&h, "Beta", "beta"), Err(ApiError::Exists));
+            assert_eq!(
+                LockedSave::acquire(&h, "Beta").unwrap().rename("beta"),
+                Err(ApiError::Exists)
+            );
             assert_ne!(marked(&h, "beta").as_deref(), Some("\"first\""));
         } else {
             // One file under two spellings: the rename is just a new spelling.
-            rename(&h, "Beta", "beta").unwrap();
+            LockedSave::acquire(&h, "Beta")
+                .unwrap()
+                .rename("beta")
+                .unwrap();
             assert_eq!(marked(&h, "beta").as_deref(), Some("\"first\""));
         }
         done(&h);
+    }
+
+    #[test]
+    fn publishing_to_a_claimed_name_preserves_the_existing_database() {
+        let h = home("claimed");
+        create(&h, "first").unwrap();
+        marker(&h, "first", "original");
+        let path = h.save_path("first");
+        assert_eq!(export(&h, "first", &path, None), Err(invalid("path")));
+        assert_eq!(
+            publish_new(&h, "first", |p| std::fs::write(p, "other").map_err(io)),
+            Err(ApiError::Exists)
+        );
+        assert_eq!(marked(&h, "first").as_deref(), Some("\"original\""));
+    }
+
+    #[test]
+    fn rename_keeps_its_new_name_locked_until_downgrade() {
+        let h = home("rename-lock");
+        create(&h, "one").unwrap();
+        let dest = h.save_path("two");
+        let competing = SaveLock::shared(&dest).unwrap();
+        let mut owner = LockedSave::acquire(&h, "one").unwrap();
+        assert_eq!(owner.rename("two"), Err(ApiError::OpenElsewhere));
+        assert!(h.save_path("one").is_file());
+        drop(competing);
+        owner.rename("two").unwrap();
+        assert!(SaveLock::shared(&h.save_path("one")).is_err());
+        assert_eq!(create(&h, "one"), Err(ApiError::OpenElsewhere));
+        assert_eq!(
+            SaveLock::shared(&dest).unwrap_err(),
+            ApiError::OpenElsewhere
+        );
+        let shared = owner.downgrade().unwrap();
+        assert!(!shared.moved());
+        assert!(LockedSave::acquire(&h, "two").is_err());
+        drop(shared);
+        LockedSave::acquire(&h, "two").unwrap().delete().unwrap();
     }
 
     #[test]
@@ -571,11 +714,20 @@ mod tests {
         marker(&h, "two", "Other");
         assert_eq!(marked(&h, "one").as_deref(), Some("\"Doc\""));
 
-        rename(&h, "two", "second").unwrap();
-        assert_eq!(rename(&h, "one", "second"), Err(ApiError::Exists));
+        LockedSave::acquire(&h, "two")
+            .unwrap()
+            .rename("second")
+            .unwrap();
+        assert_eq!(
+            LockedSave::acquire(&h, "one").unwrap().rename("second"),
+            Err(ApiError::Exists)
+        );
         assert_eq!(path_of(&h, "two"), Err(ApiError::NotFound));
         assert_eq!(marked(&h, "second").as_deref(), Some("\"Other\""));
-        rename(&h, "one", "One").unwrap();
+        LockedSave::acquire(&h, "one")
+            .unwrap()
+            .rename("One")
+            .unwrap();
 
         let all: Vec<_> = list(&h, "One", at(), |_| None)
             .into_iter()
@@ -585,8 +737,11 @@ mod tests {
         assert!(all.contains(&("One".into(), true)));
         assert!(all.contains(&("default".into(), false)));
 
-        delete(&h, "second").unwrap();
-        assert_eq!(delete(&h, "second"), Err(ApiError::NotFound));
+        LockedSave::acquire(&h, "second").unwrap().delete().unwrap();
+        assert_eq!(
+            LockedSave::acquire(&h, "second").err(),
+            Some(ApiError::NotFound)
+        );
         assert_eq!(list(&h, "One", at(), |_| None).len(), 2);
         done(&h);
     }
@@ -601,6 +756,18 @@ mod tests {
         export(&h, "one", &out, None).unwrap();
         assert!(!h.root().join("out.sqlite.part").exists());
         assert_eq!(export(&h, "one", h.root(), None), Err(invalid("path")));
+        for dest in [h.save_path("other"), h.saves().join(".catalog.lock")] {
+            assert_eq!(export(&h, "one", &dest, None), Err(invalid("path")));
+        }
+        #[cfg(unix)]
+        {
+            let alias = h.root().join("alias");
+            std::os::unix::fs::symlink(h.saves(), &alias).unwrap();
+            assert_eq!(
+                export(&h, "one", &alias.join("other.sqlite"), None),
+                Err(invalid("path"))
+            );
+        }
 
         assert_eq!(import(&h, &out, None, None).unwrap(), "out");
         assert_eq!(marked(&h, "out").as_deref(), Some("\"Doc\""));

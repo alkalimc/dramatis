@@ -266,24 +266,44 @@ pub fn history(
 /// Messages whose text holds every one of `terms` (case-folded), in live channels only,
 /// newest first, at most `limit`. A plain scan: a save holds a few thousand messages.
 pub fn search(conn: &Connection, terms: &[String], limit: u32) -> Result<Vec<Message>> {
+    search_where(conn, terms, limit, |_| true)
+}
+
+/// Apply the caller's visibility rule to matching rows before counting the
+/// result limit. Non-matches never require decoding actions or attachments.
+pub fn search_where(
+    conn: &Connection,
+    terms: &[String],
+    limit: u32,
+    visible: impl Fn(&Message) -> bool,
+) -> Result<Vec<Message>> {
     let terms: Vec<String> = terms
         .iter()
         .map(|t| t.trim().to_lowercase())
         .filter(|t| !t.is_empty())
         .collect();
-    if terms.is_empty() {
+    if terms.is_empty() || limit == 0 {
         return Ok(Vec::new());
     }
-    let mut stmt = conn.prepare(&format!(
+    let mut stmt = conn.prepare_cached(&format!(
         "SELECT {COLUMNS} FROM message
-         WHERE channel IN (SELECT id FROM channel WHERE deleted_at IS NULL)
+         WHERE EXISTS (SELECT 1 FROM channel c WHERE c.id = message.channel AND c.deleted_at IS NULL)
          ORDER BY id DESC"
     ))?;
+    let text_index = stmt.column_index("text")?;
     let mut out = Vec::new();
-    for row in stmt.query_map([], read)? {
-        let m = row?;
-        let text = m.text.to_lowercase();
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        let text = row
+            .get_ref(text_index)?
+            .as_str()
+            .map_err(rusqlite::Error::from)?
+            .to_lowercase();
         if terms.iter().all(|t| text.contains(t.as_str())) {
+            let m = read(row)?;
+            if !visible(&m) {
+                continue;
+            }
             out.push(m);
             if out.len() >= limit as usize {
                 break;
@@ -303,6 +323,27 @@ pub fn since(
         "SELECT {COLUMNS} FROM message WHERE channel = ?1 AND (?2 IS NULL OR id > ?2) ORDER BY id"
     ))?;
     let rows = stmt.query_map((channel, after), read)?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// Newest unread activity by speaker and channel. Visits are presented
+/// separately. No text, pictures or actions need to be decoded.
+pub(crate) fn unread_by_person(
+    conn: &Connection,
+    visits: &[MessageId],
+) -> Result<Vec<(PersonId, ChannelId, i64)>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT m.author, m.channel, max(m.at)
+         FROM message m JOIN channel c ON c.id = m.channel
+         WHERE c.deleted_at IS NULL AND c.kind <> 'favorites'
+           AND m.author NOT IN ('user', 'host')
+           AND (c.read_up_to IS NULL OR m.id > c.read_up_to)
+           AND m.id NOT IN (SELECT value FROM json_each(?1))
+         GROUP BY m.author, m.channel ORDER BY m.author, m.channel",
+    )?;
+    let rows = stmt.query_map([serde_json::to_string(visits)?], |row| {
+        Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+    })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
@@ -395,7 +436,10 @@ mod tests {
         assert_eq!(found.len(), 2);
         assert_eq!(found[0], later);
         assert_eq!(search(&w, &words(&["tea"]), 1).unwrap().len(), 1);
+        assert!(search(&w, &words(&["tea"]), 0).unwrap().is_empty());
         assert!(search(&w, &words(&["  "]), 10).unwrap().is_empty());
+        append(&w, a, &Actor::User, "喝CAFÉ", None, None, 4).unwrap();
+        assert_eq!(search(&w, &words(&["喝", "café"]), 1).unwrap().len(), 1);
         // A deleted group's messages are gone from the search.
         channel::delete_group(&w, g, 4).unwrap();
         assert_eq!(search(&w, &words(&["tea", "noon"]), 10).unwrap().len(), 1);

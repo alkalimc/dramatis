@@ -56,50 +56,50 @@ agent-bridge = { version = "=1.2.0", path = "crates/agent-bridge" }
 runtime = { version = "=1.2.0", path = "crates/runtime" }
 
 # Enable capabilities in the consumers that actually need them.
-tauri-plugin-notification = "2.8.1"
-tauri-plugin-dialog = "2.9.0"
-mac-notification-sys = "0.6.16"
-tauri-winrt-notification = "0.9.0"
-rustyline = { version = "19.0.0", default-features = false }
-serde_norway = "0.9.42"
-md-5 = "0.11.0"
-libc = "0.2.192"
-windows-sys = "0.101.0"
-proptest = { version = "1.12.0", default-features = false }
-futures = "0.3.34"
-tokio = "~1.53.4"
-base64 = "0.23.1"
-image = { version = "0.25.10", default-features = false }
-chrono = { version = "0.4.46", default-features = false, features = ["clock", "std"] }
-sha2 = "0.11.3"
-rpassword = "8.0.0"
-reqwest = { version = "0.13.5", default-features = false, features = ["native-tls", "http2", "socks", "system-proxy"] }
-keyring = "4.2.0"
-security-framework = "3.7.0"
-parking_lot = "0.12.5"
+tauri-plugin-notification = "=2.8.1"
+tauri-plugin-dialog = "=2.9.0"
+mac-notification-sys = "=0.6.16"
+tauri-winrt-notification = "=0.9.0"
+rustyline = { version = "=19.0.0", default-features = false }
+serde_norway = "=0.9.42"
+md-5 = "=0.11.0"
+tempfile = "=3.27.0"
+windows-sys = "=0.101.0"
+proptest = { version = "=1.12.0", default-features = false }
+futures = "=0.3.34"
+tokio = "=1.53.4"
+base64 = "=0.23.1"
+image = { version = "=0.25.10", default-features = false }
+chrono = { version = "=0.4.46", default-features = false, features = ["clock", "std"] }
+sha2 = "=0.11.3"
+rpassword = "=8.0.0"
+reqwest = { version = "=0.13.5", default-features = false, features = ["native-tls", "http2", "socks", "system-proxy"] }
+keyring = "=4.2.0"
+security-framework = "=3.7.0"
+parking_lot = "=0.12.5"
 
 # One SQLite for the whole workspace. Bundled, so a user's platform SQLite — which may
 # lack FTS5, or refuse to load extensions — cannot change retrieval behaviour. The corpus
 # records which segmenter built its index; the reader must not also be a variable. It is
 # SQLCipher (a plain SQLite until a key is given, which only a save ever gets) with its
 # own OpenSSL, so no system library is needed.
-rusqlite = { version = "0.44", features = ["bundled-sqlcipher-vendored-openssl", "blob", "fallible_uint"] }
-anyhow = "1"
-thiserror = "2"
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-clap = { version = "4", features = ["derive"] }
-jieba-rs = "0.12.1"
+rusqlite = { version = "=0.44.0", features = ["bundled-sqlcipher-vendored-openssl", "blob", "fallible_uint"] }
+anyhow = "=1.0.105"
+thiserror = "=2.0.24"
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = "=1.0.157"
+clap = { version = "=4.6.10", features = ["derive"] }
+jieba-rs = "=0.12.1"
 # The UI seam. `specta` + `tauri-specta` are release candidates: the 2.x line is the one
 # that supports Tauri 2, and these three pins must move together.
-schemars = "1.2.3"
+schemars = "=1.2.3"
 specta = { version = "=2.0.0-rc.29", features = ["derive"] }
 specta-typescript = "=0.0.16"
 tauri-specta = { version = "=2.0.0-rc.30", features = ["derive", "typescript"] }
-tauri = "2.13.1"
-tauri-build = "2.8.1"
-async-trait = "0.1.92"
-toml = "1.2.3"
+tauri = "=2.13.1"
+tauri-build = "=2.8.1"
+async-trait = "=0.1.92"
+toml = "=1.2.3"
 
 # Keep backtrace line numbers without full debug symbols or incremental state.
 # Tests inherit this profile.
@@ -123,8 +123,8 @@ folio = ["rusqlite", "serde", "serde_json", "thiserror"]
 index = ["folio", "jieba-rs", "rusqlite", "serde", "serde_json", "thiserror"]
 eval = ["index", "serde", "serde_json", "thiserror"]
 retrieval-cli = ["anyhow", "clap", "eval", "folio", "index", "serde_json", "windows-sys"]
-api = ["async-trait", "schemars", "serde", "serde_json", "specta", "specta-typescript", "tauri", "tauri-specta", "thiserror", "toml"]
-world = ["rusqlite", "serde", "serde_json", "sha2", "thiserror"]
+api = ["async-trait", "schemars", "serde", "serde_json", "specta", "thiserror", "toml"]
+world = ["rusqlite", "serde", "serde_json", "sha2", "tempfile", "thiserror"]
 plugin-api = ["serde", "serde_json"]
 plugin = ["parking_lot", "plugin-api", "serde", "serde_json", "toml"]
 llm = ["async-trait", "futures", "serde", "serde_json", "thiserror", "tokio"]
@@ -132,7 +132,7 @@ model = ["api", "llm"]
 model-service = ["api", "async-trait", "futures", "keyring", "llm", "model", "reqwest", "security-framework", "tokio"]
 media = ["api", "base64", "image", "serde", "sha2"]
 projection = ["api", "chrono", "folio", "index", "media", "serde", "serde_json", "world"]
-save-store = ["api", "libc", "projection", "serde", "serde_json", "toml", "windows-sys", "world"]
+save-store = ["api", "projection", "serde", "serde_json", "toml", "windows-sys", "world"]
 application = ["api", "async-trait", "chrono", "folio", "index", "md-5", "media", "plugin-api", "projection", "save-store", "serde", "serde_json", "serde_norway", "sha2", "tokio", "toml", "world"]
 prompt = ["api", "folio", "index", "serde_json", "world"]
 agent = ["api", "folio", "futures", "index", "llm", "media", "model", "plugin-api", "projection", "prompt", "serde", "serde_json", "thiserror", "tokio", "world"]
@@ -140,4 +140,18 @@ agent-bridge = ["agent", "api", "async-trait", "index", "llm", "model", "plugin-
 runtime = ["agent-bridge", "api", "application", "llm", "model", "model-service", "plugin"]
 dramatis-cli = ["anyhow", "api", "application", "clap", "media", "retrieval-cli", "rpassword", "runtime", "rustyline", "serde_json", "tokio", "world"]
 dramatis-migrate = ["anyhow", "clap", "folio", "rpassword", "rusqlite", "serde_json", "world"]
-dramatis = ["api", "application", "image", "mac-notification-sys", "media", "runtime", "serde_json", "tauri", "tauri-build", "tauri-plugin-dialog", "tauri-plugin-notification", "tauri-winrt-notification", "tokio"]
+dramatis = ["api", "application", "image", "mac-notification-sys", "media", "runtime", "serde", "serde_json", "specta", "specta-typescript", "tauri", "tauri-build", "tauri-plugin-dialog", "tauri-plugin-notification", "tauri-specta", "tauri-winrt-notification", "tokio"]
+
+# Only dependencies added exclusively for tests. Features may also be enabled
+# on a production edge by a test. Keep the portable crates independent.
+[workspace.metadata.test-support]
+folio = ["anyhow", "folio"]
+index = ["anyhow"]
+eval = ["anyhow"]
+world = ["proptest"]
+save-store = ["rusqlite", "tempfile"]
+application = ["plugin", "rusqlite"]
+agent = ["async-trait", "image", "model-service", "plugin"]
+agent-bridge = ["folio"]
+dramatis-cli = ["agent", "async-trait", "folio", "futures", "llm"]
+dramatis = ["tempfile"]

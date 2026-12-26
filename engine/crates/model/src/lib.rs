@@ -54,7 +54,9 @@ mod tests {
     #[test]
     fn credentials_are_scoped_to_the_profile() {
         let keys = StaticKeys(vec![("p".into(), Secret::new("k"))]);
-        assert_eq!(keys.get("p").unwrap().unwrap().expose(), "k");
+        let k = keys.get("p").unwrap().unwrap();
+        assert_eq!(k.expose(), "k");
+        assert_eq!(k.expose().as_ptr(), keys.0[0].1.expose().as_ptr());
         assert!(keys.get("q").unwrap().is_none());
     }
 
@@ -75,7 +77,7 @@ mod tests {
         ] {
             let profile = Profile {
                 name: "profile".into(),
-                base_url: "https://example.invalid/v1".into(),
+                base_url: "https://user:private@example.invalid/v1".into(),
                 wire_api,
                 models: Vec::new(),
             };
@@ -92,7 +94,8 @@ mod tests {
                     cache_min_prefix: Some(512),
                 }
             );
-            assert!(!format!("{ep:?}").contains("sk-123"));
+            let log = format!("{ep:?}");
+            assert!(!log.contains("sk-123") && !log.contains("private"));
         }
     }
 }

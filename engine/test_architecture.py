@@ -51,6 +51,26 @@ class ArchitectureTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "must inherit"):
                     check_edges(manifest, self.workspace)
 
+    def test_test_dependencies_and_coordinated_policy_edits(self):
+        manifest = toml(ENGINE / "crates/api/Cargo.toml")
+        manifest["dev-dependencies"] = {"tauri": {"workspace": True}}
+        with self.assertRaisesRegex(ValueError, "test-only edges"):
+            check_edges(manifest, self.workspace)
+        policy = self.workspace["metadata"]["boundaries"]
+        for name, dep, reason in [
+            ("api", "tauri", "desktop"),
+            ("index", "world", "product"),
+            ("llm", "index", "portable"),
+            ("runtime", "rusqlite", "compose"),
+        ]:
+            with (
+                self.subTest(name=name, dep=dep),
+                self.assertRaisesRegex(ValueError, reason),
+            ):
+                check_layers({**policy, name: [*policy[name], dep]})
+        with self.assertRaisesRegex(ValueError, "desktop"):
+            check_layers(policy, {"world": ["tauri-build"]})
+
     def test_release_and_lock_drift_without_private_sources(self):
         with tempfile.TemporaryDirectory() as tmp:
             engine = Path(tmp)
@@ -64,17 +84,28 @@ class ArchitectureTest(unittest.TestCase):
                 ("Cargo.toml", 'version = "=', 'version = "^'),
                 ("Cargo.toml", 'path = "crates/api"', 'path = "crates/world"'),
                 ("Cargo.lock", 'name = "agent"', 'name = "other"'),
+                ("Cargo.toml", 'serde = { version = "=', 'serde = { version = "^'),
+                ("Cargo.toml", 'serde = { version = "=', 'serde = { version = "=9'),
+                ("Cargo.lock", ' "async-trait",', ' "tauri",'),
+                ("Cargo.lock", "registry+https:", "git+https:"),
+                ("Cargo.lock", 'checksum = "', 'checksum = "invalid'),
+                (
+                    "crates/api/Cargo.toml",
+                    'unsafe_code = "forbid"',
+                    'unsafe_code = "warn"',
+                ),
             ]:
                 with self.subTest(name=name, token=token):
                     file = engine / name
                     original = file.read_text(encoding="utf-8")
+                    self.assertIn(token, original)
                     file.write_text(
                         original.replace(token, replacement), encoding="utf-8"
                     )
                     with self.assertRaises(ValueError):
                         check_workspace(engine, True)
                     file.write_text(original, encoding="utf-8")
-            (engine / "crates/shadow").mkdir()
-            (engine / "crates/shadow/Cargo.toml").touch()
+            (engine / "crates/api/shadow").mkdir()
+            (engine / "crates/api/shadow/Cargo.toml").touch()
             with self.assertRaisesRegex(ValueError, "Unregistered"):
                 check_workspace(engine, True)

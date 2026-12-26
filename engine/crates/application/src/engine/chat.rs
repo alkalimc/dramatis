@@ -1,6 +1,6 @@
 //! Channels, history, groups, the commands that start a model turn, and read-aloud.
 
-use world::{bond, channel, message, settings};
+use world::{channel, message, settings};
 
 use super::{Engine, io};
 use api::cites;
@@ -31,22 +31,24 @@ impl Engine {
     /// never written to is not a conversation yet.
     pub(crate) fn channels_impl(&self) -> ApiResult<Vec<ChannelSummary>> {
         let offset = self.now().offset_min;
-        let w = self.w();
-        let mut out = Vec::new();
-        // The favorites are pinned in the list from the start, so they exist from the first
-        // look.
-        channel::favorites(&w).map_err(world_err)?;
-        for ch in channel::list(&w).map_err(world_err)? {
-            let last = message::last(&w, ch.id).map_err(world_err)?;
+        let channels = {
+            let w = self.w();
+            channel::favorites(&w).map_err(world_err)?;
+            channel::summaries(&w).map_err(world_err)?
+        };
+        // Resolving names and upload paths needs no world lock.
+        let mut out = Vec::with_capacity(channels.len());
+        for channel::Summary {
+            channel: ch,
+            last_at,
+            mode,
+            unread,
+        } in channels
+        {
             let host = ch.is_host_channel();
-            if last.is_none() && !host && !ch.is_favorites() {
+            if last_at.is_none() && !host && !ch.is_favorites() {
                 continue;
             }
-            let mode = match (&ch.kind, ch.person()) {
-                (world::ChannelKind::Group, _) => ch.mode,
-                (_, Some(p)) => bond::mode(&w, p).map_err(world_err)?,
-                _ => world::Mode::Enabled,
-            };
             out.push(ChannelSummary {
                 id: convert::channel_id(ch.id),
                 kind: match (host, ch.kind) {
@@ -57,8 +59,9 @@ impl Engine {
                 },
                 origin: convert::origin(ch.origin),
                 participants: ch
-                    .persons()
+                    .participants
                     .iter()
+                    .filter_map(world::Actor::person)
                     .map(|p| self.person_ref(p.as_str()))
                     .chain(ch.has(&world::Actor::Host).then(|| PersonRef {
                         id: PersonId::from(HOST_MEMBER),
@@ -66,17 +69,13 @@ impl Engine {
                         pronoun: None,
                     }))
                     .collect(),
-                topic: ch.topic.clone(),
-                name: ch.name.clone(),
+                topic: ch.topic,
+                name: ch.name,
                 avatar: self.upload_file(ch.avatar.as_deref()),
                 archived: ch.archived,
                 mode: convert::mode(mode),
-                last_at: last.map(|m| convert::ts(m.at, offset)),
-                unread: if ch.is_favorites() {
-                    0
-                } else {
-                    message::unread_count(&w, ch.id, ch.read_up_to).map_err(world_err)?
-                },
+                last_at: last_at.map(|at| convert::ts(at, offset)),
+                unread,
             });
         }
         Ok(out)
@@ -105,11 +104,13 @@ impl Engine {
         let terms: Vec<String> = query.split_whitespace().map(str::to_owned).collect();
         let offset = self.now().offset_min;
         let w = self.w();
-        let rows = message::search(&w, &terms, SEARCH_MAX).map_err(world_err)?;
+        let rows = message::search_where(&w, &terms, SEARCH_MAX, |m| {
+            !MessageMeta::of(m.attachment.as_ref()).service
+        })
+        .map_err(world_err)?;
         Ok(rows
             .iter()
             .map(|m| convert::message(&w, m, offset))
-            .filter(|m| !m.service)
             .collect())
     }
 

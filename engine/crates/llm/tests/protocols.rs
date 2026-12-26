@@ -583,3 +583,244 @@ async fn models_speech_and_embeddings() {
         (Some("hello"), Some("alloy"))
     );
 }
+
+#[test]
+fn sse_handles_every_line_ending_across_utf8_and_chunk_boundaries() {
+    let bytes =
+        "\u{feff}data: 青\r\ndata: 色\r\r: comment\n\ndata: ok\n\r\ndata: [DONE]\n\ndata: tail"
+            .as_bytes();
+    for size in 1..=bytes.len() {
+        let mut parser = decode::Sse::default();
+        let mut output = Vec::new();
+        for chunk in bytes.chunks(size) {
+            output.extend(parser.push(chunk));
+        }
+        output.extend(parser.finish());
+        assert_eq!(output, ["青\n色", "ok", "tail"]);
+    }
+}
+
+async fn read_stream(protocol: Protocol, body: &[u8], size: usize) -> Vec<Result<Event>> {
+    let transport = Arc::new(MemoryTransport::new([Ok(Canned::chunked(body, size))]));
+    Llm::new(transport, Retry::none())
+        .stream(&endpoint(protocol), &base_request())
+        .await
+        .unwrap()
+        .collect()
+        .await
+}
+
+#[tokio::test]
+async fn heartbeats_do_not_finish_a_reply_and_terminal_events_ignore_trailing_bytes() {
+    for (protocol, file) in [
+        (Protocol::OpenAiChat, "chat.sse"),
+        (Protocol::OpenAiResponses, "responses.sse"),
+        (Protocol::AnthropicMessages, "messages.sse"),
+    ] {
+        let mut body = b"data:\r\n\r\ndata:   \n\n".to_vec();
+        body.extend(fixture(file));
+        body.extend(b"\n\ndata: invalid\n\n");
+        for size in [1, body.len()] {
+            let events = read_stream(protocol, &body, size).await;
+            assert_eq!(
+                events
+                    .iter()
+                    .filter(|e| matches!(e, Ok(Event::Done(_))))
+                    .count(),
+                1
+            );
+            assert!(
+                matches!(events.last(), Some(Ok(Event::Done(reply))) if reply.text() == "Checking."),
+                "{events:?}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn truncated_chat_and_malformed_events_preserve_prior_text_then_fail_once() {
+    let first = b"data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\n";
+    for suffix in [
+        b"".as_slice(),
+        b"data: not json\n\n",
+        b"data: {\"ignored\":\"\xff\"}\n\n",
+    ] {
+        let body = [first.as_slice(), suffix].concat();
+        for size in [1, body.len()] {
+            let events = read_stream(Protocol::OpenAiChat, &body, size).await;
+            assert!(
+                matches!(events.as_slice(),
+                [Ok(Event::TextDelta(text)), Err(Error::Decode(_))] if text == "ok"),
+                "{events:?}"
+            );
+        }
+    }
+    // Compatible proxies may omit either completion signal, but not both.
+    for suffix in [
+        b"data: [DONE]".as_slice(),
+        b"data: {\"choices\":[{\"finish_reason\":\"stop\"}]}",
+    ] {
+        let body = [first.as_slice(), suffix].concat();
+        let events = read_stream(Protocol::OpenAiChat, &body, 1).await;
+        assert!(matches!(events.last(), Some(Ok(Event::Done(reply))) if reply.text() == "ok"));
+    }
+}
+
+#[test]
+fn malformed_message_blocks_return_errors_instead_of_panicking_or_losing_content() {
+    for malformed in [
+        json!({"type":"content_block_start","content_block":false}),
+        json!({"type":"content_block_stop"}),
+        json!({"type":"content_block_delta","delta":{"type":"text_delta","text":"x"}}),
+    ] {
+        let mut decoder = decode::Decoder::new(Protocol::AnthropicMessages);
+        assert!(matches!(decoder.push(&malformed), Err(Error::Decode(_))));
+    }
+    let mut decoder = decode::Decoder::new(Protocol::AnthropicMessages);
+    decoder
+        .push(&json!({"type":"content_block_start","content_block":{"type":"text","text":[]}}))
+        .unwrap();
+    assert!(matches!(
+        decoder.push(&json!({"type":"content_block_stop","index":7})),
+        Err(Error::Decode(_))
+    ));
+    let delta = json!({"type":"content_block_delta","delta":{"type":"text_delta","text":"x"}});
+    assert!(matches!(decoder.push(&delta), Err(Error::Decode(_))));
+    assert!(matches!(
+        decoder.push(&json!({"type":"message_stop"})),
+        Err(Error::Decode(_))
+    ));
+}
+
+#[test]
+fn message_deltas_accumulate_text_and_fragmented_native_signatures() {
+    let mut decoder = decode::Decoder::new(Protocol::AnthropicMessages);
+    decoder.push(&json!({"type":"content_block_start","content_block":{"type":"thinking","thinking":""}})).unwrap();
+    let delta =
+        json!({"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"x"}});
+    for _ in 0..10_000 {
+        decoder.push(&delta).unwrap();
+    }
+    for signature in ["abc", "xyz"] {
+        decoder.push(&json!({"type":"content_block_delta","delta":{"type":"signature_delta","signature":signature}})).unwrap();
+    }
+    decoder.push(&json!({"type":"content_block_stop"})).unwrap();
+    let result = decoder.push(&json!({"type":"message_stop"})).unwrap();
+    let [Event::Done(reply)] = result.as_slice() else {
+        panic!()
+    };
+    let [Part::Native(block)] = reply.parts.as_slice() else {
+        panic!()
+    };
+    assert_eq!(block["thinking"], "x".repeat(10_000));
+    assert_eq!(block["signature"], "abcxyz");
+}
+
+#[test]
+fn interleaved_chat_calls_follow_wire_indices_without_allocating_sparse_slots() {
+    let mut decoder = decode::Decoder::new(Protocol::OpenAiChat);
+    let first = json!({"index":0, "id":"a","function":{"name":"one","arguments":"{}"}});
+    let second = json!({"index":u64::MAX, "id":"b","function":{"name":"two","arguments":"{"}});
+    let tail = json!({"index":u64::MAX, "function":{"arguments":"}"}});
+    for tc in [second, first, tail] {
+        decoder
+            .push(&json!({"choices":[{"delta":{"tool_calls":[tc]}}]}))
+            .unwrap();
+    }
+    let events = decoder.finish().unwrap();
+    assert!(matches!(events.as_slice(), [
+        Event::ToolCall {id:a,..}, Event::ToolCall{id:b,args_json,..},Event::Done(_)
+    ] if a == "a" && b == "b" && args_json == "{}"));
+}
+
+#[tokio::test]
+async fn redirects_and_broken_model_lists_are_not_successful_empty_results() {
+    let t = Arc::new(MemoryTransport::new([
+        Ok(Canned::status(307, "")),
+        Ok(Canned::status(308, "")),
+        Ok(Canned::ok(r#"{"error":{"message":"invalid"}}"#)),
+        Ok(Canned::ok(r#"{"data":[{"id":"a"},{}]}"#)),
+    ]));
+    let ep = endpoint(Protocol::OpenAiChat);
+    let llm = Llm::new(t.clone(), Retry::default());
+    assert!(matches!(
+        llm.models(&ep).await,
+        Err(Error::Http { status: 307, .. })
+    ));
+    assert!(matches!(
+        llm.stream(&ep, &base_request()).await,
+        Err(Error::Http { status: 308, .. })
+    ));
+    assert!(matches!(llm.models(&ep).await, Err(Error::Endpoint(msg)) if msg == "invalid"));
+    assert!(matches!(llm.models(&ep).await, Err(Error::Decode(_))));
+    assert_eq!(t.sent().len(), 4);
+}
+
+#[test]
+fn bounded_endpoint_diagnostics_and_private_request_debug_output() {
+    let message = "青".repeat(1_000);
+    let body = json!({"error":{"message":message}}).to_string();
+    let Error::Http { message, .. } = Error::from_status(400, body.as_bytes(), None) else {
+        panic!()
+    };
+    assert_eq!(message.chars().count(), 500);
+
+    let mut ep = endpoint(Protocol::OpenAiChat);
+    ep.base_url = "https://user:private@example.test/v1".into();
+    let rendered = render(&ep, &base_request()).unwrap();
+    assert!(!format!("{rendered:?}").contains("private"));
+    let request = transport::HttpRequest {
+        method: transport::Method::Post,
+        url: rendered.url,
+        headers: auth_headers(&ep),
+        body: rendered.body,
+    };
+    let log = format!("{request:?}");
+    assert!(!log.contains("private") && !log.contains(ep.key.expose()));
+}
+
+#[test]
+fn malformed_whole_replies_fail_and_terminal_snapshots_recover_missing_items() {
+    for protocol in ALL {
+        assert!(matches!(
+            decode::decode_response(protocol, &json!({"choices":[{}]})),
+            Err(Error::Decode(_))
+        ));
+    }
+    let body = json!({"status":"completed","output":[
+        {"type":"message","content":[{"type":"output_text","text":"hello"}]},
+        {"type":"function_call","call_id":"1","name":"search","arguments":"{}"}
+    ]});
+    let mut decoder = decode::Decoder::new(Protocol::OpenAiResponses);
+    let events = decoder
+        .push(&json!({"type":"response.completed","response":body}))
+        .unwrap();
+    assert!(matches!(events.as_slice(),
+        [Event::ToolCall{name,..},Event::Done(reply)] if name == "search" && reply.text() == "hello"));
+}
+
+#[test]
+fn direct_decoders_never_replay_a_terminal_event() {
+    for protocol in ALL {
+        let mut decoder = decode::Decoder::new(protocol);
+        let marker = match protocol {
+            Protocol::OpenAiChat => None,
+            Protocol::OpenAiResponses => Some(json!({"type":"response.completed","response":{}})),
+            Protocol::AnthropicMessages => Some(json!({"type":"message_stop"})),
+            _ => unreachable!(),
+        };
+        if let Some(event) = marker {
+            assert!(matches!(
+                decoder.push(&event).unwrap().as_slice(),
+                [Event::Done(_)]
+            ));
+            assert!(decoder.push(&event).unwrap().is_empty());
+        } else {
+            assert!(matches!(
+                decoder.finish().unwrap().as_slice(),
+                [Event::Done(_)]
+            ));
+        }
+        assert!(decoder.finish().unwrap().is_empty());
+    }
+}

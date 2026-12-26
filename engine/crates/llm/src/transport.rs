@@ -30,7 +30,6 @@ impl fmt::Debug for HttpRequest {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("HttpRequest")
             .field("method", &self.method)
-            .field("url", &self.url)
             .field(
                 "headers",
                 &self.headers.iter().map(|h| &h.0).collect::<Vec<_>>(),

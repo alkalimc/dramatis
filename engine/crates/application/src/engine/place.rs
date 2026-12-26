@@ -98,9 +98,7 @@ impl Engine {
             return Err(invalid("home"));
         }
         // A copy is a picture of the saves at one moment; nothing may be writing meanwhile.
-        if !self.ports.agent.idle() {
-            return Err(ApiError::Busy);
-        }
+        let _pause = self.ports.agent.pause()?;
         let fresh = match &path {
             Some(typed) => relocate::check_target(&self.home, typed)?,
             None => home::default_root(),

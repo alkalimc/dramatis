@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use agent_bridge::{AgentParams, BridgeParts, Config, Port};
+use agent_bridge::{AgentParams, BridgeParts, Config};
 use api::{ApiError, ApiResult, port::Sink};
 use application::{
     Engine, Ports,
@@ -82,7 +82,7 @@ impl Runtime {
             ..Ports::default()
         };
         let bridge = folio.as_ref().map(|path| {
-            AgentBridge::new(BridgeParts {
+            let (controls, port) = AgentBridge::connect(BridgeParts {
                 corpus: path.clone(),
                 retrieve: params.retrieve.clone(),
                 config: Config {
@@ -98,11 +98,10 @@ impl Runtime {
                 keys: options.keys.unwrap_or(services.keys),
                 quiet: options.quiet,
                 plugins: Some(plugins),
-            })
+            });
+            ports.agent = port;
+            controls
         });
-        if let Some(b) = &bridge {
-            ports.agent = Arc::new(Port(b.clone()));
-        }
         let engine = Arc::new(Engine::open_configured(
             home,
             folio,

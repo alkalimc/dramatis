@@ -102,6 +102,15 @@ pub fn user_bonds(conn: &Connection) -> Result<Vec<Bond>> {
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
+/// Non-default modes for the roster and recommendations. One lookup can
+/// both exclude disabled people and describe the remaining candidates.
+pub fn explicit_modes(conn: &Connection) -> Result<std::collections::BTreeMap<PersonId, Mode>> {
+    let mut stmt =
+        conn.prepare_cached("SELECT b, mode FROM bond WHERE a = 'user' AND mode <> ?1")?;
+    let rows = stmt.query_map([Mode::default()], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
 pub fn with_mode(conn: &Connection, mode: Mode) -> Result<Vec<PersonId>> {
     if mode == Mode::default() {
         return Err(Error::Invalid(
@@ -233,6 +242,10 @@ mod tests {
         assert!(ensure_available(&w, &p("host")).is_err());
         set_mode(&w, &p("p2"), Mode::Frozen).unwrap();
         assert!(disabled(&w).unwrap().is_empty());
+        assert_eq!(
+            explicit_modes(&w).unwrap().into_iter().collect::<Vec<_>>(),
+            [(p("p3"), Mode::Enabled)]
+        );
     }
 
     #[test]

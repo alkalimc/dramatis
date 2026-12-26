@@ -246,6 +246,11 @@ impl AgentPort for Spy {
     fn idle(&self) -> bool {
         !self.busy.load(Ordering::Relaxed)
     }
+    fn pause(&self) -> api::ApiResult<api::port::AgentPause> {
+        self.idle()
+            .then(|| api::port::AgentPause::new(|| {}))
+            .ok_or(api::ApiError::Busy)
+    }
     fn switch_world(&self, path: &std::path::Path, key: Option<&str>) {
         let name = path.file_stem().unwrap_or_default().to_string_lossy();
         let locked = if key.is_some() { " locked" } else { "" };
@@ -3303,6 +3308,18 @@ async fn rewriting_a_save_is_refused_while_another_process_has_it_open() {
 }
 
 #[tokio::test]
+async fn losing_the_save_lock_detaches_writers_until_reopened() {
+    let r = rig();
+    let e = &r.engine;
+    let name = e.open_save();
+    e.held.lock().unwrap().take();
+    assert!(e.check_open_file());
+    assert!(e.elsewhere.load(Ordering::Relaxed));
+    e.switch_save(name).await.unwrap();
+    assert!(!e.check_open_file());
+}
+
+#[tokio::test]
 #[cfg_attr(
     windows,
     ignore = "Windows refuses to rename or replace a file SQLite has open"
@@ -4226,4 +4243,139 @@ async fn a_corpus_missing_a_required_part_is_refused_naming_it() {
             part: "chunks_fts".into()
         }
     );
+}
+
+#[test]
+fn hidden_service_lines_do_not_consume_the_search_limit() {
+    let r = rig();
+    let e = &r.engine;
+    let ch = e.open_direct_impl(&id("amy")).unwrap();
+    let channel = convert::world_channel(&ch).unwrap();
+    world::atomic(&e.w(), |conn| {
+        world::message::append(
+            conn,
+            channel,
+            &world::Actor::User,
+            "tea visible",
+            None,
+            None,
+            1,
+        )?;
+        let service = serde_json::json!({ "service": true });
+        for at in 2..=110 {
+            world::message::append(
+                conn,
+                channel,
+                &world::Actor::User,
+                "tea hidden",
+                None,
+                Some(&service),
+                at,
+            )?;
+        }
+        Ok(())
+    })
+    .unwrap();
+    let hits = e.search_messages_impl("TEA").unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].text, "tea visible");
+}
+
+#[test]
+fn a_roster_read_never_opens_a_private_plans_channel() {
+    let r = rig();
+    let e = &r.engine;
+    let person = world::PersonId("amy".into());
+    let plan = world::fact::NewFact::plan(
+        world::Actor::User,
+        world::fact::Audience::Own(person.clone()),
+        world::Owner::Both,
+        1,
+        "tea",
+    );
+    world::fact::write(&e.w(), &plan, 0).unwrap();
+    let roster = e.roster_impl().unwrap();
+    let row = roster
+        .groups
+        .iter()
+        .flat_map(|g| &g.rows)
+        .find(|r| r.person.id == id("amy"))
+        .unwrap();
+    assert!(matches!(row.recent, Some(Activity::PlanDue { .. })));
+    assert!(
+        world::channel::find_direct_with(&e.w(), &person)
+            .unwrap()
+            .is_none()
+    );
+    let digest = e.digest_impl().unwrap();
+    assert_eq!(digest.items.len(), 1);
+    assert!(
+        world::channel::find_direct_with(&e.w(), &person)
+            .unwrap()
+            .is_some()
+    );
+}
+
+/// Compare page costs on populated saves with the same profile and fixture.
+/// Run with `cargo test -p application --lib populated_page_timings -- --ignored --nocapture`.
+#[test]
+#[ignore = "repeatable page timings, no wall-clock assertions"]
+fn populated_page_timings() {
+    const PEOPLE: usize = 240;
+    let mut b = Builder::new();
+    b.conn().execute_batch("BEGIN").unwrap();
+    for n in 0..PEOPLE {
+        let name = format!("person{n}");
+        b.person(&name, None);
+        persona(&b, &name, &["system"]);
+    }
+    b.conn().execute_batch("COMMIT").unwrap();
+    let r = rig_over(b.finish(), Arc::new(Offline), "");
+    let e = &r.engine;
+    world::atomic(&e.w(), |conn| {
+        for n in 0..PEOPLE {
+            let person = world::PersonId(format!("person{n}"));
+            let ch = world::channel::direct(conn, &person)?;
+            conn.execute(
+                "WITH RECURSIVE lines(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM lines WHERE i < 60)
+                 INSERT INTO message(channel, author, text, at, attachment)
+                 SELECT ?1, CASE WHEN i%2 = 0 THEN ?2 ELSE 'user' END,
+                        'About the lantern ' || i, i, json_object('cites', json_array()) FROM lines",
+                (ch, &person),
+            )?;
+            conn.execute(
+                "INSERT INTO fact(author, audience_kind, audience_ref, kind, text, created_at)
+                 VALUES ('user', 'participants', ?1, 'fact', 'About the lantern', 1)",
+                [ch.0.to_string()],
+            )?;
+        }
+        Ok(())
+    }).unwrap();
+    fn measure<T>(page: &str, run: impl Fn() -> T) {
+        std::hint::black_box(run());
+        let mut samples = [std::time::Duration::ZERO; 7];
+        for sample in &mut samples {
+            let start = std::time::Instant::now();
+            std::hint::black_box(run());
+            *sample = start.elapsed();
+        }
+        samples.sort_unstable();
+        println!("{page} median {:?}", samples[samples.len() / 2]);
+    }
+    assert_eq!(e.channels_impl().unwrap().len(), PEOPLE + 1);
+    assert_eq!(e.digest_impl().unwrap().items.len(), PEOPLE);
+    assert_eq!(
+        e.facts_impl(FactFilter::default()).unwrap().items.len(),
+        PEOPLE
+    );
+    measure("channels", || e.channels_impl().unwrap());
+    measure("digest", || e.digest_impl().unwrap());
+    measure("roster", || e.roster_impl().unwrap());
+    measure("facts", || e.facts_impl(FactFilter::default()).unwrap());
+    measure("search_miss", || {
+        e.search_messages_impl("not-in-the-save").unwrap()
+    });
+    let home = e.home.root().to_owned();
+    drop(r);
+    std::fs::remove_dir_all(home).unwrap();
 }

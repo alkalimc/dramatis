@@ -17,8 +17,9 @@ use std::sync::atomic::Ordering;
 use world::World;
 
 use super::{Engine, io};
-use crate::lock::{self, SaveLock};
+use crate::lock::SaveLock;
 use crate::saves;
+use crate::saves::LockedSave;
 use crate::update;
 use api::error::{ApiError, ApiResult};
 use api::views::{SaveCheck, SaveInfo, VersionChange, VersionStamp};
@@ -72,26 +73,28 @@ impl Engine {
         };
     }
 
-    /// Be the only process with save `name` open, for a step that rewrites, moves or
-    /// deletes its file. `ours`: this process has it open, and lets its own hold go for the
-    /// moment (a process conflicts with itself); it is back if the lock is refused.
-    fn exclusive(&self, name: &str, ours: bool) -> ApiResult<SaveLock> {
-        let path = self.home.save_path(name);
+    fn exclusive(&self, name: &str) -> ApiResult<LockedSave<'_>> {
         let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());
-        let mine = if ours { held.take() } else { None };
-        let opened = mine.as_ref().and_then(SaveLock::opened);
-        // Dropped before asking, or this process is the one that refuses.
-        drop(mine);
-        SaveLock::exclusive(&path).inspect_err(|_| {
-            if ours {
-                *held = SaveLock::shared(&path).ok().map(|l| l.with_opened(opened));
-            }
-        })
+        let result = LockedSave::upgrade(&self.home, name, &mut held);
+        if result.is_err() && held.as_ref().is_none_or(SaveLock::moved) {
+            let lock = held.take();
+            drop(held);
+            self.invalidate_open_save();
+            drop(lock);
+        }
+        result
     }
 
-    /// Lock the open save shared again after a step that held it exclusively.
-    fn settle(&self, exclusive: SaveLock) {
-        *self.held.lock().unwrap_or_else(|e| e.into_inner()) = exclusive.downgrade().ok();
+    fn settle(&self, exclusive: LockedSave<'_>) -> ApiResult<()> {
+        let shared = exclusive
+            .downgrade()
+            .inspect_err(|_| self.invalidate_open_save())?;
+        if shared.moved() {
+            self.invalidate_open_save();
+            return Err(ApiError::OpenElsewhere);
+        }
+        *self.held.lock().unwrap_or_else(|e| e.into_inner()) = Some(shared);
+        Ok(())
     }
 
     /// The versions running now: this app, and the open corpus's pack when there is one.
@@ -132,9 +135,7 @@ impl Engine {
         if open.as_str() == name && !reopening {
             return Ok(());
         }
-        if !self.ports.agent.idle() {
-            return Err(ApiError::Busy);
-        }
+        let _pause = self.ports.agent.pause()?;
         // Held before the file is read, and kept only if the save opens (or is the one
         // already open): the lock of the save being left stays until then.
         let lock = {
@@ -188,17 +189,16 @@ impl Engine {
         if open.is_empty() {
             return Ok(());
         }
-        if !self.ports.agent.idle() {
-            return Err(ApiError::Busy);
-        }
+        let _pause = self.ports.agent.pause()?;
+        let empty = World::in_memory().map_err(world_err)?;
         self.home.clear_current_save().map_err(io)?;
-        self.held.lock().unwrap_or_else(|e| e.into_inner()).take();
         self.elsewhere.store(false, Ordering::Relaxed);
-        // The connection is dropped so the file is settled and free for other processes.
-        *self.w() = World::in_memory().map_err(world_err)?;
+        *self.w() = empty;
         self.reset_watch();
         self.locked.store(false, Ordering::Relaxed);
         self.ports.agent.switch_world(Path::new(""), None);
+        // Both connections are now closed, so another process can safely rewrite.
+        self.held.lock().unwrap_or_else(|e| e.into_inner()).take();
         self.remember(&open, None);
         open.clear();
         Ok(())
@@ -262,18 +262,17 @@ impl Engine {
         if self.locked.load(Ordering::Relaxed) || self.elsewhere.load(Ordering::Relaxed) {
             return Err(ApiError::Locked);
         }
-        if !self.ports.agent.idle() {
-            return Err(ApiError::Busy);
-        }
+        let _pause = self.ports.agent.pause()?;
         // The file is replaced, so no other process may have it open.
-        let exclusive = self.exclusive(&open, true)?;
-        let done = self.rewrite_password(&open, old, new);
-        self.settle(exclusive);
+        let exclusive = self.exclusive(&open)?;
+        let done = self.rewrite_password(&exclusive, &open, old, new);
+        self.settle(exclusive)?;
         done
     }
 
     fn rewrite_password(
         &self,
+        exclusive: &LockedSave<'_>,
         open: &str,
         old: Option<String>,
         new: Option<String>,
@@ -281,7 +280,7 @@ impl Engine {
         let invalid = |field: &str| ApiError::Invalid {
             field: field.into(),
         };
-        let path = self.home.save_path(open);
+        let path = exclusive.path();
         // Whether `old` is expected is a fact of the file, not the caller's say.
         if world::cipher::is_encrypted(&path) != old.is_some() {
             return Err(invalid("old"));
@@ -333,34 +332,24 @@ impl Engine {
     pub(crate) fn rename_save_impl(&self, from: &str, to: &str) -> ApiResult<()> {
         let mut open = self.save.lock().unwrap_or_else(|e| e.into_inner());
         if open.as_str() != from {
-            saves::path_of(&self.home, from)?;
-            let exclusive = self.exclusive(from, false)?;
-            let moved = saves::rename(&self.home, from, to);
-            drop(exclusive);
-            if moved.is_ok() {
-                lock::forget(&self.home.save_path(from));
-                self.move_password(from, to);
-            }
-            return moved;
+            LockedSave::acquire(&self.home, from)?.rename(to)?;
+            self.move_password(from, to);
+            return Ok(());
         }
-        saves::path_of(&self.home, from)?;
-        if !self.ports.agent.idle() {
-            return Err(ApiError::Busy);
-        }
-        let exclusive = self.exclusive(from, true)?;
-        let moved = self.rename_open(&mut open, from, to);
-        if moved.is_ok() {
-            drop(exclusive);
-            lock::forget(&self.home.save_path(from));
-            *self.held.lock().unwrap_or_else(|e| e.into_inner()) =
-                SaveLock::shared(&self.home.save_path(to)).ok();
-        } else {
-            self.settle(exclusive);
-        }
+        let _pause = self.ports.agent.pause()?;
+        let mut exclusive = self.exclusive(from)?;
+        let moved = self.rename_open(&mut exclusive, &mut open, from, to);
+        self.settle(exclusive)?;
         moved
     }
 
-    fn rename_open(&self, open: &mut String, from: &str, to: &str) -> ApiResult<()> {
+    fn rename_open(
+        &self,
+        exclusive: &mut LockedSave<'_>,
+        open: &mut String,
+        from: &str,
+        to: &str,
+    ) -> ApiResult<()> {
         // The open connection is dropped first so its journal is settled and the file can
         // move whole.
         let key = self.password_of(from);
@@ -381,7 +370,7 @@ impl Engine {
         self.reset_watch();
         // The agent's connection goes too: Windows will not move a file that is open.
         self.ports.agent.switch_world(Path::new(""), None);
-        let moved = saves::rename(&self.home, from, to);
+        let moved = exclusive.rename(to);
         // The new name takes hold only once the file reopens under it and the name for
         // the next start is written; any failure before that puts everything back.
         let next = moved.clone().and_then(|()| {
@@ -392,8 +381,14 @@ impl Engine {
         let w = match next {
             Ok(w) => w,
             Err(e) => {
-                if moved.is_ok() {
-                    let _ = saves::rename(&self.home, to, from);
+                if moved.is_ok()
+                    && let Err(rollback) = exclusive.rename(from)
+                {
+                    // The old path is no longer ours. Leave both writers detached.
+                    *open = to.to_owned();
+                    self.move_password(from, to);
+                    self.elsewhere.store(true, Ordering::Relaxed);
+                    return Err(rollback);
                 }
                 self.ports
                     .agent
@@ -425,20 +420,15 @@ impl Engine {
     }
 
     pub(crate) fn delete_save_impl(&self, name: &str) -> ApiResult<()> {
-        if self.open_save() == name {
+        let open = self.save.lock().unwrap_or_else(|e| e.into_inner());
+        if open.as_str() == name {
             return Err(ApiError::Invalid {
                 field: "name".into(),
             });
         }
-        saves::path_of(&self.home, name)?;
-        let exclusive = self.exclusive(name, false)?;
-        let deleted = saves::delete(&self.home, name);
-        drop(exclusive);
-        if deleted.is_ok() {
-            lock::forget(&self.home.save_path(name));
-            self.remember(name, None);
-        }
-        deleted
+        LockedSave::acquire(&self.home, name)?.delete()?;
+        self.remember(name, None);
+        Ok(())
     }
 
     pub(crate) fn export_save_impl(&self, name: &str, path: &str) -> ApiResult<()> {
